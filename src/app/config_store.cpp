@@ -61,12 +61,13 @@ void ConfigStore::applyPreset(PresetId preset, SpatialParams& p) {
             p.roomProfile = RoomProfile::Ambient;
             p.latencyMode = LatencyMode::MusicBalanced;
             p.stretchMaxDeg = 90.0f;
-            p.stretchCurve = 1.00f;
+            p.stretchCurve = 0.90f;
             p.ambienceAmount = 1.00f;
-            p.heightAmount = 0.75f;
-            p.vocalDirectMix = 0.20f;
+            p.heightAmount = 0.20f;
+            p.leakCenter = 0.00f;
+            p.vocalDirectMix = 0.00f;
             p.diffuseAmbientSend = 1.00f;
-            p.rearAirDb = 0.0f;
+            p.rearAirDb = 0.65f;
             p.bassBypassEnabled = true;
             p.bassBypassHz = 100.0f;
             p.levelerStrength = LevelerStrength::Off;
@@ -76,12 +77,13 @@ void ConfigStore::applyPreset(PresetId preset, SpatialParams& p) {
             p.roomProfile = RoomProfile::Ambient;
             p.latencyMode = LatencyMode::MusicHighRes;
             p.stretchMaxDeg = 45.0f;
-            p.stretchCurve = 1.10f;
-            p.ambienceAmount = 1.10f;
-            p.heightAmount = 0.85f;
-            p.vocalDirectMix = 0.15f;
+            p.stretchCurve = 1.05f;
+            p.ambienceAmount = 1.00f;
+            p.heightAmount = 0.30f;
+            p.leakCenter = 0.15f;
+            p.vocalDirectMix = 0.00f;
             p.diffuseAmbientSend = 1.00f;
-            p.rearAirDb = 0.0f;
+            p.rearAirDb = 0.40f;
             p.bassBypassEnabled = true;
             p.bassBypassHz = 100.0f;
             p.levelerStrength = LevelerStrength::Off;
@@ -91,12 +93,13 @@ void ConfigStore::applyPreset(PresetId preset, SpatialParams& p) {
             p.roomProfile = RoomProfile::Ambient;
             p.latencyMode = LatencyMode::MusicBalanced;
             p.stretchMaxDeg = 135.0f;
-            p.stretchCurve = 1.00f;
-            p.ambienceAmount = 1.05f;
-            p.heightAmount = 0.85f;
-            p.vocalDirectMix = 0.18f;
+            p.stretchCurve = 0.88f;
+            p.ambienceAmount = 1.00f;
+            p.heightAmount = 0.20f;
+            p.leakCenter = 0.00f;
+            p.vocalDirectMix = 0.00f;
             p.diffuseAmbientSend = 1.00f;
-            p.rearAirDb = 0.0f;
+            p.rearAirDb = 0.75f;
             p.bassBypassEnabled = true;
             p.bassBypassHz = 100.0f;
             p.levelerStrength = LevelerStrength::Off;
@@ -106,12 +109,13 @@ void ConfigStore::applyPreset(PresetId preset, SpatialParams& p) {
             p.roomProfile = RoomProfile::Ambient;
             p.latencyMode = LatencyMode::VideoLowLatency;
             p.stretchMaxDeg = 105.0f;
-            p.stretchCurve = 1.00f;
-            p.ambienceAmount = 1.00f;
-            p.heightAmount = 0.80f;
-            p.vocalDirectMix = 0.35f;
-            p.diffuseAmbientSend = 0.90f;
-            p.rearAirDb = 0.0f;
+            p.stretchCurve = 0.95f;
+            p.ambienceAmount = 0.95f;
+            p.heightAmount = 0.35f;
+            p.leakCenter = 0.00f;
+            p.vocalDirectMix = 0.25f;
+            p.diffuseAmbientSend = 0.95f;
+            p.rearAirDb = 0.60f;
             p.bassBypassEnabled = true;
             p.bassBypassHz = 100.0f;
             p.levelerStrength = LevelerStrength::Light;
@@ -123,10 +127,11 @@ void ConfigStore::applyPreset(PresetId preset, SpatialParams& p) {
             p.stretchMaxDeg = 90.0f;
             p.stretchCurve = 1.00f;
             p.ambienceAmount = 0.65f;
-            p.heightAmount = 0.60f;
-            p.vocalDirectMix = 0.25f;
+            p.heightAmount = 0.25f;
+            p.leakCenter = 0.00f;
+            p.vocalDirectMix = 0.15f;
             p.diffuseAmbientSend = 1.00f;
-            p.rearAirDb = 0.0f;
+            p.rearAirDb = 0.50f;
             p.bassBypassEnabled = true;
             p.bassBypassHz = 100.0f;
             p.levelerStrength = LevelerStrength::Off;
@@ -173,7 +178,7 @@ bool ConfigStore::save(const AppConfig& cfg) {
     if (!f) return false;
     const auto& p = cfg.params;
 
-    f << "dspTuningVersion=4\n";
+    f << "dspTuningVersion=5\n";
     f << "activePreset=" << static_cast<int>(cfg.activePreset) << "\n";
     f << "spatialEnabled=" << (p.spatialEnabled ? 1 : 0) << "\n";
     f << "engineMode=" << static_cast<int>(p.engineMode) << "\n";
@@ -296,14 +301,16 @@ bool ConfigStore::load(AppConfig& cfg) {
         else if (k == "gameProfiles71") cfg.gameProfiles71 = splitWList(v);
     }
 
-    // Auto-migrate v1/v2 config.ini DSP parameters to WideStage v3 (zero-artifact ERB + finite-slope pan)
-    // (preserves user's stretchMaxDeg, devices, EQ, hotkeys, Global Mode & app lists!)
-    if (dspTuningVersion < 3) {
-        p.stretchCurve = 1.00f;
-        p.vocalDirectMix = 0.20f;
+    // Auto-migrate older config.ini DSP defaults to v5 (Eary-aligned brightness, vocal depth, 100% ambience)
+    // (preserves user's stretchMaxDeg, engineMode, roomProfile, devices, EQ, hotkeys, Global Mode & apps!)
+    if (dspTuningVersion < 5) {
+        p.stretchCurve = 0.90f;
+        p.ambienceAmount = 1.00f;
+        p.leakCenter = 0.00f;
+        p.vocalDirectMix = 0.00f;
         p.diffuseAmbientSend = 1.00f;
-        p.heightAmount = 0.75f;
-        p.rearAirDb = 0.0f;
+        p.heightAmount = 0.20f;
+        p.rearAirDb = 0.85f;
         if (dspTuningVersion < 2) p.engineMode = EngineMode::WideStage3OA;
         save(cfg);
     }

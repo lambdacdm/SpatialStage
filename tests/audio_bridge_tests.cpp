@@ -6,11 +6,13 @@
 //  3. ProcessSentinel SessionIdentifier parser + Voice Exclusion + GameConfigStore scan.
 //  4. Watchdog out-of-process crash recovery smoke test (verifies clean build & self-route guard).
 
+#include <windows.h>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <vector>
 
+#include "audio/app_router.h"
 #include "audio/process_sentinel.h"
 #include "audio/ring_buffer.h"
 #include "dsp/spatial_engine.h"
@@ -190,11 +192,64 @@ static void testSessionIdAndVoiceFilter() {
           "Voice Exclusion List blocks Discord/Weixin/wemeetapp while allowing Spotify");
 }
 
+static void testAppRouterRegistryScrub() {
+    std::printf("\n=== AppRouter Dead-PID Virtual-Sink Registry Scrub Test ===\n");
+    constexpr const wchar_t* kTestSub = L"Software\\Microsoft\\Multimedia\\Audio\\DefaultEndpoint\\spatialstage_selftest_0";
+    constexpr const wchar_t* kOtherSub = L"Software\\Microsoft\\Multimedia\\Audio\\DefaultEndpoint\\spatialstage_selftest_other_0";
+    const std::wstring fakeVirtId = L"{0.0.0.00000000}.{11111111-2222-3333-4444-555555555555}";
+    const std::wstring fakeVirtSwd = AppRouter::formatSwdRenderId(fakeVirtId);
+    const std::wstring fakePhysSwd = L"\\\\?\\SWD#MMDEVAPI#{0.0.0.00000000}.{aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee}#{e6327cad-dcec-4949-ae8a-991e976a79d2}";
+
+    auto writeStr = [](HKEY hk, const wchar_t* name, const std::wstring& val) {
+        RegSetValueExW(hk, name, 0, REG_SZ,
+                       reinterpret_cast<const BYTE*>(val.c_str()),
+                       static_cast<DWORD>((val.size() + 1) * sizeof(wchar_t)));
+    };
+    auto valExists = [](const wchar_t* sub, const wchar_t* name) -> bool {
+        HKEY hk = nullptr;
+        if (RegOpenKeyExW(HKEY_CURRENT_USER, sub, 0, KEY_READ, &hk) != ERROR_SUCCESS) return false;
+        const bool ok = (RegQueryValueExW(hk, name, nullptr, nullptr, nullptr, nullptr) == ERROR_SUCCESS);
+        RegCloseKey(hk);
+        return ok;
+    };
+
+    HKEY h1 = nullptr, h2 = nullptr;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, kTestSub, 0, nullptr, 0, KEY_WRITE, nullptr, &h1, nullptr) == ERROR_SUCCESS &&
+        RegCreateKeyExW(HKEY_CURRENT_USER, kOtherSub, 0, nullptr, 0, KEY_WRITE, nullptr, &h2, nullptr) == ERROR_SUCCESS) {
+        writeStr(h1, nullptr, L"\\Device\\HarddiskVolume3\\Users\\test\\FakeSpotify.exe");
+        writeStr(h1, L"000_000", fakeVirtSwd);
+        writeStr(h1, L"000_000_p", L"{155C3628-33D9-4004-A074-74994A5E719C}");
+        writeStr(h1, L"001_000", fakeVirtSwd);
+        writeStr(h1, L"001_000_p", L"{155C3628-33D9-4004-A074-74994A5E719C}");
+        writeStr(h1, L"002_000", fakePhysSwd); // Physical route must NEVER be touched!
+
+        writeStr(h2, nullptr, L"\\Device\\HarddiskVolume3\\Users\\test\\OtherApp.exe");
+        writeStr(h2, L"000_000", fakeVirtSwd); // Unrelated app must NEVER be touched!
+        RegCloseKey(h1);
+        RegCloseKey(h2);
+
+        const int removed = AppRouter::scrubRegistryRoutesForExe(L"FakeSpotify.exe", { fakeVirtId });
+        CHECK(removed == 2, "Scrubbed exact 2 virtual-sink values for FakeSpotify.exe (got %d)", removed);
+        CHECK(!valExists(kTestSub, L"000_000") && !valExists(kTestSub, L"000_000_p") &&
+              !valExists(kTestSub, L"001_000") && !valExists(kTestSub, L"001_000_p"),
+              "Removed both 000_000/001_000 and companion *_p tags cleanly");
+        CHECK(valExists(kTestSub, L"002_000"), "Preserved non-virtual physical route untouched");
+        CHECK(valExists(kOtherSub, L"000_000"), "Preserved unrelated app route untouched");
+    } else {
+        if (h1) RegCloseKey(h1);
+        if (h2) RegCloseKey(h2);
+        CHECK(false, "Created temporary HKCU test keys");
+    }
+    RegDeleteKeyW(HKEY_CURRENT_USER, kTestSub);
+    RegDeleteKeyW(HKEY_CURRENT_USER, kOtherSub);
+}
+
 int main() {
     testDriftResamplerSoak(+200.0);
     testDriftResamplerSoak(-200.0);
     testHomeTheater71Channels();
     testSessionIdAndVoiceFilter();
+    testAppRouterRegistryScrub();
 
     std::printf("\n============================================\n");
     std::printf("Phase 2/4 Audio Bridge Tests: %s (failures=%d)\n",

@@ -14,6 +14,7 @@
 #endif
 #include <windows.h>
 #include <shellapi.h>
+#include <tlhelp32.h>
 #include <mmreg.h>
 #include <mmdeviceapi.h>
 #include <propsys.h>
@@ -128,6 +129,97 @@ static std::wstring findFallbackPhysicalEndpoint() {
     return {};
 }
 
+static std::wstring toLowerW(std::wstring s) {
+    for (auto& c : s) c = static_cast<wchar_t>(std::towlower(c));
+    return s;
+}
+
+static std::vector<uint32_t> findLivePidsByExe(const std::wstring& exeName) {
+    std::vector<uint32_t> out;
+    if (exeName.empty()) return out;
+    const std::wstring target = toLowerW(exeName);
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return out;
+    PROCESSENTRY32W pe{};
+    pe.dwSize = sizeof(pe);
+    if (Process32FirstW(snap, &pe)) {
+        do {
+            if (pe.th32ProcessID != 0 && toLowerW(pe.szExeFile) == target) {
+                out.push_back(pe.th32ProcessID);
+            }
+        } while (Process32NextW(snap, &pe));
+    }
+    CloseHandle(snap);
+    return out;
+}
+
+static void scrubRegistryForExeGuid(const std::wstring& exeName, const std::wstring& sinkGuid) {
+    if (exeName.empty() || sinkGuid.empty()) return;
+    const std::wstring targetLower = toLowerW(exeName);
+    const std::wstring slashSuffix = L"\\" + targetLower;
+    const std::wstring guidLower = toLowerW(sinkGuid);
+    std::wstring stemLower = targetLower;
+    if (stemLower.size() > 4 && stemLower.rfind(L".exe") == stemLower.size() - 4) {
+        stemLower.resize(stemLower.size() - 4);
+    }
+
+    constexpr const wchar_t* kBasePath = L"Software\\Microsoft\\Multimedia\\Audio\\DefaultEndpoint";
+    HKEY hRoot = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, kBasePath, 0, KEY_READ | KEY_WRITE, &hRoot) != ERROR_SUCCESS) return;
+
+    std::vector<std::wstring> subkeys;
+    wchar_t nameBuf[512];
+    for (DWORD idx = 0; ; ++idx) {
+        DWORD nameLen = 512;
+        if (RegEnumKeyExW(hRoot, idx, nameBuf, &nameLen, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) break;
+        subkeys.emplace_back(nameBuf, nameLen);
+    }
+    for (const auto& sub : subkeys) {
+        HKEY hSub = nullptr;
+        if (RegOpenKeyExW(hRoot, sub.c_str(), 0, KEY_READ | KEY_WRITE, &hSub) != ERROR_SUCCESS) continue;
+        wchar_t defBuf[1024] = {};
+        DWORD defSize = sizeof(defBuf) - sizeof(wchar_t);
+        DWORD defType = 0;
+        bool matched = false;
+        if (RegQueryValueExW(hSub, nullptr, nullptr, &defType,
+                             reinterpret_cast<BYTE*>(defBuf), &defSize) == ERROR_SUCCESS &&
+            (defType == REG_SZ || defType == REG_EXPAND_SZ)) {
+            const std::wstring low = toLowerW(defBuf);
+            if (low == targetLower ||
+                (low.size() >= slashSuffix.size() &&
+                 low.compare(low.size() - slashSuffix.size(), slashSuffix.size(), slashSuffix) == 0) ||
+                (low.find(L'!') != std::wstring::npos &&
+                 ((!stemLower.empty() && low.find(stemLower) != std::wstring::npos) ||
+                  (targetLower == L"microsoft.media.player.exe" && low.find(L"microsoft.zunemusic") != std::wstring::npos)))) {
+                matched = true;
+            }
+        }
+        if (matched) {
+            std::vector<std::wstring> toDel;
+            wchar_t valName[256];
+            BYTE data[1024];
+            for (DWORD vi = 0; ; ++vi) {
+                DWORD valLen = 256, dataLen = sizeof(data), type = 0;
+                if (RegEnumValueW(hSub, vi, valName, &valLen, nullptr, &type, data, &dataLen) != ERROR_SUCCESS) break;
+                if (valLen == 0) continue;
+                if (type == REG_SZ || type == REG_EXPAND_SZ) {
+                    std::wstring valStr(reinterpret_cast<const wchar_t*>(data), dataLen / sizeof(wchar_t));
+                    if (toLowerW(valStr).find(guidLower) != std::wstring::npos) {
+                        toDel.emplace_back(valName, valLen);
+                    }
+                }
+            }
+            for (const auto& vn : toDel) {
+                RegDeleteValueW(hSub, vn.c_str());
+                const std::wstring pName = vn + L"_p";
+                RegDeleteValueW(hSub, pName.c_str());
+            }
+        }
+        RegCloseKey(hSub);
+    }
+    RegCloseKey(hRoot);
+}
+
 static bool processMatchesCreationTime(uint32_t pid, uint64_t expectedCreationTime) {
     HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
     if (!h) return false;
@@ -180,15 +272,28 @@ static void restoreAllOnCrash(bool restoreGlobal,
                 }
                 if (factory) {
                     for (const auto& e : entries) {
-                        if (!e.active || e.pid == 0) continue;
-                        if (processMatchesCreationTime(e.pid, e.creationTimeFileTime)) {
+                        if (!e.active) continue;
+                        if (e.pid != 0 && processMatchesCreationTime(e.pid, e.creationTimeFileTime)) {
                             factory->SetPersistedDefaultAudioEndpoint(e.pid, eRender, eConsole, nullptr);
                             factory->SetPersistedDefaultAudioEndpoint(e.pid, eRender, eMultimedia, nullptr);
+                        }
+                        if (e.exeName[0] != L'\0') {
+                            for (uint32_t lpid : findLivePidsByExe(e.exeName)) {
+                                factory->SetPersistedDefaultAudioEndpoint(lpid, eRender, eConsole, nullptr);
+                                factory->SetPersistedDefaultAudioEndpoint(lpid, eRender, eMultimedia, nullptr);
+                            }
                         }
                     }
                 }
             }
             WindowsDeleteString(className);
+        }
+        // Also scrub stale dead-PID registry entries for every virtual-sink route!
+        for (const auto& e : entries) {
+            if (!e.active) continue;
+            if (e.exeName[0] != L'\0' && e.sinkGuid[0] != L'\0') {
+                scrubRegistryForExeGuid(e.exeName, e.sinkGuid);
+            }
         }
     }
     RoUninitialize();

@@ -135,11 +135,13 @@ int main() {
 
     const char* roomNames[3] = {"Ambient", "Direct", "Reverberant"};
     const char* modeNames[4] = {"WideStage3OA", "VirtualStereo20", "EaryRef", "WideStage71OBR"};
-    // +1.30 dB psychoacoustic binaural externalization loudness compensation vs in-head dry stereo
-    const double targetLufs = dryLufs + 1.30;
-    std::printf("  (Perceived headphone externalization target = %.2f LUFS = Dry + 1.30 dB)\n", targetLufs);
+    // Per-mode psychoacoustic binaural externalization compensation:
+    //   - VirtualStereo20 (±30 deg high correlation r0~0.81): Dry + 0.00 dB (ZERO false volume jump!)
+    //   - 360-deg surround modes (WideStage3OA, WideStage71OBR, EaryRef): Dry + 1.15 dB externalization match
+    const double modeExtBoost[4] = { 1.15, 0.00, 1.15, 1.15 };
 
     for (int m = 0; m < 4; ++m) {
+        const double targetLufs = dryLufs + modeExtBoost[m];
         for (int r = 0; r < 3; ++r) {
             SpatialParams p;
             p.spatialEnabled = true;
@@ -147,8 +149,8 @@ int main() {
             p.roomProfile = static_cast<RoomProfile>(r);
             p.stretchMaxDeg = 135.0f;
             const double wetLufs = measureModeLufs(L, R, p);
-            std::printf("  %-16s | %-11s -> raw=%.2f LUFS | trim(Dry)=%+.2f | trim(Dry+1.3)=%+.2f dB\n",
-                        modeNames[m], roomNames[r], wetLufs, dryLufs - wetLufs, targetLufs - wetLufs);
+            std::printf("  %-16s | %-11s -> raw=%.2f LUFS | target=%+.2f | trim=%+.2f dB\n",
+                        modeNames[m], roomNames[r], wetLufs, modeExtBoost[m], targetLufs - wetLufs);
         }
     }
 

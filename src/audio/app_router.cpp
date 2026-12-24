@@ -4,6 +4,7 @@
 #include <mmdeviceapi.h>
 #include <roapi.h>
 #include <shlobj.h>
+#include <tlhelp32.h>
 #include <winstring.h>
 #include <inspectable.h>
 #include <wrl/client.h>
@@ -201,12 +202,154 @@ int AppRouter::recoverOrphanedRegistryRoutes(const std::vector<std::wstring>& kn
             if (RegDeleteValueW(hSub, vn.c_str()) == ERROR_SUCCESS) {
                 ++cleaned;
             }
+            const std::wstring pName = vn + L"_p";
+            RegDeleteValueW(hSub, pName.c_str());
         }
         RegCloseKey(hSub);
     }
 
     RegCloseKey(hRoot);
     return cleaned;
+}
+
+std::vector<uint32_t> AppRouter::findLivePidsByExeName(const std::wstring& exeName) {
+    std::vector<uint32_t> pids;
+    if (exeName.empty()) return pids;
+    const std::wstring target = toLowerW(exeName);
+    const DWORD selfPid = GetCurrentProcessId();
+
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return pids;
+
+    PROCESSENTRY32W pe{};
+    pe.dwSize = sizeof(pe);
+    if (Process32FirstW(snap, &pe)) {
+        do {
+            if (pe.th32ProcessID != 0 && pe.th32ProcessID != selfPid) {
+                if (toLowerW(pe.szExeFile) == target) {
+                    pids.push_back(pe.th32ProcessID);
+                }
+            }
+        } while (Process32NextW(snap, &pe));
+    }
+    CloseHandle(snap);
+    return pids;
+}
+
+int AppRouter::scrubRegistryRoutesForExe(const std::wstring& exeName,
+                                         const std::vector<std::wstring>& virtualSinkIds) {
+    if (exeName.empty() || virtualSinkIds.empty()) return 0;
+
+    std::vector<std::wstring> sinkGuids;
+    for (const auto& id : virtualSinkIds) {
+        const std::wstring g = extractEndpointGuid(id);
+        if (!g.empty()) sinkGuids.push_back(g);
+    }
+    if (sinkGuids.empty()) return 0;
+
+    const std::wstring targetLower = toLowerW(exeName);
+    const std::wstring slashSuffix = L"\\" + targetLower;
+    std::wstring stemLower = targetLower;
+    if (stemLower.size() > 4 && stemLower.rfind(L".exe") == stemLower.size() - 4) {
+        stemLower.resize(stemLower.size() - 4);
+    }
+
+    auto matchesAppKey = [&](const std::wstring& defVal) -> bool {
+        const std::wstring low = toLowerW(defVal);
+        if (low.empty()) return false;
+        if (low == targetLower) return true;
+        if (low.size() >= slashSuffix.size() &&
+            low.compare(low.size() - slashSuffix.size(), slashSuffix.size(), slashSuffix) == 0) {
+            return true;
+        }
+        // UWP AUMID matching (e.g. Microsoft.ZuneMusic_... for Microsoft.Media.Player.exe)
+        if (low.find(L'!') != std::wstring::npos) {
+            if (!stemLower.empty() && low.find(stemLower) != std::wstring::npos) return true;
+            if (targetLower == L"microsoft.media.player.exe" &&
+                low.find(L"microsoft.zunemusic") != std::wstring::npos) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    int cleaned = 0;
+    constexpr const wchar_t* kBasePath = L"Software\\Microsoft\\Multimedia\\Audio\\DefaultEndpoint";
+    HKEY hRoot = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, kBasePath, 0, KEY_READ | KEY_WRITE, &hRoot) != ERROR_SUCCESS) {
+        return 0;
+    }
+
+    std::vector<std::wstring> subkeys;
+    wchar_t nameBuf[512];
+    for (DWORD idx = 0; ; ++idx) {
+        DWORD nameLen = 512;
+        if (RegEnumKeyExW(hRoot, idx, nameBuf, &nameLen, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) {
+            break;
+        }
+        subkeys.emplace_back(nameBuf, nameLen);
+    }
+
+    for (const auto& sub : subkeys) {
+        HKEY hSub = nullptr;
+        if (RegOpenKeyExW(hRoot, sub.c_str(), 0, KEY_READ | KEY_WRITE, &hSub) != ERROR_SUCCESS) {
+            continue;
+        }
+        wchar_t defBuf[1024] = {};
+        DWORD defSize = sizeof(defBuf) - sizeof(wchar_t);
+        DWORD defType = 0;
+        bool appMatched = false;
+        if (RegQueryValueExW(hSub, nullptr, nullptr, &defType,
+                             reinterpret_cast<BYTE*>(defBuf), &defSize) == ERROR_SUCCESS &&
+            (defType == REG_SZ || defType == REG_EXPAND_SZ)) {
+            appMatched = matchesAppKey(defBuf);
+        }
+
+        if (appMatched) {
+            std::vector<std::wstring> valuesToDelete;
+            wchar_t valName[256];
+            BYTE data[1024];
+            for (DWORD vi = 0; ; ++vi) {
+                DWORD valLen = 256;
+                DWORD dataLen = sizeof(data);
+                DWORD type = 0;
+                if (RegEnumValueW(hSub, vi, valName, &valLen, nullptr, &type, data, &dataLen) != ERROR_SUCCESS) {
+                    break;
+                }
+                if (valLen == 0) continue; // Never delete the (default) app identifier!
+                if (type == REG_SZ || type == REG_EXPAND_SZ) {
+                    std::wstring valStr(reinterpret_cast<const wchar_t*>(data), dataLen / sizeof(wchar_t));
+                    const std::wstring low = toLowerW(valStr);
+                    for (const auto& g : sinkGuids) {
+                        if (low.find(g) != std::wstring::npos) {
+                            valuesToDelete.emplace_back(valName, valLen);
+                            break;
+                        }
+                    }
+                }
+            }
+            for (const auto& vn : valuesToDelete) {
+                if (RegDeleteValueW(hSub, vn.c_str()) == ERROR_SUCCESS) {
+                    ++cleaned;
+                }
+                const std::wstring pName = vn + L"_p";
+                RegDeleteValueW(hSub, pName.c_str());
+            }
+        }
+        RegCloseKey(hSub);
+    }
+
+    RegCloseKey(hRoot);
+    return cleaned;
+}
+
+bool AppRouter::isKnownVirtualSinkLocked(const std::wstring& sinkId) const {
+    const std::wstring g = extractEndpointGuid(sinkId);
+    if (g.empty()) return false;
+    for (const auto& v : knownVirtualSinkIds_) {
+        if (extractEndpointGuid(v) == g) return true;
+    }
+    return false;
 }
 
 uint64_t AppRouter::queryProcessCreationTime(uint32_t pid) {
@@ -302,15 +445,58 @@ bool AppRouter::routeProcessGroup(const std::vector<uint32_t>& pids, const std::
     return any;
 }
 
-bool AppRouter::unrouteProcessGroup(const std::vector<uint32_t>& pids) {
+bool AppRouter::unrouteProcessGroup(const std::vector<uint32_t>& pids, const std::wstring& exeName) {
     bool any = false;
+    std::wstring resolvedExe = exeName;
+    if (resolvedExe.empty()) {
+        std::lock_guard<std::mutex> lk(mu_);
+        for (uint32_t pid : pids) {
+            for (const auto& r : routed_) {
+                if (r.pid == pid && !r.exeName.empty()) {
+                    resolvedExe = r.exeName;
+                    break;
+                }
+            }
+            if (!resolvedExe.empty()) break;
+        }
+    }
+
     for (uint32_t pid : pids) {
         if (unrouteProcess(pid)) any = true;
+    }
+
+    if (!resolvedExe.empty()) {
+        // Also unroute ANY respawned live child PIDs (Spotify/Chrome/Electron respawn audio workers!)
+        const auto livePids = findLivePidsByExeName(resolvedExe);
+        for (uint32_t lpid : livePids) {
+            if (setPersistedEndpointRaw(lpid, nullptr)) any = true;
+        }
+        // Scrub persisted registry entries for dead PIDs pointing at our virtual sinks!
+        std::vector<std::wstring> sinksCopy;
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            sinksCopy = knownVirtualSinkIds_;
+            const std::wstring lowExe = toLowerW(resolvedExe);
+            routed_.erase(std::remove_if(routed_.begin(), routed_.end(),
+                                         [&](const RoutedProcessInfo& r) { return toLowerW(r.exeName) == lowExe; }),
+                          routed_.end());
+            routedExeHistory_.erase(std::remove_if(routedExeHistory_.begin(), routedExeHistory_.end(),
+                                                   [&](const ExeRouteRecord& rec) { return toLowerW(rec.exeName) == lowExe; }),
+                                    routedExeHistory_.end());
+            syncWatchdogShmLocked();
+            writeWalLocked();
+        }
+        if (scrubRegistryRoutesForExe(resolvedExe, sinksCopy) > 0) any = true;
     }
     return any;
 }
 
 bool AppRouter::initialize(const std::vector<std::wstring>& knownVirtualSinkIds) {
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        knownVirtualSinkIds_ = knownVirtualSinkIds;
+    }
+
     // 0. Recover Windows Default Device if previous session crashed while in Global Mode!
     recoverGlobalModeWalIfPresent();
 
@@ -352,7 +538,9 @@ bool AppRouter::initialize(const std::vector<std::wstring>& knownVirtualSinkIds)
 }
 
 void AppRouter::shutdown() {
-    unrouteAll(false);
+    // CRITICAL: ALWAYS pass includePersistent=true on shutdown so NO app or game
+    // can EVER stay pinned to a closed virtual sink after SpatialStage exits!
+    unrouteAll(true);
     stopWatchdog(true);
 
     std::lock_guard<std::mutex> lk(mu_);
@@ -401,6 +589,20 @@ bool AppRouter::routeProcess(uint32_t pid, const std::wstring& exeName,
         info.persistedGameProfile = persistAcrossExit;
         routed_.push_back(std::move(info));
     }
+    if (!exeName.empty() && isKnownVirtualSinkLocked(sinkEndpointId)) {
+        const std::wstring lowExe = toLowerW(exeName);
+        bool histFound = false;
+        for (auto& h : routedExeHistory_) {
+            if (toLowerW(h.exeName) == lowExe) {
+                h.sinkEndpointId = sinkEndpointId;
+                histFound = true;
+                break;
+            }
+        }
+        if (!histFound) {
+            routedExeHistory_.push_back({exeName, sinkEndpointId});
+        }
+    }
     syncWatchdogShmLocked();
     writeWalLocked();
     return true;
@@ -410,32 +612,81 @@ bool AppRouter::unrouteProcess(uint32_t pid) {
     if (pid == 0) return false;
     const bool ok = setPersistedEndpointRaw(pid, nullptr);
 
-    std::lock_guard<std::mutex> lk(mu_);
-    routed_.erase(std::remove_if(routed_.begin(), routed_.end(),
-                                 [pid](const RoutedProcessInfo& r) { return r.pid == pid; }),
-                  routed_.end());
-    syncWatchdogShmLocked();
-    writeWalLocked();
+    std::wstring matchedExe;
+    std::vector<std::wstring> sinksCopy;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        for (const auto& r : routed_) {
+            if (r.pid == pid) {
+                matchedExe = r.exeName;
+                break;
+            }
+        }
+        sinksCopy = knownVirtualSinkIds_;
+        routed_.erase(std::remove_if(routed_.begin(), routed_.end(),
+                                     [pid](const RoutedProcessInfo& r) { return r.pid == pid; }),
+                      routed_.end());
+        syncWatchdogShmLocked();
+        writeWalLocked();
+    }
+    if (!ok && !matchedExe.empty()) {
+        // Dead PID fallback: clear any live sibling PIDs + scrub stale virtual-sink registry entry!
+        for (uint32_t lpid : findLivePidsByExeName(matchedExe)) {
+            setPersistedEndpointRaw(lpid, nullptr);
+        }
+        scrubRegistryRoutesForExe(matchedExe, sinksCopy);
+    }
     return ok;
 }
 
 void AppRouter::unrouteAll(bool includePersistent) {
     std::vector<uint32_t> toRestore;
+    std::vector<std::wstring> exesToScrub;
+    std::vector<std::wstring> sinksCopy;
+    auto pushUniqueExe = [&](const std::wstring& exe) {
+        if (exe.empty()) return;
+        const std::wstring low = toLowerW(exe);
+        for (const auto& existing : exesToScrub) {
+            if (toLowerW(existing) == low) return;
+        }
+        exesToScrub.push_back(exe);
+    };
+
     {
         std::lock_guard<std::mutex> lk(mu_);
+        sinksCopy = knownVirtualSinkIds_;
         for (const auto& r : routed_) {
             if (includePersistent || !r.persistedGameProfile) {
                 toRestore.push_back(r.pid);
+                if (isKnownVirtualSinkLocked(r.targetSinkId)) {
+                    pushUniqueExe(r.exeName);
+                }
+            }
+        }
+        if (includePersistent) {
+            for (const auto& h : routedExeHistory_) {
+                pushUniqueExe(h.exeName);
             }
         }
     }
+
     for (uint32_t pid : toRestore) {
         setPersistedEndpointRaw(pid, nullptr);
     }
+    for (const auto& exe : exesToScrub) {
+        // Live sibling/respawned PIDs (e.g. Spotify/Chrome audio subprocesses)
+        for (uint32_t lpid : findLivePidsByExeName(exe)) {
+            setPersistedEndpointRaw(lpid, nullptr);
+        }
+        // Dead-PID registry cleanup (e.g. Spotify closed before SpatialStage exited!)
+        scrubRegistryRoutesForExe(exe, sinksCopy);
+    }
+
     {
         std::lock_guard<std::mutex> lk(mu_);
         if (includePersistent) {
             routed_.clear();
+            routedExeHistory_.clear();
         } else {
             routed_.erase(std::remove_if(routed_.begin(), routed_.end(),
                                          [](const RoutedProcessInfo& r) { return !r.persistedGameProfile; }),
@@ -472,13 +723,37 @@ void AppRouter::syncWatchdogShmLocked() {
     InterlockedIncrement(&layout->seqLock); // Odd = writing
     uint32_t count = 0;
     for (const auto& r : routed_) {
-        if (r.persistedGameProfile) continue; // Only restore transient routes on crash
         if (count >= kMaxWatchdogRoutes) break;
         auto& dst = layout->routes[count++];
         dst.pid = r.pid;
         dst.active = 1;
         dst.creationTimeFileTime = r.creationTime;
         wcsncpy_s(dst.exeName, 64, r.exeName.c_str(), _TRUNCATE);
+        const std::wstring guid = isKnownVirtualSinkLocked(r.targetSinkId)
+                                      ? extractEndpointGuid(r.targetSinkId)
+                                      : L"";
+        wcsncpy_s(dst.sinkGuid, 48, guid.c_str(), _TRUNCATE);
+    }
+    // Also record any exe from routedExeHistory_ not already represented with a sinkGuid
+    // so even if Spotify exited BEFORE SpatialStage crashed, the watchdog still scrubs its registry key!
+    for (const auto& h : routedExeHistory_) {
+        if (count >= kMaxWatchdogRoutes) break;
+        const std::wstring lowExe = toLowerW(h.exeName);
+        bool covered = false;
+        for (uint32_t i = 0; i < count; ++i) {
+            if (toLowerW(layout->routes[i].exeName) == lowExe && layout->routes[i].sinkGuid[0] != L'\0') {
+                covered = true;
+                break;
+            }
+        }
+        if (covered) continue;
+        auto& dst = layout->routes[count++];
+        dst.pid = 0;
+        dst.active = 1;
+        dst.creationTimeFileTime = 0;
+        wcsncpy_s(dst.exeName, 64, h.exeName.c_str(), _TRUNCATE);
+        const std::wstring guid = extractEndpointGuid(h.sinkEndpointId);
+        wcsncpy_s(dst.sinkGuid, 48, guid.c_str(), _TRUNCATE);
     }
     layout->routeCount = count;
     InterlockedIncrement(&layout->seqLock); // Even = consistent

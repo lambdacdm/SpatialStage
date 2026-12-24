@@ -5,7 +5,7 @@
 namespace spatial {
 
 static constexpr uint32_t kWatchdogShmMagic = 0x53505354u; // "SPST"
-static constexpr uint32_t kWatchdogShmVersion = 2;
+static constexpr uint32_t kWatchdogShmVersion = 3;
 static constexpr uint32_t kMaxWatchdogRoutes = 64;
 
 struct WatchdogRouteEntry {
@@ -13,6 +13,7 @@ struct WatchdogRouteEntry {
     uint32_t active;
     uint64_t creationTimeFileTime; // Verified before restoring to prevent PID reuse!
     wchar_t exeName[64];
+    wchar_t sinkGuid[48];          // Lowercase virtual-sink GUID for dead-PID registry scrub on crash!
 };
 
 struct WatchdogShmLayout {

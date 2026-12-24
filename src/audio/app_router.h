@@ -46,9 +46,10 @@ public:
     bool unrouteProcess(uint32_t pid);
 
     // Route/unroute ALL PIDs belonging to `pids` (multi-process apps like Spotify / Chrome / Steam).
+    // Passing `exeName` also clears respawned child PIDs and scrubs dead-PID virtual-sink registry entries!
     bool routeProcessGroup(const std::vector<uint32_t>& pids, const std::wstring& exeName,
                            const std::wstring& sinkEndpointId, bool persistAcrossExit = false);
-    bool unrouteProcessGroup(const std::vector<uint32_t>& pids);
+    bool unrouteProcessGroup(const std::vector<uint32_t>& pids, const std::wstring& exeName = L"");
 
     // Update Watchdog SHM + disk WAL for Global Default-Device Takeover crash protection!
     void setGlobalModeWatchdogState(bool active,
@@ -80,21 +81,37 @@ public:
     // and delete ONLY keys whose values reference one of `knownVirtualSinkIds`.
     static int recoverOrphanedRegistryRoutes(const std::vector<std::wstring>& knownVirtualSinkIds);
 
+    // Surgical per-exe registry scrub: removes ONLY values matching `virtualSinkIds` for `exeName`
+    // (fixes dead/respawned PID leftovers without ever touching other apps or physical routes!).
+    static int scrubRegistryRoutesForExe(const std::wstring& exeName,
+                                         const std::vector<std::wstring>& virtualSinkIds);
+
+    // Enumerate all currently live PIDs whose process image filename matches `exeName`.
+    static std::vector<uint32_t> findLivePidsByExeName(const std::wstring& exeName);
+
     // Static low-level COM helper also usable by spatial_watchdog.exe.
     static bool setPersistedEndpointRaw(uint32_t pid, const std::wstring* swdRenderIdOrNull);
     static bool getPersistedEndpointRaw(uint32_t pid, std::wstring& outSwdId);
 
 private:
+    struct ExeRouteRecord {
+        std::wstring exeName;
+        std::wstring sinkEndpointId;
+    };
+
     void syncWatchdogShmLocked();
     void writeWalLocked();
     void launchWatchdog();
     void stopWatchdog(bool cleanExit);
+    bool isKnownVirtualSinkLocked(const std::wstring& sinkId) const;
     static uint64_t queryProcessCreationTime(uint32_t pid);
     static std::wstring getWalPath();
 
     mutable std::mutex mu_;
     bool factoryReady_ = false;
+    std::vector<std::wstring> knownVirtualSinkIds_;
     std::vector<RoutedProcessInfo> routed_;
+    std::vector<ExeRouteRecord> routedExeHistory_;
 
     void* shmHandle_ = nullptr;
     void* shmPtr_ = nullptr;

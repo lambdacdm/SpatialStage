@@ -27,8 +27,8 @@ bool SpatialEngine::prepare(int sampleRate) {
     upmixers_[0].prepare(sampleRate, LatencyMode::VideoLowLatency, kBlockSize);
     upmixers_[1].prepare(sampleRate, LatencyMode::MusicBalanced,   kBlockSize);
     upmixers_[2].prepare(sampleRate, LatencyMode::MusicHighRes,    kBlockSize);
-    WideStage3OAUpmixer::computeCenterBloomSH3(0.35f, subBloomSH_);
-    curSubBloomK_ = 0.35f;
+    WideStage3OAUpmixer::computeCenterBloomSH3(0.00f, subBloomSH_);
+    curSubBloomK_ = 0.00f;
 
     lr4_.prepare(sampleRate, 100.0f, 4096);
     eq_.prepare(sampleRate);
@@ -481,10 +481,10 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
                 curSubBloomK_ = lk;
             }
             // Inject STFT-delay-aligned LR4 low-pass cleanly into the SAME unified room (shAmb_)
-            // using exact Parseval-normalized frontal bloom -> 0.0 deg phase lock + warm full room bass!
-            constexpr float kInvSqrt2 = 0.7071067811865475f;
+            // with +1.2 dB sub-bass alignment matching 7.1/Dry punch (0.0 deg phase lock, warm bass!).
+            constexpr float kSubAlign = 0.7071067811865475f * 1.15f;
             for (int q = 0; q < 16; ++q) {
-                const float w = subBloomSH_[q] * kInvSqrt2;
+                const float w = subBloomSH_[q] * kSubAlign;
                 if (std::abs(w) < 1e-7f) continue;
                 float* dst = shAmb_[q].data();
                 for (int i = 0; i < kBlockSize; ++i) {

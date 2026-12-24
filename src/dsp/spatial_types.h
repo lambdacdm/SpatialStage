@@ -116,16 +116,16 @@ struct SpatialParams {
 
     // Core macro controls
     float stretchMaxDeg = 90.0f;      // [30.0, 135.0] default 90 deg sweet spot
-    float stretchCurve = 1.00f;       // [0.50, 1.50] 1.0 = smooth sin(pi/2*u) finite-slope expansion
-    float ambienceAmount = 1.0f;      // [0.0, 1.5] scales phase-intact surround arc
-    float heightAmount = 0.75f;       // [0.0, 1.0] scales subtle 3D surround elevation
+    float stretchCurve = 0.90f;       // [0.50, 1.50] 0.90 = bold Eary-like open finite-slope spread
+    float ambienceAmount = 1.0f;      // [0.0, 1.5] scales phase-intact surround arc (100% default)
+    float heightAmount = 0.20f;       // [0.0, 1.0] subtle air lift without darkening treble
 
-    // Advanced orthogonal controls (WideStage 3OA & 7.1->OBR)
-    float leakCenter = 0.35f;         // [0.0, 1.5] frontal center spread (C -> FL/FR) for WideStage
-    float vocalDirectMix = 0.20f;     // [0.0, 1.0] subtle frontal Direct presence polish (80% unified room)
+    // Advanced orthogonal controls (WideStage 3OA & 7.1->OBR — aesthetic aligned toward Eary!)
+    float leakCenter = 0.00f;         // [0.0, 1.5] default 0.00 (crisp bright center like Eary!)
+    float vocalDirectMix = 0.00f;     // [0.0, 1.0] default 0.00 (100% cohesive room depth like Eary!)
     float diffuseAmbientSend = 1.00f; // [0.0, 1.0] unified room blend (1.0 = full cohesive OBR room)
-    float rearAirDb = 0.0f;           // [0.0, 1.5] high-shelf >=4.5kHz on direct |az|>105 deg
-    bool bassBypassEnabled = true;    // LR4 100 Hz -> unified room frontal bloom (0 deg phase lock, warm bass)
+    float rearAirDb = 0.65f;          // [0.0, 1.5] gentle >3.5kHz air sparkle matching Eary brightness
+    bool bassBypassEnabled = true;    // LR4 100 Hz -> unified room center (0 deg phase lock, warm bass)
     float bassBypassHz = 100.0f;      // [60.0, 150.0]
 
     // Exact Eary's Spatial Expander 7.1 native controls (factory defaults!)

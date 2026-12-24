@@ -572,7 +572,7 @@ bool SpatialStageApp::workerSetGlobalSpatialMode(bool enable, bool showOsd) {
         wGlobalOrigConsoleId_ = origC;
         wGlobalOrigMultiId_ = origM;
 
-        router_.unrouteAll(false);
+        router_.unrouteAll(true);
         router_.setGlobalModeWatchdogState(true, wGlobalOrigConsoleId_, wGlobalOrigMultiId_);
 
         workerRefreshSessions();
@@ -613,7 +613,7 @@ bool SpatialStageApp::workerSetGlobalSpatialMode(bool enable, bool showOsd) {
         if (!restoreId.empty()) {
             AudioDeviceManager::setDefaultRenderEndpoint(restoreId);
         }
-        router_.unrouteAll(false);
+        router_.unrouteAll(true);
         router_.setGlobalModeWatchdogState(false, L"", L"");
         wGlobalModeRunning_ = false;
 
@@ -838,7 +838,9 @@ void SpatialStageApp::drawSpatialRadar(float diameter) {
     dl->AddLine(ImVec2(c.x, c.y - R), ImVec2(c.x, c.y + R), IM_COL32(255, 255, 255, 14), 1.0f);
 
     constexpr float kPi = 3.1415926535f;
-    const float stretchRad = (isNative ? 135.0f : config_.params.stretchMaxDeg) * (kPi / 180.0f);
+    const bool isStereo20 = !isNative && (config_.params.engineMode == EngineMode::VirtualStereo20);
+    const float displayDeg = isNative ? 135.0f : (isStereo20 ? 30.0f : config_.params.stretchMaxDeg);
+    const float stretchRad = displayDeg * (kPi / 180.0f);
     const ImU32 arcCol = !enabled ? IM_COL32(120, 134, 158, 100) : (isNative ? kColGreen : kColCyan);
     dl->PathClear();
     dl->PathArcTo(c, R + dp(2), -kPi * 0.5f - stretchRad, -kPi * 0.5f + stretchRad, 48);
@@ -867,7 +869,8 @@ void SpatialStageApp::drawSpatialRadar(float diameter) {
     for (float deg : spkDegs) {
         const float a = -kPi * 0.5f - deg * (kPi / 180.0f);
         const ImVec2 pt(c.x + std::cos(a) * R, c.y + std::sin(a) * R);
-        const bool inArc = std::abs(deg) <= (isNative ? 135.0f : config_.params.stretchMaxDeg) + 1.0f;
+        const bool inArc = isStereo20 ? (std::abs(std::abs(deg) - 30.0f) < 1.0f)
+                                      : (std::abs(deg) <= displayDeg + 1.0f);
         dl->AddCircleFilled(pt, inArc ? dp(3.0f) : dp(1.8f),
                             (inArc && enabled) ? kColCyanBright : IM_COL32(92, 106, 132, 150));
     }
@@ -1322,7 +1325,13 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
     ImGui::Text("声场展开宽度");
     ImGui::SameLine();
     ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, 14.0f);
-    char degBuf[16]; std::snprintf(degBuf, sizeof(degBuf), "%.0f°", config_.params.stretchMaxDeg);
+    char degBuf[28];
+    if (config_.params.engineMode == EngineMode::VirtualStereo20 && !isNative)
+        std::snprintf(degBuf, sizeof(degBuf), "2.0 固定 ±30°");
+    else if (isNative)
+        std::snprintf(degBuf, sizeof(degBuf), "原生 7.1");
+    else
+        std::snprintf(degBuf, sizeof(degBuf), "%.0f°", config_.params.stretchMaxDeg);
     ImGui::SetCursorPosX(rightX + rightW - ImGui::CalcTextSize(degBuf).x);
     ImGui::TextColored(ImVec4(0.15f, 0.85f, 0.96f, 1.0f), "%s", degBuf);
     ImGui::PopFont();
@@ -1330,6 +1339,10 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
     if (DolbyHSlider("##stretch", rightW, &config_.params.stretchMaxDeg, 30.0f, 135.0f, 90.0f, dpiScale_)) {
         config_.activePreset = PresetId::Custom;
         changed = true;
+    }
+    if (upmixDisabled && config_.params.engineMode == EngineMode::VirtualStereo20 && !isNative &&
+        ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        ImGui::SetTooltip("「2.0 监听」不做环绕上混，只模拟正前方 ±30° 立体声监听音箱，故宽度固定。");
     }
     ImGui::PushFont(fonts_.regular, 11.5f);
     ImGui::SetCursorPosX(rightX);
@@ -1352,6 +1365,7 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
     ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, 14.0f);
     char ambBuf[24];
     if (config_.params.engineMode == EngineMode::EaryRef) std::snprintf(ambBuf, sizeof(ambBuf), "Eary 无此项");
+    else if (config_.params.engineMode == EngineMode::VirtualStereo20 && !isNative) std::snprintf(ambBuf, sizeof(ambBuf), "2.0 无此项");
     else std::snprintf(ambBuf, sizeof(ambBuf), "%.0f%%", config_.params.ambienceAmount * 100.0f);
     ImGui::SetCursorPosX(rightX + rightW - ImGui::CalcTextSize(ambBuf).x);
     ImGui::TextColored(ImVec4(0.15f, 0.85f, 0.96f, 1.0f), "%s", ambBuf);
@@ -1684,7 +1698,7 @@ void SpatialStageApp::renderPageAppsGlobal(float width, float height) {
             configDirty_ = true;
             postControlTask([this]() {
                 wAutoRouteApps_.clear();
-                router_.unrouteAll(false);
+                router_.unrouteAll(true);
                 workerRefreshSessions();
             });
         }
@@ -1763,7 +1777,7 @@ void SpatialStageApp::renderPageAppsGlobal(float width, float height) {
                             if (routed && !wActiveVirtualId_.empty()) {
                                 router_.routeProcessGroup(pidsCopy, exeCopy, wActiveVirtualId_, false);
                             } else {
-                                router_.unrouteProcessGroup(pidsCopy);
+                                router_.unrouteProcessGroup(pidsCopy, exeCopy);
                             }
                             workerRefreshSessions();
                         });
@@ -1892,12 +1906,12 @@ void SpatialStageApp::renderPageAdvanced(float width, float height) {
         advSlider("LFE 增益（拉到最左 -12.1 dB 关闭）", &config_.params.earyLfeLevelDb, -12.1f, 12.0f, 0.0f, "%+.1f dB", false);
     } else {
         if (!isWideMode) ImGui::BeginDisabled();
-        advSlider("Leak Center（中置泄漏 / 前场铺开）", &config_.params.leakCenter, 0.0f, 1.5f, 0.35f, "%.2f", false);
-        advSlider("人声中置直达润饰", &config_.params.vocalDirectMix, 0.0f, 1.0f, 0.20f, "%.0f%%", true);
+        advSlider("Leak Center（中置泄漏 / 前场铺开）", &config_.params.leakCenter, 0.0f, 1.5f, 0.00f, "%.2f", false);
+        advSlider("人声中置直达润饰", &config_.params.vocalDirectMix, 0.0f, 1.0f, 0.00f, "%.0f%%", true);
         advSlider("虚拟房间融合度（统一声场）", &config_.params.diffuseAmbientSend, 0.0f, 1.0f, 1.00f, "%.0f%%", true);
-        advSlider("3D 垂直高度感", &config_.params.heightAmount, 0.0f, 1.0f, 0.75f, "%.0f%%", true);
-        advSlider("后方空气感补偿（>105°）", &config_.params.rearAirDb, 0.0f, 1.5f, 0.0f, "+%.2f dB", false);
-        advSlider("展开非线性曲率 γ", &config_.params.stretchCurve, 0.50f, 1.50f, 1.00f, "%.2f", false);
+        advSlider("3D 垂直高度感", &config_.params.heightAmount, 0.0f, 1.0f, 0.20f, "%.0f%%", true);
+        advSlider("外围空气感与明亮度（>3.5kHz）", &config_.params.rearAirDb, 0.0f, 1.5f, 0.65f, "+%.2f dB", false);
+        advSlider("展开非线性曲率 γ", &config_.params.stretchCurve, 0.50f, 1.50f, 0.90f, "%.2f", false);
 
         ImGui::Dummy(ImVec2(0, dp(4)));
         ImGui::SetCursorPosX(padX);

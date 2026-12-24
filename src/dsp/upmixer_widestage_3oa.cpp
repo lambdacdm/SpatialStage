@@ -155,12 +155,12 @@ void WideStage3OAUpmixer::prepare(double sampleRate, LatencyMode mode, int maxBl
     relAlpha_ = static_cast<float>(1.0 - std::exp(-hopSec / 0.045));
 
     curBloomK_ = -1.0f;
-    computeCenterBloomSH3(0.35f, bloomFull_);
+    computeCenterBloomSH3(0.00f, bloomFull_);
     constexpr int kHorizMap[kNumUniqueHoriz] = { 0, 1, 3, 4, 8, 9, 15 };
     for (int u = 0; u < kNumUniqueHoriz; ++u) {
         bloomHoriz_[u] = bloomFull_[kHorizMap[u]];
     }
-    curBloomK_ = 0.35f;
+    curBloomK_ = 0.00f;
 
     inRingL_.assign(static_cast<size_t>(fftSize_), 0.0f);
     inRingR_.assign(static_cast<size_t>(fftSize_), 0.0f);
@@ -194,7 +194,8 @@ void WideStage3OAUpmixer::prepare(double sampleRate, LatencyMode mode, int maxBl
     for (size_t k = 0; k < nBins; ++k) {
         const float f = static_cast<float>(k) * binHz;
         const float erbHz = 24.7f * (4.37f * (f * 0.001f) + 1.0f);
-        erbRadius_[k] = std::clamp(static_cast<int>(std::round(0.45f * erbHz / binHz)), 1, 10);
+        // Cap radius at 5 bins (not 10) so 2-16 kHz stereo sparkle stays crisp and wide like Eary!
+        erbRadius_[k] = std::clamp(static_cast<int>(std::round(0.32f * erbHz / binHz)), 1, 5);
     }
 
     covLL_.assign(nBins, 0.0f);
@@ -392,16 +393,23 @@ void WideStage3OAUpmixer::processFrame3OA(const SpatialParams& params) noexcept 
         const float stretchedAbs = shapePanFiniteSlope(absU, gamma) * thetaMaxRad;
         const float az = (u >= 0.0f) ? stretchedAbs : -stretchedAbs;
 
-        float dirGain = 1.0f;
+        // Gentle lateral head-baffle compensation (0 dB at 0 deg center, -1.5 dB at +-90 deg side,
+        // -0.7 dB at +-135 deg rear) counteracts OBR's ipsilateral pinna boost so quiet peripheral
+        // sound effects stay faithful to the original mix instead of jumping out!
+        const float s1 = std::sin(az);
+        const float c1 = std::cos(az);
+        float dirGain = 1.0f - 0.16f * (s1 * s1);
+        float ambAirGain = 1.0f;
         const float fHz = static_cast<float>(k) * binHz;
-        if (rearAirLin > 1.0001f && fHz > 4500.0f) {
-            constexpr float kRearStart = 105.0f * kDeg2Rad;
-            constexpr float kRearFull  = 135.0f * kDeg2Rad;
-            if (stretchedAbs > kRearStart) {
-                const float angT = std::clamp((stretchedAbs - kRearStart) / (kRearFull - kRearStart), 0.0f, 1.0f);
-                const float freqT = std::clamp((fHz - 4500.0f) / 3500.0f, 0.0f, 1.0f);
-                dirGain = 1.0f + (rearAirLin - 1.0f) * angT * freqT;
+        if (rearAirLin > 1.0001f && fHz > 3500.0f) {
+            const float freqT = std::clamp((fHz - 3500.0f) / 4000.0f, 0.0f, 1.0f);
+            constexpr float kAirStart = 60.0f * kDeg2Rad;
+            constexpr float kAirFull  = 125.0f * kDeg2Rad;
+            if (stretchedAbs > kAirStart) {
+                const float angT = std::clamp((stretchedAbs - kAirStart) / (kAirFull - kAirStart), 0.0f, 1.0f);
+                dirGain *= (1.0f + (rearAirLin - 1.0f) * angT * freqT);
             }
+            ambAirGain = 1.0f + (rearAirLin - 1.0f) * freqT;
         }
 
         float cDirect = 0.0f;
@@ -415,11 +423,9 @@ void WideStage3OAUpmixer::processFrame3OA(const SpatialParams& params) noexcept 
         const float dAmbRe = dRe * wToAmb, dAmbIm = dIm * wToAmb;
         const float dDirRe = dRe * wToDir, dDirIm = dIm * wToDir;
 
-        // Smooth coherence-adaptive order damping (prevents 3*az swirling on uncertain bins!)
-        const float o2 = 0.72f + 0.28f * cDir;
-        const float o3 = 0.45f + 0.55f * cDir;
-        const float s1 = std::sin(az);
-        const float c1 = std::cos(az);
+        // Crisp high-definition 3OA harmonic preservation (keeps sparkle bright while staying smooth!)
+        const float o2 = 0.88f + 0.12f * cDir;
+        const float o3 = 0.78f + 0.22f * cDir;
         float sh[kNumUniqueHoriz] = {
             1.0f,
             s1,
@@ -430,7 +436,7 @@ void WideStage3OAUpmixer::processFrame3OA(const SpatialParams& params) noexcept 
             o3 * kSqrt5Over8 * std::cos(3.0f * az)
         };
 
-        if (absU < 0.35f) {
+        if (lk > 1e-4f && absU < 0.35f) {
             const float t = std::cos(kHalfPi * (absU / 0.35f));
             const float b = t * t;
             const float oneMinusB = 1.0f - b;
@@ -442,13 +448,13 @@ void WideStage3OAUpmixer::processFrame3OA(const SpatialParams& params) noexcept 
         if (k == 0) {
             for (int uIdx = 0; uIdx < kNumUniqueHoriz; ++uIdx) specAmb_[uIdx][0] = dAmbRe * sh[uIdx];
             specCenterDir_[0] = dDirRe;
-            specDiffL_[0] = aLRe;
-            specDiffR_[0] = aRRe;
+            specDiffL_[0] = aLRe * ambAirGain;
+            specDiffR_[0] = aRRe * ambAirGain;
         } else if (k == halfN) {
             for (int uIdx = 0; uIdx < kNumUniqueHoriz; ++uIdx) specAmb_[uIdx][1] = dAmbRe * sh[uIdx];
             specCenterDir_[1] = dDirRe;
-            specDiffL_[1] = aLRe;
-            specDiffR_[1] = aRRe;
+            specDiffL_[1] = aLRe * ambAirGain;
+            specDiffR_[1] = aRRe * ambAirGain;
         } else {
             const int re = 2 * k;
             const int im = re + 1;
@@ -457,9 +463,9 @@ void WideStage3OAUpmixer::processFrame3OA(const SpatialParams& params) noexcept 
                 specAmb_[uIdx][re] = dAmbRe * w;
                 specAmb_[uIdx][im] = dAmbIm * w;
             }
-            specCenterDir_[re] = dDirRe; specCenterDir_[im] = dDirIm;
-            specDiffL_[re] = aLRe;       specDiffL_[im] = aLIm;
-            specDiffR_[re] = aRRe;       specDiffR_[im] = aRIm;
+            specCenterDir_[re] = dDirRe;                specCenterDir_[im] = dDirIm;
+            specDiffL_[re] = aLRe * ambAirGain;         specDiffL_[im] = aLIm * ambAirGain;
+            specDiffR_[re] = aRRe * ambAirGain;         specDiffR_[im] = aRIm * ambAirGain;
         }
 
         if (k > 0 && k < halfN && fHz >= 100.0f && fHz <= 12000.0f) {
@@ -518,7 +524,9 @@ void WideStage3OAUpmixer::processFrame71(const SpatialParams& params) noexcept {
     const float thetaMaxDeg = std::clamp(params.stretchMaxDeg, 30.0f, 135.0f);
     const float thetaMaxRad = thetaMaxDeg * kDeg2Rad;
     const float gamma = std::clamp(params.stretchCurve, 0.50f, 1.50f);
-    const float ambAmt = std::clamp(params.ambienceAmount, 0.0f, 1.5f);
+    // 0.80x internal peripheral balance compensates OBR's natural +2..3.5 dB lateral pinna gain!
+    const float ambAmt = std::clamp(params.ambienceAmount, 0.0f, 1.5f) * 0.80f;
+    const float rearAirLin = std::pow(10.0f, std::clamp(params.rearAirDb, 0.0f, 1.5f) / 20.0f);
 
     // Smooth ambient speaker distribution across FL/SL/RL (left) and FR/SR/RR (right)
     const float rearFrac = std::clamp((thetaMaxDeg - 45.0f) / 90.0f, 0.0f, 1.0f);
@@ -559,7 +567,13 @@ void WideStage3OAUpmixer::processFrame71(const SpatialParams& params) noexcept {
         }
 
         const float wDir = std::sqrt((2.0f * cDir) / (1.0f + cDir));
-        const float mAmb = std::sqrt(std::max(0.0f, 1.0f - cDir)) * ambAmt;
+        const float fHz71 = static_cast<float>(k) * binHz;
+        float air71 = 1.0f;
+        if (rearAirLin > 1.0001f && fHz71 > 3500.0f) {
+            const float freqT = std::clamp((fHz71 - 3500.0f) / 4000.0f, 0.0f, 1.0f);
+            air71 = 1.0f + (rearAirLin - 1.0f) * freqT;
+        }
+        const float mAmb = std::sqrt(std::max(0.0f, 1.0f - cDir)) * ambAmt * air71;
 
         const float sParRe = gL * lRe + gR * rRe;
         const float sParIm = gL * lIm + gR * rIm;
@@ -608,8 +622,15 @@ void WideStage3OAUpmixer::processFrame71(const SpatialParams& params) noexcept {
             for (float& v : gSpk) v *= invN;
         }
 
+        const float s71 = std::sin(az);
+        float dirGain71 = 1.0f - 0.14f * (s71 * s71);
+        if (air71 > 1.0001f && deg > 60.0f) {
+            const float angT = std::clamp((deg - 60.0f) / 65.0f, 0.0f, 1.0f);
+            dirGain71 *= (1.0f + (air71 - 1.0f) * angT);
+        }
+
         float cRe[7], cIm[7];
-        for (int c = 0; c < 7; ++c) { cRe[c] = dRe * gSpk[c]; cIm[c] = dIm * gSpk[c]; }
+        for (int c = 0; c < 7; ++c) { cRe[c] = dRe * gSpk[c] * dirGain71; cIm[c] = dIm * gSpk[c] * dirGain71; }
         cRe[0] += aLRe * frontAmb;           cIm[0] += aLIm * frontAmb;
         cRe[5] += aLRe * surAmb * ambSideW;  cIm[5] += aLIm * surAmb * ambSideW;
         cRe[3] += aLRe * surAmb * ambRearW;  cIm[3] += aLIm * surAmb * ambRearW;
@@ -742,7 +763,8 @@ void WideStage3OAUpmixer::process(const float* inL, const float* inR,
             normalizeParseval3OA(shAmbL);
             normalizeParseval3OA(shAmbR);
 
-            const float ambScale = ambAmt * 0.92f;
+            // 0.78x internal peripheral balance tames OBR's natural ±90 deg ear-pinna boost while keeping wide wrap!
+            const float ambScale = ambAmt * 0.78f;
             const float sendAmb = std::clamp(params.diffuseAmbientSend, 0.0f, 1.0f);
             const float gAmb = sendAmb * ambScale;
             const float gDir = (1.0f - sendAmb) * ambScale;
