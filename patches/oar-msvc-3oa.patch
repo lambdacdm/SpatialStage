@@ -1,0 +1,399 @@
+diff --git a/src/renderer/obr/obr_capi/obr/obr/ambisonic_binaural_decoder/ambisonic_binaural_decoder.cc b/src/renderer/obr/obr_capi/obr/obr/ambisonic_binaural_decoder/ambisonic_binaural_decoder.cc
+index ad3ddc0..e52a864 100644
+--- a/src/renderer/obr/obr_capi/obr/obr/ambisonic_binaural_decoder/ambisonic_binaural_decoder.cc
++++ b/src/renderer/obr/obr_capi/obr/obr/ambisonic_binaural_decoder/ambisonic_binaural_decoder.cc
+@@ -12,12 +12,14 @@
+ 
+ #include "obr/ambisonic_binaural_decoder/ambisonic_binaural_decoder.h"
+ 
++#include <algorithm>
+ #include <cstddef>
+ 
+ #include "absl/log/absl_check.h"
++#include "obr/ambisonic_binaural_decoder/dsp_utils.h"
+ #include "obr/ambisonic_binaural_decoder/fft_manager.h"
+-#include "obr/ambisonic_binaural_decoder/partitioned_fft_filter.h"
+ #include "obr/audio_buffer/audio_buffer.h"
++#include "obr/audio_buffer/simd_utils.h"
+ #include "obr/common/constants.h"
+ 
+ namespace obr {
+@@ -26,61 +28,125 @@ AmbisonicBinauralDecoder::AmbisonicBinauralDecoder(
+     const AudioBuffer& sh_hrirs_L, const AudioBuffer& sh_hrirs_R,
+     size_t frames_per_buffer, FftManager* fft_manager)
+     : fft_manager_(fft_manager),
+-      filtered_input_(kNumMonoChannels, frames_per_buffer) {
++      num_channels_(sh_hrirs_L.num_channels()),
++      frames_per_buffer_(frames_per_buffer) {
+   ABSL_CHECK_NE(fft_manager_, nullptr);
+-  ABSL_CHECK_NE(frames_per_buffer, 0U);
+-  freq_input_ = AudioBuffer(kNumMonoChannels, fft_manager_->GetFftSize());
+-  const size_t num_channels = sh_hrirs_L.num_channels();
++  ABSL_CHECK_NE(frames_per_buffer_, 0U);
++  ABSL_CHECK_NE(num_channels_, 0U);
++  ABSL_CHECK_EQ(sh_hrirs_R.num_channels(), num_channels_);
++
+   const size_t filter_size = sh_hrirs_L.num_frames();
+-  ABSL_CHECK_NE(num_channels, 0U);
+   ABSL_CHECK_NE(filter_size, 0U);
++  ABSL_CHECK_EQ(sh_hrirs_R.num_frames(), filter_size);
++
++  fft_size_ = fft_manager_->GetFftSize();
++  chunk_size_ = fft_size_ / 2;
++  ABSL_CHECK_LE(frames_per_buffer_, chunk_size_);
++
++  const size_t padded_filter_size =
++      CeilToMultipleOfFramesPerBuffer(filter_size, frames_per_buffer_);
++  num_partitions_ = padded_filter_size / frames_per_buffer_;
++
++  freq_accum_L_ = AudioBuffer(kNumMonoChannels, fft_size_);
++  freq_accum_R_ = AudioBuffer(kNumMonoChannels, fft_size_);
++  time_out_L_ = AudioBuffer(kNumStereoChannels, fft_size_);
++  time_out_R_ = AudioBuffer(kNumStereoChannels, fft_size_);
+ 
+-  // Setup left ear filters.
+-  sh_hrir_filters_L_.reserve(num_channels);
+-  for (size_t i = 0; i < num_channels; ++i) {
+-    sh_hrir_filters_L_.emplace_back(
+-        new PartitionedFftFilter(filter_size, frames_per_buffer, fft_manager_));
+-    sh_hrir_filters_L_[i]->SetTimeDomainKernel(sh_hrirs_L[i]);
++  input_fdl_.reserve(num_channels_);
++  kernels_L_.reserve(num_channels_);
++  kernels_R_.reserve(num_channels_);
++
++  AudioBuffer temp_chunk(kNumMonoChannels, frames_per_buffer_);
++  auto& padded = temp_chunk[0];
++
++  auto build_kernels = [&](const AudioBuffer::Channel& kernel,
++                           AudioBuffer* dst) {
++    for (size_t p = 0; p < num_partitions_; ++p) {
++      const float* src = kernel.begin() + p * frames_per_buffer_;
++      const size_t n =
++          std::min<size_t>(frames_per_buffer_, kernel.end() - src);
++      std::copy_n(src, n, padded.begin());
++      std::fill(padded.begin() + n, padded.end(), 0.0f);
++      fft_manager_->FreqFromTimeDomain(padded, &(*dst)[p]);
++    }
++  };
++
++  for (size_t c = 0; c < num_channels_; ++c) {
++    input_fdl_.emplace_back(num_partitions_, fft_size_);
++    kernels_L_.emplace_back(num_partitions_, fft_size_);
++    kernels_R_.emplace_back(num_partitions_, fft_size_);
++    build_kernels(sh_hrirs_L[c], &kernels_L_.back());
++    build_kernels(sh_hrirs_R[c], &kernels_R_.back());
+   }
+ 
+-  // Setup right ear filters.
+-  ABSL_CHECK_EQ(sh_hrirs_R.num_channels(), num_channels);
+-  sh_hrir_filters_R_.reserve(num_channels);
+-  for (size_t i = 0; i < num_channels; ++i) {
+-    sh_hrir_filters_R_.emplace_back(
+-        new PartitionedFftFilter(filter_size, frames_per_buffer, fft_manager_));
+-    sh_hrir_filters_R_[i]->SetTimeDomainKernel(sh_hrirs_R[i]);
++  ClearSignalState();
++}
++
++void AmbisonicBinauralDecoder::ClearSignalState() {
++  for (size_t c = 0; c < num_channels_; ++c) {
++    input_fdl_[c].Clear();
+   }
++  time_out_L_.Clear();
++  time_out_R_.Clear();
++  freq_accum_L_.Clear();
++  freq_accum_R_.Clear();
++  curr_front_buffer_ = 0;
++  buffer_selector_ = 0;
+ }
+ 
+ void AmbisonicBinauralDecoder::ProcessAudioBuffer(const AudioBuffer& input,
+                                                   AudioBuffer* output) {
+-  ABSL_CHECK_EQ(input.num_channels(), sh_hrir_filters_L_.size());
+-  ABSL_CHECK_EQ(input.num_channels(), sh_hrir_filters_R_.size());
++  ABSL_CHECK_EQ(input.num_channels(), num_channels_);
+   ABSL_CHECK_NE(output, nullptr);
+-  ABSL_CHECK_EQ(input.num_frames(), output->num_frames());
++  ABSL_CHECK_EQ(input.num_frames(), frames_per_buffer_);
++  ABSL_CHECK_EQ(output->num_frames(), frames_per_buffer_);
+   ABSL_CHECK_EQ(output->num_channels(), kNumBinauralChannels);
+ 
+-  output->Clear();
+-  AudioBuffer::Channel* output_channel_0 = &(*output)[0];
+-  AudioBuffer::Channel* output_channel_1 = &(*output)[1];
+-
+-  // Separate left/right ear signal processing.
+-  AudioBuffer::Channel* freq_input_channel_L = &freq_input_[0];
+-  AudioBuffer::Channel* freq_input_channel_R = &freq_input_[0];
+-  AudioBuffer::Channel* filtered_input_channel_L = &filtered_input_[0];
+-  AudioBuffer::Channel* filtered_input_channel_R = &filtered_input_[0];
+-
+-  for (size_t channel = 0; channel < input.num_channels(); ++channel) {
+-    fft_manager_->FreqFromTimeDomain(input[channel], freq_input_channel_L);
+-    sh_hrir_filters_L_[channel]->Filter(*freq_input_channel_L);
+-    sh_hrir_filters_L_[channel]->GetFilteredSignal(filtered_input_channel_L);
+-    *output_channel_0 += *filtered_input_channel_L;
+-
+-    fft_manager_->FreqFromTimeDomain(input[channel], freq_input_channel_R);
+-    sh_hrir_filters_R_[channel]->Filter(*freq_input_channel_R);
+-    sh_hrir_filters_R_[channel]->GetFilteredSignal(filtered_input_channel_R);
+-    *output_channel_1 += *filtered_input_channel_R;
++  AudioBuffer::Channel* accum_L = &freq_accum_L_[0];
++  AudioBuffer::Channel* accum_R = &freq_accum_R_[0];
++  accum_L->Clear();
++  accum_R->Clear();
++
++  const size_t front = curr_front_buffer_;
++  const size_t n_part = num_partitions_;
++
++  for (size_t c = 0; c < num_channels_; ++c) {
++    auto& fdl = input_fdl_[c];
++    fft_manager_->FreqFromTimeDomain(input[c], &fdl[front]);
++    const auto& kL = kernels_L_[c];
++    const auto& kR = kernels_R_[c];
++    for (size_t p = 0; p < n_part; ++p) {
++      const size_t idx = (front + p) % n_part;
++      const auto& in_part = fdl[idx];
++      fft_manager_->FreqDomainConvolution(in_part, kL[p], accum_L);
++      fft_manager_->FreqDomainConvolution(in_part, kR[p], accum_R);
++    }
++  }
++
++  curr_front_buffer_ = (front + n_part - 1) % n_part;
++  buffer_selector_ = !buffer_selector_;
++  const size_t curr = buffer_selector_;
++  const size_t prev = !buffer_selector_;
++
++  fft_manager_->TimeFromFreqDomain(*accum_L, &time_out_L_[curr]);
++  fft_manager_->TimeFromFreqDomain(*accum_R, &time_out_R_[curr]);
++
++  if (frames_per_buffer_ == chunk_size_) {
++    AddPointwise(chunk_size_, &time_out_L_[curr][0],
++                 &time_out_L_[prev][chunk_size_], &((*output)[0][0]));
++    AddPointwise(chunk_size_, &time_out_R_[curr][0],
++                 &time_out_R_[prev][chunk_size_], &((*output)[1][0]));
++  } else {
++    const auto& cL = time_out_L_[curr];
++    const auto& pL = time_out_L_[prev];
++    const auto& cR = time_out_R_[curr];
++    const auto& pR = time_out_R_[prev];
++    auto& outL = (*output)[0];
++    auto& outR = (*output)[1];
++    for (size_t i = 0; i < frames_per_buffer_; ++i) {
++      outL[i] = cL[i] + pL[i + frames_per_buffer_];
++      outR[i] = cR[i] + pR[i + frames_per_buffer_];
++    }
+   }
+ }
+ 
+diff --git a/src/renderer/obr/obr_capi/obr/obr/ambisonic_binaural_decoder/ambisonic_binaural_decoder.h b/src/renderer/obr/obr_capi/obr/obr/ambisonic_binaural_decoder/ambisonic_binaural_decoder.h
+index 9f28a28..4e269c4 100644
+--- a/src/renderer/obr/obr_capi/obr/obr/ambisonic_binaural_decoder/ambisonic_binaural_decoder.h
++++ b/src/renderer/obr/obr_capi/obr/obr/ambisonic_binaural_decoder/ambisonic_binaural_decoder.h
+@@ -53,20 +53,35 @@ class AmbisonicBinauralDecoder {
+    */
+   void ProcessAudioBuffer(const AudioBuffer& input, AudioBuffer* output);
+ 
++  /*!\brief Clears only transient signal delay-line and overlap-add state while
++   * preserving the precomputed frequency-domain HRIR/BRIR kernels.
++   */
++  void ClearSignalState();
++
+  private:
+   // Manager for all FFT related functionality (not owned).
+   FftManager* const fft_manager_;
+ 
+-  // Spherical Harmonic HRIR filter kernels.
+-  std::vector<std::unique_ptr<PartitionedFftFilter>> sh_hrir_filters_L_,
+-      sh_hrir_filters_R_;
++  size_t num_channels_ = 0;
++  size_t frames_per_buffer_ = 0;
++  size_t fft_size_ = 0;
++  size_t chunk_size_ = 0;
++  size_t num_partitions_ = 0;
++  size_t curr_front_buffer_ = 0;
++  size_t buffer_selector_ = 0;
+ 
+-  // Frequency domain representation of the input signal.
+-  PartitionedFftFilter::FreqDomainBuffer freq_input_;
++  // Shared per-channel input frequency-domain delay line (1 copy shared by L/R)
++  // and precomputed partitioned frequency-domain HRIR kernels.
++  std::vector<AudioBuffer> input_fdl_;
++  std::vector<AudioBuffer> kernels_L_;
++  std::vector<AudioBuffer> kernels_R_;
+ 
+-  // Temporary audio buffer to store the convolution output for asymmetric or
+-  // symmetric spherical harmonic HRIR.
+-  AudioBuffer filtered_input_;
++  // Combined frequency-domain accumulators and time-domain overlap-add buffers
++  // (1 forward FFT per SH channel + only 2 inverse FFTs total).
++  AudioBuffer freq_accum_L_;
++  AudioBuffer freq_accum_R_;
++  AudioBuffer time_out_L_;
++  AudioBuffer time_out_R_;
+ };
+ 
+ }  // namespace obr
+diff --git a/src/renderer/obr/obr_capi/obr/obr/ambisonic_binaural_decoder/binaural_filters/binaural_filters_wrapper.cc b/src/renderer/obr/obr_capi/obr/obr/ambisonic_binaural_decoder/binaural_filters/binaural_filters_wrapper.cc
+index d5edec1..760f030 100644
+--- a/src/renderer/obr/obr_capi/obr/obr/ambisonic_binaural_decoder/binaural_filters/binaural_filters_wrapper.cc
++++ b/src/renderer/obr/obr_capi/obr/obr/ambisonic_binaural_decoder/binaural_filters/binaural_filters_wrapper.cc
+@@ -19,6 +19,7 @@
+ #include <vector>
+ 
+ #include "absl/types/span.h"
++#ifndef OBR_EMBED_3OA_ONLY
+ #include "binaural_filters_1_oa_ambient_l.h"
+ #include "binaural_filters_1_oa_ambient_r.h"
+ #include "binaural_filters_1_oa_direct_l.h"
+@@ -31,18 +32,21 @@
+ #include "binaural_filters_2_oa_direct_r.h"
+ #include "binaural_filters_2_oa_reverberant_l.h"
+ #include "binaural_filters_2_oa_reverberant_r.h"
++#endif
+ #include "binaural_filters_3_oa_ambient_l.h"
+ #include "binaural_filters_3_oa_ambient_r.h"
+ #include "binaural_filters_3_oa_direct_l.h"
+ #include "binaural_filters_3_oa_direct_r.h"
+ #include "binaural_filters_3_oa_reverberant_l.h"
+ #include "binaural_filters_3_oa_reverberant_r.h"
++#ifndef OBR_EMBED_3OA_ONLY
+ #include "binaural_filters_4_oa_ambient_l.h"
+ #include "binaural_filters_4_oa_ambient_r.h"
+ #include "binaural_filters_4_oa_direct_l.h"
+ #include "binaural_filters_4_oa_direct_r.h"
+ #include "binaural_filters_4_oa_reverberant_l.h"
+ #include "binaural_filters_4_oa_reverberant_r.h"
++#endif
+ 
+ namespace obr {
+ 
+@@ -57,6 +61,7 @@ std::unique_ptr<std::string> BinauralFiltersWrapper::GetFile(
+                          std::function<absl::Span<const unsigned char>()>>;
+   static const AssetMap kAssetMap = [] {
+     return AssetMap{
++#ifndef OBR_EMBED_3OA_ONLY
+         {"1OAAmbientL", filter_files::BinauralFilters1OAAmbientL},
+         {"1OAAmbientR", filter_files::BinauralFilters1OAAmbientR},
+         {"1OADirectL", filter_files::BinauralFilters1OADirectL},
+@@ -69,18 +74,21 @@ std::unique_ptr<std::string> BinauralFiltersWrapper::GetFile(
+         {"2OADirectR", filter_files::BinauralFilters2OADirectR},
+         {"2OAReverberantL", filter_files::BinauralFilters2OAReverberantL},
+         {"2OAReverberantR", filter_files::BinauralFilters2OAReverberantR},
++#endif
+         {"3OAAmbientL", filter_files::BinauralFilters3OAAmbientL},
+         {"3OAAmbientR", filter_files::BinauralFilters3OAAmbientR},
+         {"3OADirectL", filter_files::BinauralFilters3OADirectL},
+         {"3OADirectR", filter_files::BinauralFilters3OADirectR},
+         {"3OAReverberantL", filter_files::BinauralFilters3OAReverberantL},
+         {"3OAReverberantR", filter_files::BinauralFilters3OAReverberantR},
++#ifndef OBR_EMBED_3OA_ONLY
+         {"4OAAmbientL", filter_files::BinauralFilters4OAAmbientL},
+         {"4OAAmbientR", filter_files::BinauralFilters4OAAmbientR},
+         {"4OADirectL", filter_files::BinauralFilters4OADirectL},
+         {"4OADirectR", filter_files::BinauralFilters4OADirectR},
+         {"4OAReverberantL", filter_files::BinauralFilters4OAReverberantL},
+         {"4OAReverberantR", filter_files::BinauralFilters4OAReverberantR},
++#endif
+     };
+   }();
+ 
+diff --git a/src/renderer/obr/obr_capi/obr/obr/ambisonic_rotator/ambisonic_rotator.cc b/src/renderer/obr/obr_capi/obr/obr/ambisonic_rotator/ambisonic_rotator.cc
+index c8b8c07..472b768 100644
+--- a/src/renderer/obr/obr_capi/obr/obr/ambisonic_rotator/ambisonic_rotator.cc
++++ b/src/renderer/obr/obr_capi/obr/obr/ambisonic_rotator/ambisonic_rotator.cc
+@@ -144,9 +144,8 @@ void ComputeUVWCoeff(int m, int n, int l, float* u, float* v, float* w) {
+ // This implementation comes from p. 5 (6346), Table 1 and 2 in [2] taking
+ // into account the corrections from [2b].
+ void ComputeBandRotation(int l, std::vector<Eigen::MatrixXf>* rotations) {
+-  // The lth band rotation matrix has rows and columns equal to the number of
+-  // coefficients within that band (-l <= m <= l implies 2l + 1 coefficients).
+-  Eigen::MatrixXf rotation(2 * l + 1, 2 * l + 1);
++  // Write directly into pre-sized (*rotations)[l] to avoid RT heap allocation.
++  auto& rotation = (*rotations)[l];
+   for (int m = -l; m <= l; ++m) {
+     for (int n = -l; n <= l; ++n) {
+       float u, v, w;
+@@ -161,7 +160,6 @@ void ComputeBandRotation(int l, std::vector<Eigen::MatrixXf>* rotations) {
+       rotation(m + l, n + l) = (u + v + w);
+     }
+   }
+-  (*rotations)[l] = rotation;
+ }
+ 
+ // Rotation quantization which applies in ambisonic soundfield rotators.
+@@ -174,7 +172,9 @@ AmbisonicRotator::AmbisonicRotator(int ambisonic_order)
+       rotation_matrices_(ambisonic_order_ + 1),
+       rotation_matrix_(
+           static_cast<int>(GetNumPeriphonicComponents(ambisonic_order)),
+-          static_cast<int>(GetNumPeriphonicComponents(ambisonic_order))) {
++          static_cast<int>(GetNumPeriphonicComponents(ambisonic_order))),
++      temp_chunk_(
++          static_cast<int>(GetNumPeriphonicComponents(ambisonic_order)), 32) {
+   ABSL_DCHECK_GE(ambisonic_order_, 1);
+ 
+   // Initialize rotation sub-matrices.
+@@ -239,30 +239,36 @@ bool AmbisonicRotator::Process(const WorldRotation& target_rotation,
+                     static_cast<int>(input.num_frames()),
+                     Eigen::OuterStride<>(static_cast<int>(channel_stride)));
+ 
++  const size_t kSlerpFrameInterval = 32;
++  const int num_ch = static_cast<int>(input.num_channels());
++
+   if (current_rotation_.AngularDifferenceRad(target_rotation) <
+       kRotationQuantizationRad) {
+-    output_matrix = rotation_matrix_ * input_matrix;
++    for (size_t i = 0; i < input.num_frames(); i += kSlerpFrameInterval) {
++      const int duration = static_cast<int>(
++          std::min(input.num_frames() - i, kSlerpFrameInterval));
++      temp_chunk_.leftCols(duration).noalias() =
++          rotation_matrix_ * input_matrix.block(0, static_cast<int>(i), num_ch, duration);
++      output_matrix.block(0, static_cast<int>(i), num_ch, duration) =
++          temp_chunk_.leftCols(duration);
++    }
+     return true;
+   }
+ 
+-  // In order to perform a smooth rotation, we divide the buffer into
+-  // chunks of size `kSlerpFrameInterval`.
+-  const size_t kSlerpFrameInterval = 32;
+-
+-  // Rotate the input buffer at every slerp update interval. Truncate the
+-  // final chunk if the input buffer is not an integer multiple of the
+-  // chunk size.
++  // Rotate the input buffer at every slerp update interval without heap allocs.
+   for (size_t i = 0; i < input.num_frames(); i += kSlerpFrameInterval) {
+     const size_t duration =
+         std::min(input.num_frames() - i, kSlerpFrameInterval);
++    const int dur = static_cast<int>(duration);
+     const float interpolation_factor = static_cast<float>(i + duration) /
+                                        static_cast<float>(input.num_frames());
+     UpdateRotationMatrix(
+         current_rotation_.slerp(interpolation_factor, target_rotation));
+-    output_matrix.block(0 /* first channel */, i, output->num_channels(),
+-                        duration) =
+-        rotation_matrix_ * input_matrix.block(0 /* first channel */, i,
+-                                              input.num_channels(), duration);
++    temp_chunk_.leftCols(dur).noalias() =
++        rotation_matrix_ *
++        input_matrix.block(0, static_cast<int>(i), num_ch, dur);
++    output_matrix.block(0, static_cast<int>(i), num_ch, dur) =
++        temp_chunk_.leftCols(dur);
+   }
+   current_rotation_ = target_rotation;
+ 
+diff --git a/src/renderer/obr/obr_capi/obr/obr/ambisonic_rotator/ambisonic_rotator.h b/src/renderer/obr/obr_capi/obr/obr/ambisonic_rotator/ambisonic_rotator.h
+index d743d35..d7f0ed1 100644
+--- a/src/renderer/obr/obr_capi/obr/obr/ambisonic_rotator/ambisonic_rotator.h
++++ b/src/renderer/obr/obr_capi/obr/obr/ambisonic_rotator/ambisonic_rotator.h
+@@ -78,6 +78,11 @@ class AmbisonicRotator {
+ 
+   // Final spherical harmonics rotation matrix.
+   Eigen::MatrixXf rotation_matrix_;
++
++  // Pre-allocated scratch matrix (num_channels x 32) preventing Eigen heap
++  // allocations during aliased in-place Process() calls on the RT audio thread.
++  Eigen::Matrix<float, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>
++      temp_chunk_;
+ };
+ 
+ }  // namespace obr

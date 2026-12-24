@@ -1,0 +1,26 @@
+# Build outputs & fetched CMake dependencies
+build/
+out/
+*.exe
+*.dll
+*.lib
+*.obj
+*.pdb
+*.ilk
+*.exp
+
+# Vendored third-party git clones (exact commits & patches recorded in patches/)
+third_party/imgui/
+third_party/oar/
+
+# Editor / OS / local scratch artifacts
+.vs/
+.vscode/
+*.user
+*.suo
+*.log
+*.wav
+*.png
+*.jpg
+Thumbs.db
+desktop.ini

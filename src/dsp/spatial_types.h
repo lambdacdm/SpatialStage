@@ -1,0 +1,169 @@
+#pragma once
+
+#include <array>
+#include <atomic>
+#include <cstdint>
+
+namespace spatial {
+
+enum class EngineMode : int {
+    WideStage3OA = 0,
+    VirtualStereo20 = 1,
+    EaryRef = 2,  // Local A/B reference only (under SPATIALSTAGE_INTERNAL_AB_BENCH)
+    Count = 3
+};
+
+enum class RoomProfile : int {
+    Ambient = 0,     // Default: BS.1116 listening room (with built-in +1.5dB@5.5k / +1.8dB@7.6k)
+    Direct = 1,      // Anechoic KU100 MagLS (256 taps)
+    Reverberant = 2, // Larger room (8192 taps)
+    Count = 3
+};
+
+enum class LatencyMode : int {
+    VideoLowLatency = 0, // Asymmetric STFT: N_ana=1024, M_syn=256, hop=128 (2.67 ms STFT!)
+    MusicBalanced = 1,   // Symmetric STFT:  N=1024, hop=256 (16.0 ms STFT, default)
+    MusicHighRes = 2,    // Symmetric STFT:  N=2048, hop=256 (32.0 ms STFT)
+    Count = 3
+};
+
+enum class LevelerStrength : int {
+    Off = 0,
+    Light = 1,
+    Medium = 2,
+    Strong = 3,
+    Count = 4
+};
+
+enum class InputOverride : int {
+    Auto = 0,
+    ForceStereoUpmix = 1,
+    ForceNativeSurround = 2,
+    Count = 3
+};
+
+enum class OutputTarget : int {
+    Headphones = 0,
+    HomeTheater51 = 1,
+    HomeTheater71 = 2,
+    Count = 3
+};
+
+// Wait-free Triple Buffer for lock-free UI -> RT parameter transfer
+template <typename T>
+class TripleBuffer {
+public:
+    TripleBuffer() {
+        static_assert(std::atomic<uint8_t>::is_always_lock_free,
+                      "TripleBuffer state atomic must be lock-free");
+        buffers_[0] = T{};
+        buffers_[1] = T{};
+        buffers_[2] = T{};
+    }
+
+    // Producer (UI thread): write a complete new snapshot and publish atomically.
+    void write(const T& value) noexcept {
+        buffers_[writeIdx_] = value;
+        const uint8_t desired = static_cast<uint8_t>(writeIdx_ | kDirtyBit);
+        const uint8_t prev = shared_.exchange(desired, std::memory_order_acq_rel);
+        writeIdx_ = prev & kIdxMask;
+    }
+
+    // Consumer (RT thread): fetch latest snapshot if dirty; never blocks.
+    const T& read() noexcept {
+        const uint8_t cur = shared_.load(std::memory_order_acquire);
+        if (cur & kDirtyBit) {
+            const uint8_t prev = shared_.exchange(readIdx_, std::memory_order_acq_rel);
+            readIdx_ = prev & kIdxMask;
+        }
+        return buffers_[readIdx_];
+    }
+
+private:
+    static constexpr uint8_t kIdxMask  = 0x03;
+    static constexpr uint8_t kDirtyBit = 0x04;
+
+    std::array<T, 3> buffers_{};
+    uint8_t writeIdx_ = 0;
+    uint8_t readIdx_  = 1;
+    std::atomic<uint8_t> shared_{2};  // Initially middle slot = 2, clean
+};
+
+static constexpr int kNumGraphicEqBands = 10;
+static constexpr float kGraphicEqFreqs[kNumGraphicEqBands] = {
+    32.0f, 64.0f, 125.0f, 250.0f, 500.0f, 1000.0f, 2000.0f, 4000.0f, 8000.0f, 16000.0f
+};
+static constexpr int kMaxCustomPeqBands = 16;
+
+struct PeqBandSpec {
+    bool enabled = false;
+    int type = 0;        // 0 = PK, 1 = LSC, 2 = HSC
+    float freqHz = 1000.0f;
+    float gainDb = 0.0f;
+    float q = 1.0f;
+};
+
+struct SpatialParams {
+    // Master spatializer state (toggled via Win+Alt+V)
+    bool spatialEnabled = true;
+
+    EngineMode engineMode = EngineMode::WideStage3OA;
+    RoomProfile roomProfile = RoomProfile::Ambient;
+    LatencyMode latencyMode = LatencyMode::MusicBalanced;
+    InputOverride inputOverride = InputOverride::Auto;
+    OutputTarget outputTarget = OutputTarget::Headphones;
+
+    // Core macro controls
+    float stretchMaxDeg = 90.0f;      // [30.0, 135.0] default 90 deg sweet spot
+    float stretchCurve = 1.05f;       // [0.7, 1.8] power-law exponent gamma
+    float ambienceAmount = 1.0f;      // [0.0, 1.5] scales diffuse 3OA field
+    float heightAmount = 0.70f;       // [0.0, 1.0] scales elevated SH diffuse energy
+
+    // Advanced orthogonal controls
+    float vocalDirectMix = 0.65f;     // [0.0, 1.0] amplitude-complementary center Direct share
+    float diffuseAmbientSend = 0.40f; // [0.0, 1.0] fraction of diffuse sent to Ambient vs Direct
+    float rearAirDb = 0.0f;           // [0.0, 1.5] high-shelf >=4.5kHz on direct |az|>105 deg
+    bool bassBypassEnabled = true;    // LR4 100 Hz -> 3OA Direct (zero room mud, 0 deg phase lock)
+    float bassBypassHz = 100.0f;      // [60.0, 150.0]
+
+    // Volume Leveler (Dolby Access pillar #2, default OFF)
+    LevelerStrength levelerStrength = LevelerStrength::Off;
+
+    // Graphic EQ / PEQ (Dolby Access pillar #3, default OFF for HD 490 Pro)
+    bool eqEnabled = false;
+    bool useCustomPeq = false;
+    float eqStrength = 1.0f;          // [0.0, 1.0] linear dB scaling (never dry/wet mix!)
+    float bassShelfDb = 0.0f;         // [-6.0, +6.0] @ 105 Hz
+    float trebleShelfDb = 0.0f;       // [-6.0, +6.0] @ 5000 Hz
+    float graphicGainsDb[kNumGraphicEqBands] = {};
+    int customPeqCount = 0;
+    float customPeqPreampDb = 0.0f;
+    PeqBandSpec customPeq[kMaxCustomPeqBands] = {};
+
+    // Output trim & calibration
+    float userTrimDb = 0.0f;          // [-12.0, +6.0]
+    float binauralLoudnessOffsetDb = 0.0f; // Fine calibration offset for blind A/B
+    bool lfeTrimMinus10Db = false;    // Home Theater HDMI AVR -10 dB LFE calibration trim
+    bool bypassAllEffects = false;    // True hard bypass (skips EQ + Leveler + Spatial)
+};
+
+static constexpr int kRadarSectors = 16;  // 16 angular sectors around 360 deg (0 = front, CCW)
+
+struct SpatialMeters {
+    std::atomic<float> inPeakL{0.0f};
+    std::atomic<float> inPeakR{0.0f};
+    std::atomic<float> outPeakL{0.0f};
+    std::atomic<float> outPeakR{0.0f};
+    std::atomic<float> inRmsDb{-96.0f};
+    std::atomic<float> outRmsDb{-96.0f};
+    std::atomic<float> levelerGainDb{0.0f};
+    std::atomic<float> limiterGrDb{0.0f};
+    std::atomic<float> eqAutoPreampDb{0.0f};
+    std::atomic<float> dspCpuPct{0.0f};
+    std::atomic<int> activeNativeSurround{0};  // 0 = Stereo Upmix, 1 = Native 5.1/7.1
+    std::atomic<int> feedbackTripped{0};
+    std::atomic<int> algoLatencySamples{0};
+    std::atomic<float> radarSector[kRadarSectors]{};
+};
+
+}  // namespace spatial

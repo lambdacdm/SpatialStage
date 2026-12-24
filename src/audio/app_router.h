@@ -1,0 +1,105 @@
+#pragma once
+
+#include <cstdint>
+#include <mutex>
+#include <string>
+#include <vector>
+
+namespace spatial {
+
+struct RoutedProcessInfo {
+    uint32_t pid = 0;
+    uint64_t creationTime = 0;
+    std::wstring exeName;
+    std::wstring targetSinkId;
+    bool persistedGameProfile = false;
+};
+
+// Per-App Windows 10/11 Audio Router built on IAudioPolicyConfigFactory
+// (verified on Win11 Build 26100 in Phase 0), backed by:
+//  1. Out-of-process spatial_watchdog.exe (0% CPU, restores routes via COM on crash/kill).
+//  2. WAL file (%LOCALAPPDATA%\SpatialStage\active_routes.json).
+//  3. Cold Power-Loss Registry Recovery (deletes ONLY HKCU DefaultEndpoint keys pointing
+//     to our virtual sink GUID, never touching user's own Windows Volume Mixer routes).
+class AppRouter {
+public:
+    AppRouter() = default;
+    ~AppRouter();
+
+    AppRouter(const AppRouter&) = delete;
+    AppRouter& operator=(const AppRouter&) = delete;
+
+    // Initialize COM policy factory, recover any orphaned routes from a hard power loss,
+    // and launch out-of-process spatial_watchdog.exe.
+    bool initialize(const std::vector<std::wstring>& knownVirtualSinkIds);
+
+    // Cleanly restore all active non-persistent routes, signal watchdog clean exit, and release COM.
+    void shutdown();
+
+    bool isPolicyFactoryReady() const noexcept { return factoryReady_; }
+
+    // Route a running PID (sets BOTH eConsole and eMultimedia -> handles Spotify/games cleanly).
+    bool routeProcess(uint32_t pid, const std::wstring& exeName,
+                      const std::wstring& sinkEndpointId, bool persistAcrossExit = false);
+
+    // Restore a single PID back to Windows system default (nullptr).
+    bool unrouteProcess(uint32_t pid);
+
+    // Route/unroute ALL PIDs belonging to `pids` (multi-process apps like Spotify / Chrome / Steam).
+    bool routeProcessGroup(const std::vector<uint32_t>& pids, const std::wstring& exeName,
+                           const std::wstring& sinkEndpointId, bool persistAcrossExit = false);
+    bool unrouteProcessGroup(const std::vector<uint32_t>& pids);
+
+    // Update Watchdog SHM + disk WAL for Global Default-Device Takeover crash protection!
+    void setGlobalModeWatchdogState(bool active,
+                                    const std::wstring& origConsoleId,
+                                    const std::wstring& origMultimediaId);
+
+    // Cold power-loss recovery for Global Mode WAL (restores physical default if PC crashed).
+    static bool recoverGlobalModeWalIfPresent();
+
+    // Restore all non-persistent routed PIDs (e.g. on user toggle / clean exit / sink change).
+    void unrouteAll(bool includePersistent = false);
+
+    // Re-point all currently routed PIDs when user switches virtual sink.
+    void rerouteAllTo(const std::wstring& newSinkEndpointId);
+
+    // Verify if a PID is currently routed to a given sink via GetPersistedDefaultAudioEndpoint.
+    bool isProcessRoutedTo(uint32_t pid, const std::wstring& sinkEndpointId) const;
+
+    // Snapshot of currently routed processes for UI display.
+    std::vector<RoutedProcessInfo> listRoutedProcesses() const;
+
+    // Helper: format IMMDevice ID into Windows SWD MMDEVAPI interface string.
+    static std::wstring formatSwdRenderId(const std::wstring& mmDeviceId);
+
+    // Helper: extract bare GUID/device token from IMMDevice ID for registry matching.
+    static std::wstring extractEndpointGuid(const std::wstring& mmDeviceId);
+
+    // Cold Power-Loss Recovery: scan HKCU\Software\Microsoft\Multimedia\Audio\DefaultEndpoint
+    // and delete ONLY keys whose values reference one of `knownVirtualSinkIds`.
+    static int recoverOrphanedRegistryRoutes(const std::vector<std::wstring>& knownVirtualSinkIds);
+
+    // Static low-level COM helper also usable by spatial_watchdog.exe.
+    static bool setPersistedEndpointRaw(uint32_t pid, const std::wstring* swdRenderIdOrNull);
+    static bool getPersistedEndpointRaw(uint32_t pid, std::wstring& outSwdId);
+
+private:
+    void syncWatchdogShmLocked();
+    void writeWalLocked();
+    void launchWatchdog();
+    void stopWatchdog(bool cleanExit);
+    static uint64_t queryProcessCreationTime(uint32_t pid);
+    static std::wstring getWalPath();
+
+    mutable std::mutex mu_;
+    bool factoryReady_ = false;
+    std::vector<RoutedProcessInfo> routed_;
+
+    void* shmHandle_ = nullptr;
+    void* shmPtr_ = nullptr;
+    void* watchdogProcess_ = nullptr;
+    std::wstring shmName_;
+};
+
+}  // namespace spatial

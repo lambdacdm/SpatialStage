@@ -1,0 +1,336 @@
+#include "app/config_store.h"
+
+#include <windows.h>
+#include <shlobj.h>
+
+#include <algorithm>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+
+#include "audio/audio_device.h"
+#include "dsp/eq_bank.h"
+
+namespace spatial {
+
+std::wstring ConfigStore::getConfigDir() {
+    wchar_t* appData = nullptr;
+    std::wstring dir;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &appData)) && appData) {
+        dir = std::wstring(appData) + L"\\SpatialStage";
+        CoTaskMemFree(appData);
+    } else {
+        dir = L".";
+    }
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    return dir;
+}
+
+std::wstring ConfigStore::getConfigPath() {
+    return getConfigDir() + L"\\config.ini";
+}
+
+const char* ConfigStore::presetDisplayName(PresetId preset) {
+    switch (preset) {
+        case PresetId::MusicWideStage:   return "音乐 · 宽银幕";
+        case PresetId::MusicConcertHall: return "音乐 · 音乐厅";
+        case PresetId::MusicFull360:     return "全景 360°";
+        case PresetId::MovieLowLatency:  return "电影 / 视频";
+        case PresetId::Game71Precision:  return "游戏 · 7.1";
+        case PresetId::Custom:
+        default:                         return "自定义";
+    }
+}
+
+void ConfigStore::applyPreset(PresetId preset, SpatialParams& p) {
+    // Preserve user's EQ toggle/curve, output target, and bypass state across spatial presets
+    const bool keepEq = p.eqEnabled;
+    const bool keepCustomPeq = p.useCustomPeq;
+    const float keepEqStr = p.eqStrength;
+    const float keepBass = p.bassShelfDb;
+    const float keepTreble = p.trebleShelfDb;
+    const OutputTarget keepTarget = p.outputTarget;
+    const bool keepLfe = p.lfeTrimMinus10Db;
+    const float keepTrim = p.userTrimDb;
+
+    switch (preset) {
+        case PresetId::MusicWideStage:
+            p.engineMode = EngineMode::WideStage3OA;
+            p.roomProfile = RoomProfile::Ambient;
+            p.latencyMode = LatencyMode::MusicBalanced;
+            p.stretchMaxDeg = 90.0f;
+            p.stretchCurve = 1.05f;
+            p.ambienceAmount = 1.00f;
+            p.heightAmount = 0.70f;
+            p.vocalDirectMix = 0.65f;
+            p.diffuseAmbientSend = 0.40f;
+            p.rearAirDb = 0.0f;
+            p.bassBypassEnabled = true;
+            p.bassBypassHz = 100.0f;
+            p.levelerStrength = LevelerStrength::Off;
+            break;
+
+        case PresetId::MusicConcertHall:
+            p.engineMode = EngineMode::WideStage3OA;
+            p.roomProfile = RoomProfile::Ambient;
+            p.latencyMode = LatencyMode::MusicHighRes;
+            p.stretchMaxDeg = 45.0f;
+            p.stretchCurve = 1.00f;
+            p.ambienceAmount = 1.15f;
+            p.heightAmount = 0.85f;
+            p.vocalDirectMix = 0.55f;
+            p.diffuseAmbientSend = 0.50f;
+            p.rearAirDb = 0.0f;
+            p.bassBypassEnabled = true;
+            p.bassBypassHz = 100.0f;
+            p.levelerStrength = LevelerStrength::Off;
+            break;
+
+        case PresetId::MusicFull360:
+            p.engineMode = EngineMode::WideStage3OA;
+            p.roomProfile = RoomProfile::Ambient;
+            p.latencyMode = LatencyMode::MusicBalanced;
+            p.stretchMaxDeg = 135.0f;
+            p.stretchCurve = 1.00f;
+            p.ambienceAmount = 1.10f;
+            p.heightAmount = 0.80f;
+            p.vocalDirectMix = 0.65f;
+            p.diffuseAmbientSend = 0.40f;
+            p.rearAirDb = 1.0f;
+            p.bassBypassEnabled = true;
+            p.bassBypassHz = 100.0f;
+            p.levelerStrength = LevelerStrength::Off;
+            break;
+
+        case PresetId::MovieLowLatency:
+            p.engineMode = EngineMode::WideStage3OA;
+            p.roomProfile = RoomProfile::Ambient;
+            p.latencyMode = LatencyMode::VideoLowLatency;
+            p.stretchMaxDeg = 105.0f;
+            p.stretchCurve = 1.05f;
+            p.ambienceAmount = 0.90f;
+            p.heightAmount = 0.75f;
+            p.vocalDirectMix = 0.82f;
+            p.diffuseAmbientSend = 0.35f;
+            p.rearAirDb = 0.5f;
+            p.bassBypassEnabled = true;
+            p.bassBypassHz = 100.0f;
+            p.levelerStrength = LevelerStrength::Light;
+            break;
+
+        case PresetId::Game71Precision:
+            p.engineMode = EngineMode::WideStage3OA;
+            p.roomProfile = RoomProfile::Direct;
+            p.latencyMode = LatencyMode::VideoLowLatency;
+            p.stretchMaxDeg = 90.0f;
+            p.stretchCurve = 1.00f;
+            p.ambienceAmount = 0.45f;
+            p.heightAmount = 0.50f;
+            p.vocalDirectMix = 0.70f;
+            p.diffuseAmbientSend = 0.25f;
+            p.rearAirDb = 0.5f;
+            p.bassBypassEnabled = true;
+            p.bassBypassHz = 100.0f;
+            p.levelerStrength = LevelerStrength::Off;
+            break;
+
+        case PresetId::Custom:
+        default:
+            break;
+    }
+
+    p.eqEnabled = keepEq;
+    p.useCustomPeq = keepCustomPeq;
+    p.eqStrength = keepEqStr;
+    p.bassShelfDb = keepBass;
+    p.trebleShelfDb = keepTreble;
+    p.outputTarget = keepTarget;
+    p.lfeTrimMinus10Db = keepLfe;
+    p.userTrimDb = keepTrim;
+}
+
+static std::string joinWList(const std::vector<std::wstring>& v) {
+    std::string out;
+    for (size_t i = 0; i < v.size(); ++i) {
+        if (i > 0) out += ';';
+        out += AudioDeviceManager::wideToUtf8(v[i]);
+    }
+    return out;
+}
+
+static std::vector<std::wstring> splitWList(const std::string& s) {
+    std::vector<std::wstring> out;
+    std::stringstream ss(s);
+    std::string item;
+    while (std::getline(ss, item, ';')) {
+        if (!item.empty()) out.push_back(AudioDeviceManager::utf8ToWide(item));
+    }
+    return out;
+}
+
+bool ConfigStore::save(const AppConfig& cfg) {
+    std::ofstream f(getConfigPath(), std::ios::trunc);
+    if (!f) return false;
+    const auto& p = cfg.params;
+
+    f << "activePreset=" << static_cast<int>(cfg.activePreset) << "\n";
+    f << "spatialEnabled=" << (p.spatialEnabled ? 1 : 0) << "\n";
+    f << "engineMode=" << static_cast<int>(p.engineMode) << "\n";
+    f << "roomProfile=" << static_cast<int>(p.roomProfile) << "\n";
+    f << "latencyMode=" << static_cast<int>(p.latencyMode) << "\n";
+    f << "inputOverride=" << static_cast<int>(p.inputOverride) << "\n";
+    f << "outputTarget=" << static_cast<int>(p.outputTarget) << "\n";
+
+    f << "stretchMaxDeg=" << p.stretchMaxDeg << "\n";
+    f << "stretchCurve=" << p.stretchCurve << "\n";
+    f << "ambienceAmount=" << p.ambienceAmount << "\n";
+    f << "heightAmount=" << p.heightAmount << "\n";
+    f << "vocalDirectMix=" << p.vocalDirectMix << "\n";
+    f << "diffuseAmbientSend=" << p.diffuseAmbientSend << "\n";
+    f << "rearAirDb=" << p.rearAirDb << "\n";
+    f << "bassBypassEnabled=" << (p.bassBypassEnabled ? 1 : 0) << "\n";
+    f << "bassBypassHz=" << p.bassBypassHz << "\n";
+
+    f << "levelerStrength=" << static_cast<int>(p.levelerStrength) << "\n";
+    f << "eqEnabled=" << (p.eqEnabled ? 1 : 0) << "\n";
+    f << "useCustomPeq=" << (p.useCustomPeq ? 1 : 0) << "\n";
+    f << "eqStrength=" << p.eqStrength << "\n";
+    f << "bassShelfDb=" << p.bassShelfDb << "\n";
+    f << "trebleShelfDb=" << p.trebleShelfDb << "\n";
+    for (int i = 0; i < kNumGraphicEqBands; ++i) {
+        f << "geq" << i << "=" << p.graphicGainsDb[i] << "\n";
+    }
+    f << "userTrimDb=" << p.userTrimDb << "\n";
+    f << "lfeTrimMinus10Db=" << (p.lfeTrimMinus10Db ? 1 : 0) << "\n";
+
+    f << "preferredVirtualSinkId=" << AudioDeviceManager::wideToUtf8(cfg.preferredVirtualSinkId) << "\n";
+    f << "preferredPhysicalOutputId=" << AudioDeviceManager::wideToUtf8(cfg.preferredPhysicalOutputId) << "\n";
+    f << "customPeqPath=" << AudioDeviceManager::wideToUtf8(cfg.customPeqPath) << "\n";
+    f << "hotkeyModifiers=" << cfg.hotkeyModifiers << "\n";
+    f << "hotkeyVk=" << cfg.hotkeyVk << "\n";
+    f << "osdEnabled=" << (cfg.osdEnabled ? 1 : 0) << "\n";
+    f << "globalSpatialMode=" << (cfg.globalSpatialMode ? 1 : 0) << "\n";
+    f << "closeToTray=" << (cfg.closeToTray ? 1 : 0) << "\n";
+    f << "startMinimized=" << (cfg.startMinimized ? 1 : 0) << "\n";
+    f << "launchAtLogin=" << (cfg.launchAtLogin ? 1 : 0) << "\n";
+    f << "showAdvancedDrawer=" << (cfg.showAdvancedDrawer ? 1 : 0) << "\n";
+    f << "showEqExpanded=" << (cfg.showEqExpanded ? 1 : 0) << "\n";
+    f << "autoRouteApps=" << joinWList(cfg.autoRouteApps) << "\n";
+    f << "gameProfiles71=" << joinWList(cfg.gameProfiles71) << "\n";
+    return true;
+}
+
+bool ConfigStore::load(AppConfig& cfg) {
+    std::ifstream f(getConfigPath());
+    if (!f) {
+        applyPreset(PresetId::MusicWideStage, cfg.params);
+        cfg.launchAtLogin = isLaunchAtLoginEnabled();
+        return false;
+    }
+
+    std::string line;
+    auto& p = cfg.params;
+    while (std::getline(f, line)) {
+        const size_t eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        const std::string k = line.substr(0, eq);
+        const std::string v = line.substr(eq + 1);
+        auto asInt = [&]() { return std::atoi(v.c_str()); };
+        auto asFlt = [&]() { return static_cast<float>(std::atof(v.c_str())); };
+
+        if (k == "activePreset") cfg.activePreset = static_cast<PresetId>(std::clamp(asInt(), 0, 5));
+        else if (k == "spatialEnabled") p.spatialEnabled = (asInt() != 0);
+        else if (k == "engineMode") p.engineMode = static_cast<EngineMode>(std::clamp(asInt(), 0, 2));
+        else if (k == "roomProfile") p.roomProfile = static_cast<RoomProfile>(std::clamp(asInt(), 0, 2));
+        else if (k == "latencyMode") p.latencyMode = static_cast<LatencyMode>(std::clamp(asInt(), 0, 2));
+        else if (k == "inputOverride") p.inputOverride = static_cast<InputOverride>(std::clamp(asInt(), 0, 2));
+        else if (k == "outputTarget") p.outputTarget = static_cast<OutputTarget>(std::clamp(asInt(), 0, 2));
+        else if (k == "stretchMaxDeg") p.stretchMaxDeg = std::clamp(asFlt(), 30.0f, 135.0f);
+        else if (k == "stretchCurve") p.stretchCurve = std::clamp(asFlt(), 0.7f, 1.8f);
+        else if (k == "ambienceAmount") p.ambienceAmount = std::clamp(asFlt(), 0.0f, 1.5f);
+        else if (k == "heightAmount") p.heightAmount = std::clamp(asFlt(), 0.0f, 1.0f);
+        else if (k == "vocalDirectMix") p.vocalDirectMix = std::clamp(asFlt(), 0.0f, 1.0f);
+        else if (k == "diffuseAmbientSend") p.diffuseAmbientSend = std::clamp(asFlt(), 0.0f, 1.0f);
+        else if (k == "rearAirDb") p.rearAirDb = std::clamp(asFlt(), 0.0f, 1.5f);
+        else if (k == "bassBypassEnabled") p.bassBypassEnabled = (asInt() != 0);
+        else if (k == "bassBypassHz") p.bassBypassHz = std::clamp(asFlt(), 60.0f, 150.0f);
+        else if (k == "levelerStrength") p.levelerStrength = static_cast<LevelerStrength>(std::clamp(asInt(), 0, 3));
+        else if (k == "eqEnabled") p.eqEnabled = (asInt() != 0);
+        else if (k == "useCustomPeq") p.useCustomPeq = (asInt() != 0);
+        else if (k == "eqStrength") p.eqStrength = std::clamp(asFlt(), 0.0f, 1.0f);
+        else if (k == "bassShelfDb") p.bassShelfDb = std::clamp(asFlt(), -6.0f, 6.0f);
+        else if (k == "trebleShelfDb") p.trebleShelfDb = std::clamp(asFlt(), -6.0f, 6.0f);
+        else if (k == "userTrimDb") p.userTrimDb = std::clamp(asFlt(), -12.0f, 6.0f);
+        else if (k == "lfeTrimMinus10Db") p.lfeTrimMinus10Db = (asInt() != 0);
+        else if (k.rfind("geq", 0) == 0 && k.size() == 4) {
+            int idx = k[3] - '0';
+            if (idx >= 0 && idx < kNumGraphicEqBands) p.graphicGainsDb[idx] = std::clamp(asFlt(), -12.0f, 12.0f);
+        } else if (k == "preferredVirtualSinkId") cfg.preferredVirtualSinkId = AudioDeviceManager::utf8ToWide(v);
+        else if (k == "preferredPhysicalOutputId") cfg.preferredPhysicalOutputId = AudioDeviceManager::utf8ToWide(v);
+        else if (k == "customPeqPath") cfg.customPeqPath = AudioDeviceManager::utf8ToWide(v);
+        else if (k == "hotkeyModifiers") cfg.hotkeyModifiers = static_cast<uint32_t>(asInt());
+        else if (k == "hotkeyVk") cfg.hotkeyVk = static_cast<uint32_t>(asInt());
+        else if (k == "osdEnabled") cfg.osdEnabled = (asInt() != 0);
+        else if (k == "globalSpatialMode") cfg.globalSpatialMode = (asInt() != 0);
+        else if (k == "closeToTray") cfg.closeToTray = (asInt() != 0);
+        else if (k == "startMinimized") cfg.startMinimized = (asInt() != 0);
+        else if (k == "launchAtLogin") cfg.launchAtLogin = (asInt() != 0);
+        else if (k == "showAdvancedDrawer") cfg.showAdvancedDrawer = (asInt() != 0);
+        else if (k == "showEqExpanded") cfg.showEqExpanded = (asInt() != 0);
+        else if (k == "autoRouteApps") cfg.autoRouteApps = splitWList(v);
+        else if (k == "gameProfiles71") cfg.gameProfiles71 = splitWList(v);
+    }
+
+    // Reload saved custom PEQ file if present
+    if (!cfg.customPeqPath.empty() && std::filesystem::exists(cfg.customPeqPath)) {
+        std::ifstream pf(cfg.customPeqPath);
+        if (pf) {
+            std::stringstream ss;
+            ss << pf.rdbuf();
+            EqBank::parseAutoEqText(ss.str(), p);
+        }
+    }
+    cfg.launchAtLogin = isLaunchAtLoginEnabled();
+    return true;
+}
+
+bool ConfigStore::setLaunchAtLogin(bool enable) {
+    HKEY hKey = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER,
+                      L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+                      0, KEY_SET_VALUE, &hKey) != ERROR_SUCCESS) {
+        return false;
+    }
+    bool ok = false;
+    if (enable) {
+        wchar_t exePath[MAX_PATH] = {};
+        if (GetModuleFileNameW(nullptr, exePath, MAX_PATH) > 0) {
+            std::wstring val = L"\"" + std::wstring(exePath) + L"\" --minimized";
+            ok = (RegSetValueExW(hKey, L"SpatialStage", 0, REG_SZ,
+                                 reinterpret_cast<const BYTE*>(val.c_str()),
+                                 static_cast<DWORD>((val.size() + 1) * sizeof(wchar_t))) == ERROR_SUCCESS);
+        }
+    } else {
+        LSTATUS st = RegDeleteValueW(hKey, L"SpatialStage");
+        ok = (st == ERROR_SUCCESS || st == ERROR_FILE_NOT_FOUND);
+    }
+    RegCloseKey(hKey);
+    return ok;
+}
+
+bool ConfigStore::isLaunchAtLoginEnabled() {
+    HKEY hKey = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER,
+                      L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+                      0, KEY_READ, &hKey) != ERROR_SUCCESS) {
+        return false;
+    }
+    DWORD type = 0, sz = 0;
+    const bool exists = (RegQueryValueExW(hKey, L"SpatialStage", nullptr, &type, nullptr, &sz) == ERROR_SUCCESS);
+    RegCloseKey(hKey);
+    return exists;
+}
+
+}  // namespace spatial

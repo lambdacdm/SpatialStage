@@ -1,0 +1,108 @@
+SpatialStage — Third-Party Software Notices and Licenses
+========================================================
+
+Clean-Room Notice:
+SpatialStage's upmixing, diffuse synthesis, crossover, loudness, EQ, WASAPI audio bridge,
+and UI code are written cleanly from scratch with zero GPL/AGPL code and zero Steinberg
+VST2SDK headers. Release builds compile with `-DEIGEN_MPL2_ONLY` and without any internal
+benchmark reference module (`-DSPATIALSTAGE_INTERNAL_AB_BENCH=OFF`).
+
+--------------------------------------------------------------------------------
+1. Alliance for Open Media — Open Audio Renderer (OAR) / Open Binaural Renderer (OBR)
+   https://github.com/AOMediaCodec/oar
+   License: BSD 3-Clause Clear License + Alliance for Open Media Patent License 1.0
+--------------------------------------------------------------------------------
+
+BSD 3-Clause Clear License (The Clear BSD License)
+Copyright (c) 2022-2025, Alliance for Open Media. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without modification,
+are permitted (subject to the limitations in the disclaimer below) provided that
+the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+3. Neither the name of the Alliance for Open Media nor the names of its
+   contributors may be used to endorse or promote products derived from this
+   software without specific prior written permission.
+
+NO EXPRESS OR IMPLIED LICENSES TO ANY PARTY'S PATENT RIGHTS ARE GRANTED BY THIS
+LICENSE. THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS
+IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR
+ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS
+OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN
+IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+--- Alliance for Open Media Patent License 1.0 ---
+
+1.1. Patent License. Subject to the terms and conditions of this License, each
+     Licensor, on behalf of itself and successors in interest and assigns, grants
+     Licensee a non-sublicensable, perpetual, worldwide, non-exclusive, no-charge,
+     royalty-free, irrevocable (except as expressly stated in this License) patent
+     license to its Necessary Claims to make, use, sell, offer for sale, import or
+     distribute any Implementation.
+1.2. Conditions. Full text reproduced in `third_party/oar/PATENTS` and available
+     at https://aomedia.org/license/patent-license/.
+
+--------------------------------------------------------------------------------
+2. Dear ImGui (v1.93.2)
+   https://github.com/ocornut/imgui
+   License: MIT License
+--------------------------------------------------------------------------------
+
+The MIT License (MIT)
+Copyright (c) 2014-2026 Omar Cornut
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in the
+Software without restriction, including without limitation the rights to use, copy,
+modify, merge, publish, distribute, sublicense, and/or sell copies of the Software,
+and to permit persons to whom the Software is furnished to do so, subject to the
+following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+--------------------------------------------------------------------------------
+3. Eigen (built strictly with -DEIGEN_MPL2_ONLY)
+   https://eigen.tuxfamily.org/
+   License: Mozilla Public License 2.0 (MPL-2.0)
+--------------------------------------------------------------------------------
+
+This product uses Eigen headers under the terms of the Mozilla Public License,
+v. 2.0 (https://mozilla.org/MPL/2.0/). All LGPL-licensed modules are explicitly
+disabled at compile time via `-DEIGEN_MPL2_ONLY`.
+
+--------------------------------------------------------------------------------
+4. Abseil C++ (used internally by AOM OBR)
+   https://github.com/abseil/abseil-cpp
+   License: Apache License 2.0
+--------------------------------------------------------------------------------
+
+Licensed under the Apache License, Version 2.0 (the "License"); you may not use
+this file except in compliance with the License. You may obtain a copy of the
+License at http://www.apache.org/licenses/LICENSE-2.0.
+
+--------------------------------------------------------------------------------
+5. PFFFT (Pretty Fast FFT, used by OBR and WideStage3OA)
+   License: BSD-like (FFTPACK v5 derived, Julien Pommier)
+--------------------------------------------------------------------------------
+
+Copyright (c) 2013 Julien Pommier.
+Redistribution and use in source and binary forms, with or without modification,
+are permitted provided that copyright notices and disclaimers are retained.
