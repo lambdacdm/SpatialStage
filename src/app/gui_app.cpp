@@ -1460,7 +1460,6 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
     }
 
     ImGui::EndGroup();
-    ImGui::PopStyleVar();
 
     if (changed) pushParamsAndSave(false);
     ImGui::EndChild();

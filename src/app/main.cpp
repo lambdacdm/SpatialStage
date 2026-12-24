@@ -357,10 +357,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
 
         const bool isFocused = (GetForegroundWindow() == hwnd);
         g_pSwapChain->Present(1, 0);
-        // Wake IMMEDIATELY (<0.1 ms) on any Win32/taskbar/hotkey message even when unfocused!
-        if (!isFocused) {
-            MsgWaitForMultipleObjectsEx(0, nullptr, 55, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
-        }
+        // Cap refresh smoothly on high-Hz (240/280/360 Hz) monitors (~60 FPS focused, ~15 FPS unfocused)
+        // while still waking in <0.1 ms on any Win32/mouse/keyboard/taskbar/hotkey message!
+        const DWORD waitMs = isFocused ? 14 : 60;
+        MsgWaitForMultipleObjectsEx(0, nullptr, waitMs, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
     }
 
     KillTimer(hwnd, 1);
