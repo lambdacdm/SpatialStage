@@ -102,9 +102,9 @@ static void testStftLatencyAndCola() {
               name, measDelay, upm.latencySamples(), expectedDelay, 1000.0 * measDelay / 48000.0);
     };
 
-    runImpulse(LatencyMode::VideoLowLatency, "VideoLowLatency (Asymmetric 4x)", 192);
-    runImpulse(LatencyMode::MusicBalanced,   "MusicBalanced (1024/64 16x)",     960);
-    runImpulse(LatencyMode::MusicHighRes,    "MusicHighRes (2048/128 16x)",    1920);
+    runImpulse(LatencyMode::VideoLowLatency, "VideoLowLatency (512/64 8x ZP)",   448);
+    runImpulse(LatencyMode::MusicBalanced,   "MusicBalanced (1024/128 8x ZP)",   896);
+    runImpulse(LatencyMode::MusicHighRes,    "MusicHighRes (2048/256 8x ZP)",   1792);
 }
 
 static void testPhaseSweepZeroSingularity() {
@@ -307,6 +307,166 @@ static void testZeroRtAllocAndCpu() {
     CHECK(cpuPct < 10.0, "10s real-time CPU load (WideStage3OA + OBR Dual-Group + EQ + Leveler + Limiter) = %.2f%% of 1 core (%.1f ms)", cpuPct, ms);
 }
 
+static void testHrirSelfDerivation() {
+    std::printf("\n=== Test 7: Layer-3 HRIR Auto-Derived Wing Azimuth & 3-Room W_DF(f) ===\n");
+    Obr3OAPool pool;
+    CHECK(pool.prepare(48000, 256), "Obr3OAPool::prepare(48000, 256) succeeded");
+    const char* names[3] = { "Ambient", "Direct", "Reverberant" };
+    for (int r = 0; r < 3; ++r) {
+        const auto& cal = pool.roomCal(static_cast<RoomProfile>(r));
+        const int idx100  = static_cast<int>(std::floor(100.0  / 24000.0 * (RoomHrirCal::kCalBins - 1)));
+        const int idx10k  = static_cast<int>(std::round(10000.0 / 24000.0 * (RoomHrirCal::kCalBins - 1)));
+        const int idx23k  = static_cast<int>(std::round(23000.0 / 24000.0 * (RoomHrirCal::kCalBins - 1)));
+        const float w100  = cal.wDf[idx100];
+        const float db10k = 20.0f * std::log10(std::max(cal.wDf[idx10k], 1e-6f));
+        const float w23k  = cal.wDf[idx23k];
+        const bool wingOk = (cal.autoWingDeg >= 50.0f && cal.autoWingDeg <= 58.0f);
+        const bool edgeOk = (std::abs(w100 - 1.0f) < 1e-4f) && (std::abs(w23k - 1.0f) < 1e-4f);
+        const bool eqOk   = (r == 2) ? (db10k > -0.5f && db10k < 2.5f) : (db10k < -0.3f && db10k > -4.0f);
+        CHECK(wingOk && edgeOk && eqOk,
+              "%-11s: autoWing=%.0f deg, W_DF(100Hz)=%.4f, W_DF(10kHz)=%+.2f dB, W_DF(23kHz)=%.4f",
+              names[r], cal.autoWingDeg, w100, db10k, w23k);
+    }
+}
+
+static void testMovieDirectionalAndDualSource() {
+    std::printf("\n=== Test 8: Movie Monotonic Localization & Simultaneous Dialogue + Hard-Left Footstep ===\n");
+    SpatialEngine eng;
+    eng.prepare(48000);
+    SpatialParams p;
+    p.spatialEnabled = true;
+    p.engineMode = EngineMode::WideStage3OA;
+    p.roomProfile = RoomProfile::Ambient;
+    p.latencyMode = LatencyMode::MusicBalanced;
+    p.stretchMaxDeg = 135.0f;
+    p.ambienceAmount = 1.0f;
+
+    std::mt19937 rng(777);
+    std::normal_distribution<float> norm(0.0f, 1.0f);
+    const int nBlocks = 120;
+    const int nTot = nBlocks * 256;
+    auto makeBandNoise = [&](int seedOffset) {
+        std::mt19937 g(777 + seedOffset);
+        std::vector<float> x(static_cast<size_t>(nTot), 0.0f);
+        float lp = 0.0f, hpIn = 0.0f, hpOut = 0.0f;
+        for (int i = 0; i < nTot; ++i) {
+            const float w = norm(g);
+            lp += 0.28f * (w - lp);
+            hpOut = 0.96f * (hpOut + lp - hpIn);
+            hpIn = lp;
+            x[static_cast<size_t>(i)] = hpOut * 0.25f;
+        }
+        return x;
+    };
+
+    const auto s1 = makeBandNoise(1);
+    const auto s2 = makeBandNoise(2);
+    std::vector<float> inL(256), inR(256), outL(256), outR(256);
+
+    // 8a. Single-source monotonic ILD progression across 0, +3.1, +6, +12 dB, Hard L
+    const float gRs[5] = { 1.0f, 0.70f, 0.50f, 0.25f, 0.0f };
+    float ilds[5] = {};
+    for (int pi = 0; pi < 5; ++pi) {
+        eng.reset();
+        eng.publishParams(p);
+        const float gR = gRs[pi];
+        const float sc = std::sqrt(2.0f / (1.0f + gR * gR));
+        double eL = 0.0, eR = 0.0;
+        for (int b = 0; b < nBlocks; ++b) {
+            for (int i = 0; i < 256; ++i) {
+                const float s = s1[static_cast<size_t>(b * 256 + i)] * sc;
+                inL[static_cast<size_t>(i)] = s;
+                inR[static_cast<size_t>(i)] = s * gR;
+            }
+            eng.processStereoBlock(inL.data(), inR.data(), outL.data(), outR.data());
+            if (b >= 30) {
+                for (int i = 0; i < 256; ++i) {
+                    eL += double(outL[static_cast<size_t>(i)]) * outL[static_cast<size_t>(i)];
+                    eR += double(outR[static_cast<size_t>(i)]) * outR[static_cast<size_t>(i)];
+                }
+            }
+        }
+        ilds[pi] = static_cast<float>(10.0 * std::log10((eL + 1e-20) / (eR + 1e-20)));
+    }
+    const bool mono = (ilds[1] > ilds[0] + 1.5f) && (ilds[2] > ilds[1] + 1.0f) &&
+                      (ilds[3] > ilds[2] + 0.5f) && (ilds[4] >= ilds[3] - 0.5f) && (ilds[4] > 9.0f);
+    CHECK(mono, "Monotonic Movie ILD (0/+3/+6/+12/HardL) = %.2f / %+.2f / %+.2f / %+.2f / %+.2f dB",
+          ilds[0], ilds[1], ilds[2], ilds[3], ilds[4]);
+
+    // 8b. Simultaneous Center Dialogue (s1) + Hard-Left Footstep (s2): linear cross-correlation check
+    eng.reset();
+    eng.publishParams(p);
+    std::vector<float> yL(static_cast<size_t>(nTot), 0.0f), yR(static_cast<size_t>(nTot), 0.0f);
+    for (int b = 0; b < nBlocks; ++b) {
+        for (int i = 0; i < 256; ++i) {
+            const size_t idx = static_cast<size_t>(b * 256 + i);
+            inL[static_cast<size_t>(i)] = 0.6f * (s1[idx] + s2[idx]);
+            inR[static_cast<size_t>(i)] = 0.6f * s1[idx];
+        }
+        eng.processStereoBlock(inL.data(), inR.data(), yL.data() + b * 256, yR.data() + b * 256);
+    }
+    // Cross-correlate output against s1 and s2 across lag window [delay - 128 .. delay + 256]
+    const int dEst = eng.currentAlgoLatencySamples();
+    const int minLag = std::max(0, dEst - 128);
+    const int maxLag = dEst + 256;
+    double dPowL = 0.0, dPowR = 0.0, fPowL = 0.0, fPowR = 0.0;
+    const int a = 30 * 256, bEnd = nTot - maxLag - 1;
+    for (int lag = minLag; lag <= maxLag; lag += 2) {
+        double c1L = 0.0, c1R = 0.0, c2L = 0.0, c2R = 0.0;
+        for (int i = a; i < bEnd; ++i) {
+            const float oL = yL[static_cast<size_t>(i + lag)];
+            const float oR = yR[static_cast<size_t>(i + lag)];
+            c1L += double(s1[static_cast<size_t>(i)]) * oL;
+            c1R += double(s1[static_cast<size_t>(i)]) * oR;
+            c2L += double(s2[static_cast<size_t>(i)]) * oL;
+            c2R += double(s2[static_cast<size_t>(i)]) * oR;
+        }
+        dPowL += c1L * c1L; dPowR += c1R * c1R;
+        fPowL += c2L * c2L; fPowR += c2R * c2R;
+    }
+    const double dialBiasDb = 10.0 * std::log10((dPowL + 1e-24) / (dPowR + 1e-24));
+    const double footIldDb  = 10.0 * std::log10((fPowL + 1e-24) / (fPowR + 1e-24));
+    CHECK(std::abs(dialBiasDb) < 1.0 && footIldDb > 8.5,
+          "Simultaneous Dialogue+Footstep: DialogueBias=%+.2f dB (<1.0), FootstepILD=%+.2f dB (>8.5)",
+          dialBiasDb, footIldDb);
+}
+
+static void testAntiPhaseStability() {
+    std::printf("\n=== Test 9: Pre-Widened Anti-Phase Guard (r_in = -0.45) ===\n");
+    SpatialEngine eng;
+    eng.prepare(48000);
+    SpatialParams p;
+    p.spatialEnabled = true;
+    p.engineMode = EngineMode::WideStage3OA;
+    p.roomProfile = RoomProfile::Ambient;
+    p.ambienceAmount = 1.0f;
+    eng.publishParams(p);
+
+    std::mt19937 rng(999);
+    std::normal_distribution<float> g(0.0f, 0.12f);
+    std::vector<float> inL(256), inR(256), outL(256), outR(256);
+    double eLL = 0.0, eRR = 0.0, eLR = 0.0;
+    for (int b = 0; b < 100; ++b) {
+        for (int i = 0; i < 256; ++i) {
+            const float u = g(rng), v = g(rng);
+            // Exact input correlation r_in = -0.45
+            inL[static_cast<size_t>(i)] = u;
+            inR[static_cast<size_t>(i)] = -0.45f * u + std::sqrt(1.0f - 0.45f * 0.45f) * v;
+        }
+        eng.processStereoBlock(inL.data(), inR.data(), outL.data(), outR.data());
+        if (b >= 30) {
+            for (int i = 0; i < 256; ++i) {
+                eLL += double(outL[static_cast<size_t>(i)]) * outL[static_cast<size_t>(i)];
+                eRR += double(outR[static_cast<size_t>(i)]) * outR[static_cast<size_t>(i)];
+                eLR += double(outL[static_cast<size_t>(i)]) * outR[static_cast<size_t>(i)];
+            }
+        }
+    }
+    const double rOut = eLR / std::sqrt(std::max(eLL * eRR, 1e-24));
+    CHECK(std::isfinite(rOut) && rOut > -0.70 && rOut < 0.10,
+          "Pre-widened r_in=-0.45 -> bounded r_out=%+.3f (never explodes into hollow anti-phase)", rOut);
+}
+
 int main() {
     testShAccuracy();
     testStftLatencyAndCola();
@@ -314,6 +474,9 @@ int main() {
     testAllPassDiffuseIsotropyAndFlatness();
     testLr4CrossoverAlignment();
     testZeroRtAllocAndCpu();
+    testHrirSelfDerivation();
+    testMovieDirectionalAndDualSource();
+    testAntiPhaseStability();
 
     std::printf("\n============================================\n");
     std::printf("Phase 1 DSP Objective Tests: %s (failures=%d)\n",

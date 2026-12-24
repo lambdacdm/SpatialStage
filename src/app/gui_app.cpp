@@ -1425,7 +1425,7 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
     ImGui::SetCursorPosX(rightX);
     ImGui::Text("延迟与解析模式");
     ImGui::SetCursorPosX(rightX);
-    const char* latLbls[3] = { "低延迟 4.0ms", "音乐平衡", "高解析 2048" };
+    const char* latLbls[3] = { "低延迟 9.3ms", "音乐平衡", "高解析 2048" };
     int latIdx = static_cast<int>(config_.params.latencyMode);
     if (DolbySegmented("##lat_seg", latLbls, 3, &latIdx, rightW, dp(30), dpiScale_)) {
         config_.params.latencyMode = static_cast<LatencyMode>(latIdx);

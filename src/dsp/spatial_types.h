@@ -22,9 +22,9 @@ enum class RoomProfile : int {
 };
 
 enum class LatencyMode : int {
-    VideoLowLatency = 0, // Asymmetric STFT: N_ana=1024, M_syn=256, hop=128 (2.67 ms STFT!)
-    MusicBalanced = 1,   // Symmetric STFT:  N=1024, hop=256 (16.0 ms STFT, default)
-    MusicHighRes = 2,    // Symmetric STFT:  N=2048, hop=256 (32.0 ms STFT)
+    VideoLowLatency = 0, // Zero-padded symmetric Hann WOLA: L_a=512, hop=64, N_FFT=1024 (9.33 ms @ 48k)
+    MusicBalanced = 1,   // Zero-padded symmetric Hann WOLA: L_a=1024, hop=128, N_FFT=2048 (18.67 ms @ 48k, default)
+    MusicHighRes = 2,    // Zero-padded symmetric Hann WOLA: L_a=2048, hop=256, N_FFT=4096 (37.33 ms @ 48k)
     Count = 3
 };
 

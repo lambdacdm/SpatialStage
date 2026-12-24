@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <cstdint>
 #include <vector>
 
 #include "dsp/fft_wrapper.h"
@@ -8,25 +9,32 @@
 
 namespace spatial {
 
-// WideStage v3 — Artifact-Free ERB-Smoothed, Zero-Subtraction Stereo Upmixer.
-// Supports TWO rendering architectures cleanly from the same zero-alloc core:
-//   1. Direct 3OA (`process`): Continuous 3OA sphere with max-rE order damping on
-//      low-coherence bins + Parseval frontal vocal bloom + phase-intact 3D surround arcs.
-//   2. Discrete 7.1 -> OBR (`processToWin71`): Stationary 7.1 virtual speakers
-//      {FL +30, FR -30, C 0, LFE, RL +135, RR -135, SL +90, SR -90} via constant-power
-//      VBAP + phase-intact surround channels -> exact OBR ITU 7.1 binaural rendering!
+class Obr3OAPool;
+
+// Pure-FP9 First-Principles Stereo Upmixer (5-Stream Stationary Basis Architecture).
 //
-// Zero-artifact guarantees:
-//   - ERB-band triangular frequency smoothing + 18 ms / 45 ms temporal covariance smoothing
-//   - ZERO subtractive residual cancellation (`L - c*sPar` removed -> eliminates watery
-//     gurgling / circling musical noise completely!); ambient uses unmodified phase of L & R
-//     via smooth Parseval-exact masks: wDir = sqrt(2*cDir/(1+cDir)), mAmb = sqrt(1 - cDir)
-//   - Finite-slope pan curve sin(pi/2 * |u|) at u=0 (zero near-center angular jitter!)
+// Mathematical backbone (zero magic empirical constants):
+//   Layer 1 (HRTF-Agnostic Spatial Core):
+//     1. Zero-padded symmetric Hann x Hann WOLA (L_a, hop = L_a/8, N_FFT = 2*L_a):
+//        exact linear convolution with zero circular aliasing and ultra-clean Video Low-Latency.
+//     2. Scale-invariant (T-normalized, 100% x86 FTZ/DAZ proof) 2x2 Hermitian covariance tracking.
+//     3. Regularized MVDR + exact Wiener MMSE center gain (SNR / (SNR + 1)) +
+//        exact Cauchy-Schwarz pan release + Gram-Schmidt contralateral cancellation.
+//     4. Closed-form Mobius inter-channel correlation (IC) inversion driven solely by user slider.
+//     5. Exact Parseval energy conservation + 3OA SH overlap norm + 20 ms AoS 5x2 matrix EMA
+//        with per-bin cold-start snapping (exact COLA & zero transient smear).
+//   Layer 2/3 (Renderer-Coupled Physical Projection):
+//     - 5 stationary time-domain streams {Center, WingL, WingR, RearL, RearR} -> ONLY 7 FFTs/frame!
+//     - Time-domain expansion with 20 ms scalar smoothers to exact 16-ch 3D SN3D (for OBR 3OA
+//       or Home Theater 5.1/7.1) OR K-normalized discrete Windows 7.1 (for 7.1 -> OBR).
+//     - Auto-derived per-room HRIR wing azimuth & textbook SN3D diffuse-field EQ W_DF(f)
+//       pulled directly from Obr3OAPool (bypassed to identity on physical Home Theater speakers).
 class WideStage3OAUpmixer {
 public:
     static constexpr int kNumSH = 16;
 
     void prepare(double sampleRate, LatencyMode mode, int maxBlockSize = 256);
+    void setRoomCalibrations(const Obr3OAPool& pool);
     void reset() noexcept;
 
     int latencySamples() const noexcept { return algoLatency_; }
@@ -41,7 +49,7 @@ public:
                  bool applyObrEq = true) noexcept;
 
     // Mode 2: Discrete Windows 7.1 speaker output {FL, FR, C, LFE(0), RL, RR, SL, SR}
-    // ready for exact OBR 7.1 (kLayout7_1_0_ch) binaural rendering or 7.1 speaker output!
+    // ready for exact OBR 7.1 binaural rendering or 7.1 speaker output.
     void processToWin71(const float* inL, const float* inR,
                         float* const* outWin8, int numSamples,
                         const SpatialParams& params,
@@ -54,62 +62,66 @@ public:
     // Exact full-3D (az, el) 3OA ACN/SN3D weights.
     static void computeFullSH3(float azimuthRad, float elevationRad, float outSH[kNumSH]) noexcept;
 
-    // Exact Parseval-normalized (sum_q Y_q^2 == 4.0) frontal vocal bloom (C + ±30 deg).
+    // Exact Parseval-normalized (sum_q Y_q^2 == 4.0) frontal vocal bloom (C + +-30 deg).
     static void computeCenterBloomSH3(float bloomK, float outSH[kNumSH]) noexcept;
 
-    // Signal-adaptive slow-smoothed equal-loudness trim (dB) compensating ambienceAmount != 1.0.
-    // Exactly 0.0 dB at ambienceAmount == 1.0 and 0.0 dB on mono signals (zero pumping!).
-    float lastAmbTrimDb() const noexcept { return ambTrimDb_; }
+    // Parseval energy conservation natively maintains ambience invariance (0.0 dB external trim).
+    float lastAmbTrimDb() const noexcept { return 0.0f; }
 
 private:
+    static constexpr int kNumStreams = 5; // 0=Center, 1=WingL, 2=WingR, 3=RearL, 4=RearR
+
+    struct BinMat5 {
+        float L[kNumStreams];
+        float R[kNumStreams];
+    };
+
     void buildWindows();
-    void updateErbCovariance() noexcept;
-    void processFrame3OA(const SpatialParams& params, bool applyObrEq) noexcept;
-    void processFrame71(const SpatialParams& params, bool applyObrEq) noexcept;
+    void processChunk3OA(const float* inL, const float* inR,
+                         float* const* outAmbientSH, float* const* outDirectSH,
+                         int numSamples, const SpatialParams& params,
+                         bool applyObrEq) noexcept;
+    void processChunk71(const float* inL, const float* inR,
+                        float* const* outWin8, int numSamples,
+                        const SpatialParams& params,
+                        bool applyObrEq) noexcept;
+    void processFrame(const SpatialParams& params, bool applyObrEq, bool is71Mode) noexcept;
+    void computeTargetGeometry(const SpatialParams& params, bool applyObrEq, bool is71Mode,
+                               float& outWingDeg, float& outRearDeg, float& outRhoOverlap,
+                               float outSh[kNumStreams][kNumSH],
+                               float outSpk7[kNumStreams][7]) const noexcept;
 
     double sampleRate_ = 48000.0;
     LatencyMode latencyMode_ = LatencyMode::MusicBalanced;
-    int fftSize_ = 1024;
-    int synSize_ = 1024;   // 256 for Asymmetric VideoLowLatency, == fftSize_ otherwise
-    int synOffset_ = 0;    // fftSize_ - synSize_
+    int maxBlockSize_ = 256;
+    int anaSize_ = 1024;
     int hopSize_ = 128;
+    int fftSize_ = 2048;
     int algoLatency_ = 896;
+    bool use5BinSmooth_ = true;
 
     RealFFT fft_;
     std::vector<float> winAna_;
     std::vector<float> winSyn_;
 
-    // Sliding input buffers (length = fftSize_)
+    // Sliding input buffers (length = anaSize_)
     std::vector<float> inRingL_;
     std::vector<float> inRingR_;
     int inFill_ = 0;
 
-    // 7 unique horizontal SH bases (3OA) OR 7 discrete speakers {FL,FR,C,RL,RR,SL,SR} (7.1)
-    static constexpr int kNumUniqueHoriz = 7;
-
-    std::array<std::vector<float>, kNumUniqueHoriz> olaAmb_;
-    std::vector<float> olaCenterDir_;
-    std::vector<float> olaDiffL_;
-    std::vector<float> olaDiffR_;
-
+    // 5 stationary streams OLA & FIFO buffers
+    std::array<std::vector<float>, kNumStreams> ola_;
+    std::array<std::vector<float>, kNumStreams> fifo_;
+    std::array<std::vector<float>, kNumStreams> specStream_;
     int outCap_ = 2048;
     int outAvail_ = 0;
-    std::array<std::vector<float>, kNumUniqueHoriz> fifoAmb_;
-    std::vector<float> fifoCenterDir_;
-    std::vector<float> fifoDiffL_;
-    std::vector<float> fifoDiffR_;
 
-    // Pre-allocated STFT work buffers (zero RT heap allocations!)
+    // Pre-allocated STFT work buffers (zero RT heap allocations)
     std::vector<float> tmpTime_;
     std::vector<float> specL_;
     std::vector<float> specR_;
-    std::array<std::vector<float>, kNumUniqueHoriz> specAmb_;
-    std::vector<float> specCenterDir_;
-    std::vector<float> specDiffL_;
-    std::vector<float> specDiffR_;
 
-    // ERB-smoothed per-bin spatial covariance (length = fftSize_/2 + 1)
-    std::vector<int> erbRadius_;
+    // Covariance & spectral smoothing buffers (length = fftSize_/2 + 1)
     std::vector<float> covLL_;
     std::vector<float> covRR_;
     std::vector<float> covLRRe_;
@@ -117,29 +129,28 @@ private:
     std::vector<float> smRR_;
     std::vector<float> smLRRe_;
 
-    // Precomputed C^1 per-bin frequency shaping envelopes (zero RT trig/branch cost!)
-    std::vector<float> binFreq_;
-    std::vector<float> hiT_;       // 2.2-4.6 kHz gate relaxation ramp
-    std::vector<float> vpW_;       // 2.2-3.8 kHz C^1 smoothstep vocal protection (1 -> 0)
-    std::vector<float> vocBandW_;  // 2.8-4.2 kHz vocal ambience guard
-    std::vector<float> hfTaper_;   // 4.0-6.2 kHz HF ambience taper (1 -> 0.25)
-    std::vector<float> bell43_;    // 2.6-6.0 kHz KU100 pinna dipole Hann bell
-    std::vector<float> bell77_;    // 5.0-10.4 kHz KU100 rear concha Hann bell
-    std::vector<float> tHiShelf_;  // 8.2-11.4 kHz KU100 HF shelf C^1 smoothstep
-    std::vector<float> kWeight_;   // Smooth BS.1770 K-weight (150-12000 Hz)
+    // AoS 5x2 applied matrix EMA + per-bin cold-start guard (fits in L1d cache!)
+    std::vector<BinMat5> matSm_;
+    std::vector<uint8_t> matInited_;
 
-    float atkAlpha_ = 0.14f;
-    float relAlpha_ = 0.06f;
+    // Precomputed Layer-3 per-room HRIR diffuse-field EQ + optional rear air shelf
+    std::array<std::vector<float>, 3> roomWDf_;
+    float roomAutoWingDeg_[3] = { 53.0f, 53.0f, 54.0f };
+    std::vector<float> rearAirShape_;
 
-    // Ultra-slow signal-adaptive ambience power ratio tracker (zero pumping, exact equal-loudness!)
-    float ambRatioSmooth_ = 1.0f;
-    float ambTrimDb_ = 0.0f;
-    int ambWarmupFrames_ = 0;
+    // Physical-ms EMA coefficients
+    float covAlpha_ = 0.05f;
+    float matAlpha_ = 0.12f;
+    float radarAlpha_ = 0.16f;
+    float tdWeightAlpha_ = 0.001f;
 
-    // Precomputed Parseval-normalized frontal vocal bloom (dynamically tracks params.leakCenter!)
-    float curBloomK_ = -1.0f;
-    float bloomFull_[kNumSH] = {};
-    float bloomHoriz_[kNumUniqueHoriz] = {};
+    // Time-domain smoothed spatial projection weights (clickless slider & room changes)
+    int lastRenderMode_ = -1; // 0 = 3OA, 1 = 7.1
+    bool tdWeightsInited_ = false;
+    float curSh_[kNumStreams][kNumSH] = {};
+    float curSpk7_[kNumStreams][7] = {};
+    float curVocDirMix_ = 0.0f;
+    float curDiffAmbSend_ = 1.0f;
 
     // Smoothed 16-sector radar display energy
     float radarSmooth_[kRadarSectors] = {};

@@ -27,10 +27,13 @@ bool SpatialEngine::prepare(int sampleRate) {
     upmixers_[0].prepare(sampleRate, LatencyMode::VideoLowLatency, kBlockSize);
     upmixers_[1].prepare(sampleRate, LatencyMode::MusicBalanced,   kBlockSize);
     upmixers_[2].prepare(sampleRate, LatencyMode::MusicHighRes,    kBlockSize);
+    upmixers_[0].setRoomCalibrations(obrPool_);
+    upmixers_[1].setRoomCalibrations(obrPool_);
+    upmixers_[2].setRoomCalibrations(obrPool_);
     WideStage3OAUpmixer::computeCenterBloomSH3(0.00f, subBloomSH_);
     curSubBloomK_ = 0.00f;
 
-    lr4_.prepare(sampleRate, 100.0f, 4096);
+    lr4_.prepare(sampleRate, 100.0f, 16384);
     eq_.prepare(sampleRate);
     leveler_.prepare(sampleRate);
     limiter_.prepare(sampleRate, 8, -1.0f, 1.0f);
@@ -73,6 +76,7 @@ void SpatialEngine::reset() noexcept {
     surroundActiveBlocks_ = 0;
     surroundSilentBlocks_ = 0;
     transitionFadeSamples_ = 0;
+    directDrainBlocks_ = 0;
     inRmsAcc_ = 0.0f;
     outRmsAcc_ = 0.0f;
 }
@@ -224,21 +228,25 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
     updateInputDetector(workInPtrs_.data(), nIn, p);
     meters_.activeNativeSurround.store(detectedNativeSurround_ ? 1 : 0, std::memory_order_relaxed);
 
-    // Detect discrete mode/latency/room transitions -> clean fade-in & clear stale delay tails (0 alloc!)
+    // Detect discrete mode/latency/room/target transitions -> clean fade-in & clear stale tails (0 alloc!)
     if (p.engineMode != lastEngineMode_ || p.latencyMode != lastLatencyMode_ ||
-        p.roomProfile != lastRoomProfile_ || detectedNativeSurround_ != lastNativeSurround_) {
+        p.roomProfile != lastRoomProfile_ || p.outputTarget != lastOutputTarget_ ||
+        detectedNativeSurround_ != lastNativeSurround_) {
         if (p.roomProfile != lastRoomProfile_) {
             obrPool_.clearProfileState(p.roomProfile);
         }
-        if (p.latencyMode != lastLatencyMode_ || p.engineMode != lastEngineMode_) {
+        if (p.latencyMode != lastLatencyMode_ || p.engineMode != lastEngineMode_ ||
+            p.outputTarget != lastOutputTarget_ || detectedNativeSurround_ != lastNativeSurround_) {
             const int lm = std::clamp(static_cast<int>(p.latencyMode), 0, 2);
             upmixers_[lm].reset();
             lr4_.reset();
+            directDrainBlocks_ = 0;
         }
         transitionFadeSamples_ = transitionFadeTotal_;
         lastEngineMode_ = p.engineMode;
         lastLatencyMode_ = p.latencyMode;
         lastRoomProfile_ = p.roomProfile;
+        lastOutputTarget_ = p.outputTarget;
         lastNativeSurround_ = detectedNativeSurround_;
     }
 
@@ -445,12 +453,33 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
 
         const float ambTrimDb71 = upm.lastAmbTrimDb();
         if (p.bassBypassEnabled) {
-            // Re-inject delay-matched LR4 sub-bass cleanly onto FL/FR, pre-compensated against ambTrimDb
-            // so <100 Hz bass stays invariant across 0%..150% ambience!
-            const float subComp = std::pow(10.0f, std::clamp(-ambTrimDb71, -2.0f, 2.0f) / 20.0f);
+            // Re-inject delay-matched LR4 mono sub-bass cleanly onto Center (exact 1/sqrt(2) Parseval lock
+            // with Pure-FP9 >100 Hz Center, eliminating the +3.01 dB FL+FR mono crossover step!).
+            const float lk = std::clamp(p.leakCenter, 0.0f, 1.5f);
+            float cG = 1.0f / std::sqrt(1.0f + 2.0f * lk);
+            float sG = std::sqrt(lk) * cG;
+            if (lk > 1e-4f) {
+                float shC0[16], shFL0[16], shFR0[16];
+                WideStage3OAUpmixer::computeHorizontalSH3(0.0f, shC0);
+                WideStage3OAUpmixer::computeHorizontalSH3( 30.0f * 0.0174532925f, shFL0);
+                WideStage3OAUpmixer::computeHorizontalSH3(-30.0f * 0.0174532925f, shFR0);
+                double sumC = 0.0;
+                for (int q = 0; q < 16; ++q) {
+                    const float y = cG * shC0[q] + sG * (shFL0[q] + shFR0[q]);
+                    sumC += static_cast<double>(y) * y;
+                }
+                const float normC = (sumC > 1e-12) ? static_cast<float>(std::sqrt(4.0 / sumC)) : 1.0f;
+                cG *= normC;
+                sG *= normC;
+            }
+            const float subScale = 0.7071067811865475f * std::pow(10.0f, std::clamp(-ambTrimDb71, -2.0f, 2.0f) / 20.0f);
             for (int i = 0; i < kBlockSize; ++i) {
-                earyWin8_[0][i] += loDelL_[i] * subComp;
-                earyWin8_[1][i] += loDelR_[i] * subComp;
+                const float subMono = (loDelL_[i] + loDelR_[i]) * subScale;
+                earyWin8_[2][i] += subMono * cG;
+                if (sG > 1e-6f) {
+                    earyWin8_[0][i] += subMono * sG;
+                    earyWin8_[1][i] += subMono * sG;
+                }
             }
         }
 
@@ -487,10 +516,10 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
                 WideStage3OAUpmixer::computeCenterBloomSH3(lk, subBloomSH_);
                 curSubBloomK_ = lk;
             }
-            // Inject STFT-delay-aligned LR4 low-pass cleanly into the SAME unified room (shAmb_),
-            // pre-compensated against ambTrimDb3 so <100 Hz bass stays invariant across 0%..150% ambience!
+            // Inject STFT-delay-aligned LR4 low-pass cleanly into the SAME unified room (shAmb_):
+            // exact 1/sqrt(2) matches Pure-FP9 mono Center gain (W_DF == 1.0 at <=100 Hz) with 0.00 dB step!
             const float subComp = std::pow(10.0f, std::clamp(-ambTrimDb3, -2.0f, 2.0f) / 20.0f);
-            const float subAlign = 0.7071067811865475f * 1.18f * subComp;
+            const float subAlign = 0.7071067811865475f * subComp;
             for (int q = 0; q < 16; ++q) {
                 const float w = subBloomSH_[q] * subAlign;
                 if (std::abs(w) < 1e-7f) continue;
@@ -507,11 +536,17 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
                 for (int i = 0; i < kBlockSize; ++i) shDir_[q][i] += shAmb_[q][i];
             }
             obrPool_.decode3OA(RoomProfile::Direct, shDirPtrs_.data(), wetL_.data(), wetR_.data(), false);
+            directDrainBlocks_ = 0;
         } else {
-            // Unified active room decode + optional subtle Direct vocal clarity / hall trim
+            // Unified active room decode + optional Direct vocal clarity / hall trim with clean tail drain
             obrPool_.decode3OA(p.roomProfile, shAmbPtrs_.data(), wetL_.data(), wetR_.data(), false);
-            if (p.vocalDirectMix > 1e-4f || p.diffuseAmbientSend < 0.999f) {
+            const bool wantDirect = (p.vocalDirectMix > 1e-4f || p.diffuseAmbientSend < 0.999f);
+            if (wantDirect) directDrainBlocks_ = 3;
+            if (directDrainBlocks_ > 0) {
                 obrPool_.decode3OA(RoomProfile::Direct, shDirPtrs_.data(), wetL_.data(), wetR_.data(), true);
+                if (!wantDirect && --directDrainBlocks_ == 0) {
+                    obrPool_.clearProfileState(RoomProfile::Direct);
+                }
             }
         }
         trimDb += modeTrimDb_[static_cast<int>(EngineMode::WideStage3OA)][rIdx] + ambTrimDb3;

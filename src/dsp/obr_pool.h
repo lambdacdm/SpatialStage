@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <memory>
 
 #include "dsp/spatial_types.h"
@@ -19,6 +20,20 @@ namespace spatial {
 //  - Mode & room switching is 100% allocation-free (uses ClearSignalState() + 10 ms crossfade).
 //  - Static precomputed ACN/SN3D encoding matrices for Stereo20, Native 5.1, and Native 7.1
 //    (automatically remapping Windows 7.1 RL/RR <-> IAMF SL/SR order!).
+// Layer-3 Renderer-Only HRIR Calibration auto-derived once at prepare() from OBR SH-HRIR assets:
+//  - autoWingDeg: azimuth in [45..75 deg] maximizing 300-3000 Hz binaural ILD (53-54 deg on KU100)
+//  - wDf[kCalBins]: textbook SN3D 3OA isotropic diffuse-field equalization W_DF(f) with C^1
+//    smoothstep ramps to unity below 100-200 Hz (LR4 crossover lock) and above 18-22 kHz (96k safe)
+struct RoomHrirCal {
+    static constexpr int kCalBins = 2049;
+    float autoWingDeg = 53.0f;
+    float wDf[kCalBins];
+
+    RoomHrirCal() noexcept {
+        for (int i = 0; i < kCalBins; ++i) wDf[i] = 1.0f;
+    }
+};
+
 class Obr3OAPool {
 public:
     static constexpr int kNumSH = 16;
@@ -34,6 +49,10 @@ public:
     int sampleRate() const noexcept { return sampleRate_; }
     int blockSize() const noexcept { return blockSize_; }
     int measuredDirectPeakDelay() const noexcept { return measuredPeakDelay_; }
+    const RoomHrirCal& roomCal(RoomProfile profile) const noexcept {
+        const int idx = std::clamp(static_cast<int>(profile), 0, 2);
+        return roomCal_[idx];
+    }
 
     void clearProfileState(RoomProfile profile) noexcept;
     void clearAllStates() noexcept;
@@ -78,6 +97,7 @@ private:
 
     std::unique_ptr<obr::FftManager> fftManager_;
     std::unique_ptr<obr::AmbisonicBinauralDecoder> decoders_[3]; // 0=Ambient, 1=Direct, 2=Reverberant
+    RoomHrirCal roomCal_[3];
 
     // Pre-allocated OBR AudioBuffers (zero heap allocations during RT decode!)
     obr::AudioBuffer shInBuf_;

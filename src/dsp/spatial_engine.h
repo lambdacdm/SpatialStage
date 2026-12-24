@@ -82,10 +82,10 @@ private:
     //     binaural externalization match so switching surround ON/OFF or between engines stays level-matched.
     float modeTrimDb_[4][3] = {
         // Ambient, Direct, Reverberant
-        {  1.95f,  2.06f,  0.08f }, // 0: WideStage3OA v8 (3x2 Gram-Schmidt/MVDR + Dual-Arc + KU100 HF neutral)
+        {  0.68f,  0.78f, -1.03f }, // 0: WideStage3OA Pure-FP9 (zero-magic 5-stream + HRIR auto W_DF)
         {  0.00f,  0.02f, -2.08f }, // 1: VirtualStereo20 (exact real-music Dry 0.0 dB match!)
         { -4.15f, -4.05f, -5.65f }, // 2: EaryRef (100% faithful Eary 7.1 -> OBR, real-music matched!)
-        {  1.53f,  1.64f, -0.32f }, // 3: WideStage71OBR v8 (3x2 Gram-Schmidt/MVDR + K-norm VBAP + KU100 HF neutral)
+        {  0.70f,  0.80f, -1.03f }, // 3: WideStage71OBR Pure-FP9 (zero-magic 5-stream + 3OA-norm 7.1 VBAP)
     };
     float nativeSurroundTrimDb_[3] = { 1.62f, 1.64f, -0.46f };
 
@@ -102,7 +102,9 @@ private:
     EngineMode lastEngineMode_ = EngineMode::WideStage3OA;
     RoomProfile lastRoomProfile_ = RoomProfile::Ambient;
     LatencyMode lastLatencyMode_ = LatencyMode::MusicBalanced;
+    OutputTarget lastOutputTarget_ = OutputTarget::Headphones;
     bool lastNativeSurround_ = false;
+    int directDrainBlocks_ = 0;
 
     // Pre-allocated RT scratch buffers (ZERO heap allocations in processBlock!)
     float curSubBloomK_ = -1.0f;
@@ -128,7 +130,7 @@ private:
     std::array<float*, 8> earyWin8Ptrs_{};
 
     // Delay-matched dry ring buffer for clickless/echoless A/B Bypass crossfade
-    static constexpr int kDryDelayMax = 4096;
+    static constexpr int kDryDelayMax = 16384;
     std::vector<float> dryRingL_;
     std::vector<float> dryRingR_;
     int dryRingWrite_ = 0;

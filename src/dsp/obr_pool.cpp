@@ -1,10 +1,12 @@
 #include "dsp/obr_pool.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <string>
 #include <vector>
 
+#include "dsp/fft_wrapper.h"
 #include "obr/ambisonic_binaural_decoder/resampler.h"
 #include "obr/ambisonic_binaural_decoder/sh_hrir_creator.h"
 #include "obr/ambisonic_encoder/ambisonic_encoder.h"
@@ -44,6 +46,146 @@ bool Obr3OAPool::buildDecoder(int idx, const char* assetPrefix) {
     auto shL = obr::CreateShHrirsFromAssets(leftName, sampleRate_, &resampler);
     auto shR = obr::CreateShHrirsFromAssets(rightName, sampleRate_, &resampler);
     if (!shL || !shR) return false;
+
+    // Layer-3 Renderer-Only HRIR Physical Self-Derivation (computed ONCE at prepare(), zero retained RAM!)
+    {
+        RoomHrirCal& cal = roomCal_[idx];
+        cal.autoWingDeg = 53.0f;
+        for (int i = 0; i < RoomHrirCal::kCalBins; ++i) cal.wDf[i] = 1.0f;
+
+        const int nCh = static_cast<int>(std::min(shL->num_channels(), shR->num_channels()));
+        const int nFrames = static_cast<int>(std::min(shL->num_frames(), shR->num_frames()));
+        if (nCh >= kNumSH && nFrames > 0) {
+            int nHrir = 8192;
+            while (nHrir < nFrames) nHrir <<= 1;
+            const int halfH = nHrir / 2;
+            const double binHz = static_cast<double>(sampleRate_) / static_cast<double>(nHrir);
+
+            RealFFT hfft;
+            hfft.prepare(nHrir);
+            std::vector<float> buf(static_cast<size_t>(nHrir), 0.0f);
+            std::vector<std::vector<float>> specHL(kNumSH, std::vector<float>(static_cast<size_t>(nHrir), 0.0f));
+            std::vector<std::vector<float>> specHR(kNumSH, std::vector<float>(static_cast<size_t>(nHrir), 0.0f));
+
+            for (int q = 0; q < kNumSH; ++q) {
+                std::fill(buf.begin(), buf.end(), 0.0f);
+                const auto chL = (*shL)[static_cast<size_t>(q)];
+                std::memcpy(buf.data(), chL.begin(), sizeof(float) * static_cast<size_t>(nFrames));
+                hfft.forward(buf.data(), specHL[static_cast<size_t>(q)].data());
+
+                std::fill(buf.begin(), buf.end(), 0.0f);
+                const auto chR = (*shR)[static_cast<size_t>(q)];
+                std::memcpy(buf.data(), chR.begin(), sizeof(float) * static_cast<size_t>(nFrames));
+                hfft.forward(buf.data(), specHR[static_cast<size_t>(q)].data());
+            }
+
+            // PFFFT ordered real-spectrum accessor: [0]=DC, [1]=Nyquist, [2k]=Re, [2k+1]=Im
+            auto getBin = [halfH](const std::vector<float>& sp, int k, float& re, float& im) {
+                if (k == 0) { re = sp[0]; im = 0.0f; }
+                else if (k == halfH) { re = sp[1]; im = 0.0f; }
+                else { re = sp[static_cast<size_t>(2 * k)]; im = sp[static_cast<size_t>(2 * k + 1)]; }
+            };
+
+            // 1. Auto-derived Maximum-ILD Wing Azimuth in [45..75 deg] over 300-3000 Hz
+            constexpr float kDeg2Rad = 3.14159265358979323846f / 180.0f;
+            constexpr float kSqrt3Over2 = 0.86602540378443864676f;
+            constexpr float kSqrt5Over8 = 0.79056941504209483300f;
+            constexpr float kSqrt3Over8 = 0.61237243569579452455f;
+            const int k300  = std::clamp(static_cast<int>(std::ceil(300.0 / binHz)), 1, halfH - 1);
+            const int k3000 = std::clamp(static_cast<int>(std::floor(3000.0 / binHz)), k300, halfH - 1);
+
+            double bestIld = -1.0;
+            float bestAz = 53.0f;
+            static constexpr int kHorizQ[10] = { 0, 1, 3, 4, 6, 8, 9, 11, 13, 15 };
+            for (int deg = 45; deg <= 75; ++deg) {
+                const float az = static_cast<float>(deg) * kDeg2Rad;
+                const float s1 = std::sin(az), c1 = std::cos(az);
+                const float s2 = std::sin(2.0f * az), c2 = std::cos(2.0f * az);
+                const float s3 = std::sin(3.0f * az), c3 = std::cos(3.0f * az);
+                const float y[10] = {
+                    1.0f, s1, c1, kSqrt3Over2 * s2, -0.5f, kSqrt3Over2 * c2,
+                    kSqrt5Over8 * s3, -kSqrt3Over8 * s1, -kSqrt3Over8 * c1, kSqrt5Over8 * c3
+                };
+                double pL = 0.0, pR = 0.0;
+                for (int k = k300; k <= k3000; ++k) {
+                    double lRe = 0.0, lIm = 0.0, rRe = 0.0, rIm = 0.0;
+                    for (int hi = 0; hi < 10; ++hi) {
+                        const size_t q = static_cast<size_t>(kHorizQ[hi]);
+                        float hrL, hiL, hrR, hiR;
+                        getBin(specHL[q], k, hrL, hiL);
+                        getBin(specHR[q], k, hrR, hiR);
+                        lRe += y[hi] * hrL; lIm += y[hi] * hiL;
+                        rRe += y[hi] * hrR; rIm += y[hi] * hiR;
+                    }
+                    pL += lRe * lRe + lIm * lIm;
+                    pR += rRe * rRe + rIm * rIm;
+                }
+                const double ild = std::abs(10.0 * std::log10((pL + 1e-20) / (pR + 1e-20)));
+                if (ild > bestIld) {
+                    bestIld = ild;
+                    bestAz = static_cast<float>(deg);
+                }
+            }
+            if (bestIld > 0.5) cal.autoWingDeg = bestAz;
+
+            // 2. Exact SN3D 3OA Isotropic Diffuse-Field Power Spectrum P_DF(f)
+            static constexpr double kInv2n1[kNumSH] = {
+                1.0,
+                1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0,
+                1.0 / 5.0, 1.0 / 5.0, 1.0 / 5.0, 1.0 / 5.0, 1.0 / 5.0,
+                1.0 / 7.0, 1.0 / 7.0, 1.0 / 7.0, 1.0 / 7.0, 1.0 / 7.0, 1.0 / 7.0, 1.0 / 7.0
+            };
+            std::vector<double> pDf(static_cast<size_t>(halfH + 1), 0.0);
+            for (int k = 0; k <= halfH; ++k) {
+                double acc = 0.0;
+                for (int q = 0; q < kNumSH; ++q) {
+                    float hrL, hiL, hrR, hiR;
+                    getBin(specHL[static_cast<size_t>(q)], k, hrL, hiL);
+                    getBin(specHR[static_cast<size_t>(q)], k, hrR, hiR);
+                    acc += kInv2n1[q] * (double(hrL) * hrL + double(hiL) * hiL + double(hrR) * hrR + double(hiR) * hiR);
+                }
+                pDf[static_cast<size_t>(k)] = acc;
+            }
+
+            double pMidSum = 0.0;
+            for (int k = k300; k <= k3000; ++k) pMidSum += pDf[static_cast<size_t>(k)];
+            const double pMid = pMidSum / static_cast<double>(std::max(1, k3000 - k300 + 1));
+
+            if (pMid > 1e-20) {
+                const double halfSr = 0.5 * static_cast<double>(sampleRate_);
+                const double thirdOct = std::pow(2.0, 1.0 / 6.0);
+                const double fHiStart = std::min(18000.0, 0.42 * static_cast<double>(sampleRate_));
+                const double fHiEnd   = std::min(22000.0, 0.48 * static_cast<double>(sampleRate_));
+                const double fHiSpan  = std::max(100.0, fHiEnd - fHiStart);
+
+                auto smoothstep01 = [](double x) {
+                    const double t = std::clamp(x, 0.0, 1.0);
+                    return t * t * (3.0 - 2.0 * t);
+                };
+
+                for (int i = 0; i < RoomHrirCal::kCalBins; ++i) {
+                    const double f = static_cast<double>(i) * halfSr / static_cast<double>(RoomHrirCal::kCalBins - 1);
+                    if (f <= 100.0 || f >= fHiEnd) {
+                        cal.wDf[i] = 1.0f;
+                        continue;
+                    }
+                    const int kLo = std::clamp(static_cast<int>(std::floor((f / thirdOct) / binHz)), 1, halfH);
+                    const int kHi = std::clamp(static_cast<int>(std::ceil((f * thirdOct) / binHz)), kLo, halfH);
+                    double pSm = 0.0;
+                    for (int k = kLo; k <= kHi; ++k) pSm += pDf[static_cast<size_t>(k)];
+                    pSm /= static_cast<double>(kHi - kLo + 1);
+                    if (pSm <= 1e-20) {
+                        cal.wDf[i] = 1.0f;
+                        continue;
+                    }
+                    const double wRaw = std::clamp(std::sqrt(pMid / pSm), 0.5, 2.0);
+                    const double tLo = smoothstep01(std::log2(f / 100.0));          // C^1 100..200 Hz
+                    const double tHi = 1.0 - smoothstep01((f - fHiStart) / fHiSpan); // C^1 18..22 kHz (96k safe)
+                    cal.wDf[i] = static_cast<float>(std::exp((tLo * tHi) * std::log(wRaw)));
+                }
+            }
+        }
+    }
 
     decoders_[idx] = std::make_unique<obr::AmbisonicBinauralDecoder>(
         *shL, *shR, static_cast<size_t>(blockSize_), fftManager_.get());
