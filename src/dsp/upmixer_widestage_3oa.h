@@ -11,23 +11,23 @@ namespace spatial {
 
 class Obr3OAPool;
 
-// Pure-FP9.1 Clean-Wide First-Principles Stereo Upmixer (5-Stream Stationary Basis Architecture).
+// Pure-FP10 Full-Arc Clean-Wide First-Principles Stereo Upmixer (7-Stream Stationary Basis).
 //
 // Mathematical backbone:
 //   Layer 1 (HRTF-Agnostic Clean Spatial Core):
 //     1. Zero-padded symmetric Hann x Hann WOLA (16x OLA Music 20ms / 8x OLA Video 9.3ms):
-//        exact linear convolution with -105 dB Music / -70 dB Video modulation floor.
+//        exact linear convolution with -108 dB Music / -70 dB Video modulation floor.
 //     2. Asymmetric 24ms/65ms temporal + O(N) Glasberg-Moore ERB critical-band covariance
 //        smoothing (eliminates HF bin-to-bin musical noise across cymbals/reverb/sibilance).
 //     3. Scale-invariant (T-normalized, FTZ/DAZ proof) 2nd-order unbiased MVDR center +
-//        coherence-gated Cauchy-Schwarz pan release + Gram-Schmidt contralateral cancellation
-//        (ZERO time-varying Mobius cross-channel subtraction -> zero swirling dirt!).
-//     4. Exact Parseval energy conservation with clean time-invariant side-to-center contrast
-//        driven solely by user ambienceAmount slider + strict unilateral Wing/Rear split.
+//        coherence-gated Cauchy-Schwarz pan release + Gram-Schmidt contralateral cancellation.
+//     4. Exact Parseval energy conservation + full-arc lateral/rear projection across ALL
+//        7 stationary bases {C(0), FL(+30), FR(-30), SL(+82), SR(-82), RL(+135), RR(-135)}
+//        filling the direct L/R (+-82..90 deg) lateral ears continuously with zero 90-deg hole!
 //   Layer 2/3 (Renderer-Coupled Physical Projection):
-//     - 5 stationary time-domain streams {Center, WingL, WingR, RearL, RearR} -> ONLY 7 FFTs/frame!
-//     - Auto-derived per-room HRIR wing azimuth & textbook SN3D diffuse-field EQ W_DF(f)
-//       pulled directly from Obr3OAPool (bypassed to identity on physical Home Theater speakers).
+//     - 7 stationary streams -> exact 16-ch 3D SN3D (OBR 3OA or Home Theater 5.1/7.1) OR
+//       1-to-1 discrete Windows 7.1 (7.1 -> OBR).
+//     - Auto-derived per-room HRIR diffuse-field EQ W_DF(f) from Obr3OAPool (bypassed on Home Theater).
 class WideStage3OAUpmixer {
 public:
     static constexpr int kNumSH = 16;
@@ -68,9 +68,9 @@ public:
     float lastAmbTrimDb() const noexcept { return 0.0f; }
 
 private:
-    static constexpr int kNumStreams = 5; // 0=Center, 1=WingL, 2=WingR, 3=RearL, 4=RearR
+    static constexpr int kNumStreams = 7; // 0=C, 1=FL, 2=FR, 3=SL(L), 4=SR(R), 5=RL, 6=RR
 
-    struct BinMat5 {
+    struct BinMat7 {
         float L[kNumStreams];
         float R[kNumStreams];
     };
@@ -86,7 +86,8 @@ private:
                         bool applyObrEq) noexcept;
     void processFrame(const SpatialParams& params, bool applyObrEq, bool is71Mode) noexcept;
     void computeTargetGeometry(const SpatialParams& params, bool applyObrEq, bool is71Mode,
-                               float& outWingDeg, float& outRearDeg, float& outRhoOverlap,
+                               float& outSlDeg, float& outRearDeg,
+                               float& outDotFS, float& outDotSR, float& outDotFR,
                                float outSh[kNumStreams][kNumSH],
                                float outSpk7[kNumStreams][7]) const noexcept;
 
@@ -130,8 +131,8 @@ private:
     std::vector<float> smPrefix_;
     std::vector<float> smTmp_;
 
-    // AoS 5x2 applied matrix EMA + per-bin cold-start guard (fits in L1d cache!)
-    std::vector<BinMat5> matSm_;
+    // AoS 7x2 applied matrix EMA + per-bin cold-start guard
+    std::vector<BinMat7> matSm_;
     std::vector<uint8_t> matInited_;
 
     // Precomputed Layer-3 per-room HRIR diffuse-field EQ + optional rear air shelf

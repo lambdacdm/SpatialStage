@@ -82,10 +82,10 @@ private:
     //     binaural externalization match so switching surround ON/OFF or between engines stays level-matched.
     float modeTrimDb_[4][3] = {
         // Ambient, Direct, Reverberant
-        {  1.43f,  1.55f, -0.35f }, // 0: WideStage3OA Pure-FP9.1 Clean-Wide (ERB 16x + unbiased MVDR + auto W_DF)
+        {  0.80f,  0.86f, -1.00f }, // 0: WideStage3OA Pure-FP10 Full-Arc (7-stream filling +-82 deg L/R + auto W_DF)
         {  0.00f,  0.02f, -2.08f }, // 1: VirtualStereo20 (exact real-music Dry 0.0 dB match!)
         { -4.15f, -4.05f, -5.65f }, // 2: EaryRef (100% faithful Eary 7.1 -> OBR, real-music matched!)
-        {  1.44f,  1.57f, -0.34f }, // 3: WideStage71OBR Pure-FP9.1 Clean-Wide (ERB 16x + 3OA-norm 7.1 VBAP)
+        {  0.78f,  0.83f, -1.01f }, // 3: WideStage71OBR Pure-FP10 Full-Arc (7-stream -> 7.1 -> OBR)
     };
     float nativeSurroundTrimDb_[3] = { 1.62f, 1.64f, -0.46f };
 
