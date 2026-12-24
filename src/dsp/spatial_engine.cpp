@@ -319,10 +319,12 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
                 subL = loDelL_.data();
                 subR = loDelR_.data();
             }
-            upm.process(feedL, feedR, shAmbPtrs_.data(), shDirPtrs_.data(), kBlockSize, p, radar16);
+            upm.process(feedL, feedR, shAmbPtrs_.data(), shDirPtrs_.data(), kBlockSize, p, radar16, /*applyObrEq=*/false);
+            const float ambTrimDbHt = upm.lastAmbTrimDb();
+            const float htAmbGain = std::pow(10.0f, ambTrimDbHt / 20.0f);
             // Recombine shAmb + shDir into shAmb for speaker decoding
             for (int q = 0; q < 16; ++q) {
-                for (int i = 0; i < kBlockSize; ++i) shAmb_[q][i] += shDir_[q][i];
+                for (int i = 0; i < kBlockSize; ++i) shAmb_[q][i] = (shAmb_[q][i] + shDir_[q][i]) * htAmbGain;
             }
             obrPool_.decode3OAToSpeakers(shAmbPtrs_.data(), subL, subR,
                                          outCh, nOut, kBlockSize, p.lfeTrimMinus10Db);
@@ -445,7 +447,7 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
         if (p.bassBypassEnabled) {
             // Re-inject delay-matched LR4 sub-bass cleanly onto FL/FR, pre-compensated against ambTrimDb
             // so <100 Hz bass stays invariant across 0%..150% ambience!
-            const float subComp = std::pow(10.0f, std::clamp(-ambTrimDb71, -1.5f, 1.5f) / 20.0f);
+            const float subComp = std::pow(10.0f, std::clamp(-ambTrimDb71, -2.0f, 2.0f) / 20.0f);
             for (int i = 0; i < kBlockSize; ++i) {
                 earyWin8_[0][i] += loDelL_[i] * subComp;
                 earyWin8_[1][i] += loDelR_[i] * subComp;
@@ -487,7 +489,7 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
             }
             // Inject STFT-delay-aligned LR4 low-pass cleanly into the SAME unified room (shAmb_),
             // pre-compensated against ambTrimDb3 so <100 Hz bass stays invariant across 0%..150% ambience!
-            const float subComp = std::pow(10.0f, std::clamp(-ambTrimDb3, -1.5f, 1.5f) / 20.0f);
+            const float subComp = std::pow(10.0f, std::clamp(-ambTrimDb3, -2.0f, 2.0f) / 20.0f);
             const float subAlign = 0.7071067811865475f * 1.18f * subComp;
             for (int q = 0; q < 16; ++q) {
                 const float w = subBloomSH_[q] * subAlign;

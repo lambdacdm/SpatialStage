@@ -33,17 +33,20 @@ public:
     LatencyMode latencyMode() const noexcept { return latencyMode_; }
 
     // Mode 1: Direct 3OA continuous sphere output (outAmbientSH[16] + outDirectSH[16]).
+    // Set applyObrEq=false when feeding physical Home Theater 5.1/7.1 speakers (no KU100 HRIR).
     void process(const float* inL, const float* inR,
                  float* const* outAmbientSH, float* const* outDirectSH,
                  int numSamples, const SpatialParams& params,
-                 float* radarOut16 = nullptr) noexcept;
+                 float* radarOut16 = nullptr,
+                 bool applyObrEq = true) noexcept;
 
     // Mode 2: Discrete Windows 7.1 speaker output {FL, FR, C, LFE(0), RL, RR, SL, SR}
     // ready for exact OBR 7.1 (kLayout7_1_0_ch) binaural rendering or 7.1 speaker output!
     void processToWin71(const float* inL, const float* inR,
                         float* const* outWin8, int numSamples,
                         const SpatialParams& params,
-                        float* radarOut16 = nullptr) noexcept;
+                        float* radarOut16 = nullptr,
+                        bool applyObrEq = true) noexcept;
 
     // Exact horizontal (el=0) 3OA ACN/SN3D weights (matches obr::AmbisonicEncoder bit-for-bit).
     static void computeHorizontalSH3(float azimuthRad, float outSH[kNumSH]) noexcept;
@@ -61,8 +64,8 @@ public:
 private:
     void buildWindows();
     void updateErbCovariance() noexcept;
-    void processFrame3OA(const SpatialParams& params) noexcept;
-    void processFrame71(const SpatialParams& params) noexcept;
+    void processFrame3OA(const SpatialParams& params, bool applyObrEq) noexcept;
+    void processFrame71(const SpatialParams& params, bool applyObrEq) noexcept;
 
     double sampleRate_ = 48000.0;
     LatencyMode latencyMode_ = LatencyMode::MusicBalanced;
@@ -113,6 +116,17 @@ private:
     std::vector<float> smLL_;
     std::vector<float> smRR_;
     std::vector<float> smLRRe_;
+
+    // Precomputed C^1 per-bin frequency shaping envelopes (zero RT trig/branch cost!)
+    std::vector<float> binFreq_;
+    std::vector<float> hiT_;       // 2.2-4.6 kHz gate relaxation ramp
+    std::vector<float> vpW_;       // 2.2-3.8 kHz C^1 smoothstep vocal protection (1 -> 0)
+    std::vector<float> vocBandW_;  // 2.8-4.2 kHz vocal ambience guard
+    std::vector<float> hfTaper_;   // 4.0-6.2 kHz HF ambience taper (1 -> 0.25)
+    std::vector<float> bell43_;    // 2.6-6.0 kHz KU100 pinna dipole Hann bell
+    std::vector<float> bell77_;    // 5.0-10.4 kHz KU100 rear concha Hann bell
+    std::vector<float> tHiShelf_;  // 8.2-11.4 kHz KU100 HF shelf C^1 smoothstep
+    std::vector<float> kWeight_;   // Smooth BS.1770 K-weight (150-12000 Hz)
 
     float atkAlpha_ = 0.14f;
     float relAlpha_ = 0.06f;
