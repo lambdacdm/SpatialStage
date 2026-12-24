@@ -41,7 +41,7 @@
   citecolor=cBlue,
   urlcolor=cTeal,
   pdftitle={Jointly Co-Designed Parametric Stereo-to-Ambisonics Upmixing and Open Binaural Rendering},
-  pdfauthor={Antigravity}
+  pdfauthor={Gemini Neon}
 }
 
 % Compact, clean IEEE/AES-style section headings
@@ -69,7 +69,7 @@
         \vspace{8pt}
         {\large\scshape \@author \par}
         \vspace{3pt}
-        {\small\color{cGray} SpatialStage Open Audio Engineering Project \quad\textbullet\quad December 2026 \par}
+        {\small\color{cGray} Research conducted within the SpatialStage software project developed by \texttt{lambdacdm} \quad\textbullet\quad December 2026 \par}
         \vspace{6pt}
         \rule{\textwidth}{0.5pt}
       \end{center}
@@ -80,7 +80,7 @@
 \makeatother
 
 \title{Jointly Co-Designed Parametric Stereo-to-Ambisonics Upmixing and Open Binaural Rendering: Resolving the Separation--Artifact--Loudness Pareto Frontier for Real-Time Headphone Virtualization}
-\author{Antigravity}
+\author{Gemini Neon}
 \date{December 2026}
 
 \begin{document}
@@ -106,7 +106,7 @@ Most recorded music distributed via streaming platforms remains two-channel ster
 
 Parametric stereo-to-multichannel upmixing has a rich literature spanning cross-channel coherence panning~\cite{avendano2004frequency}, least-squares primary--ambient decomposition~\cite{faller2006multiple}, principal component analysis (PCA)~\cite{goodwin2007primary}, Directional Audio Coding (DirAC)~\cite{pulkki2007spatial}, and unified linear-estimation Minimum Variance Distortionless Response (MVDR)-inspired primary--ambient extraction (PAE)~\cite{he2014linear}. However, classical PAE derivations optimize loudspeaker-domain mean-square error under idealized, azimuth-invariant playback assumptions. When a real-time stereo upmixer is directly cascaded into a Higher-Order Ambisonics (HOA)~\cite{zotter2019ambisonics} Magnitude Least Squares (MagLS)~\cite{schorkhuber2018magls} binaural renderer built on Neumann KU100 head-related impulse responses~\cite{bernschutz2013ku100}---specifically AOMedia/Google OBR~\cite{aom_obr2025}---subtle acoustic interactions emerge between the upmixer's angular distribution, the head's interaural time difference (ITD), rear pinna shadowing, and downstream loudness limiting.
 
-In this report, we document the engineering research behind \textbf{SpatialStage v7}, an open, clean-room Windows C++20 real-time headphone and loudspeaker spatializer. Rather than proposing a new branch of separation mathematics, our contribution lies in \emph{systematically diagnosing and jointly resolving the coupling failures between parametric MVDR upmixing and 3OA OBR binaural rendering}. Specifically:
+In this report, we document the engineering research achieved within the \textbf{SpatialStage} software project developed by \texttt{lambdacdm}, focusing on its \textbf{v7} open, clean-room Windows C++20 real-time headphone and loudspeaker spatializer. Rather than proposing a new branch of separation mathematics, our contribution lies in \emph{systematically diagnosing and jointly resolving the coupling failures between parametric MVDR upmixing and 3OA OBR binaural rendering}. Specifically:
 \begin{itemize}
   \item We quantify four acoustic coupling failure modes in upmixer--OBR cascades, including the KU100 $\pm 90^\circ$ ITD mid/side crater ($1\text{--}2.5\text{ kHz}$), the rear pinna-shadowing width paradox, 3OA-coherent 7.1 VBAP gain bloat, and ambience-driven loudness/sub-bass collapse (Section~\ref{sec:coupling}).
   \item We present a unified, zero-RT-allocation DSP architecture supporting both continuous direct-to-3OA projection and 3OA-normalized discrete 7.1$\to$OBR rendering at $6.18\%$ single-core CPU load (Section~\ref{sec:method}).
