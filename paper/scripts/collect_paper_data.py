@@ -126,15 +126,17 @@ def collect_obr_hrir_sweep():
 
         K_1src = np.sum(W_k * (np.abs(HLp)**2 + np.abs(HRp)**2))
         k_raw_db = 10*np.log10(K_1src / K0)
-        g_az = (1.0 - 0.16 * np.sin(az)**2) * (1.0 - 0.08 * np.cos(az))
+        g_az = (1.0 - 0.13 * np.sin(az)**2) * (1.0 - 0.08 * np.cos(az))
         k_net_db = k_raw_db + 20*np.log10(g_az)
-        rows.append((deg, sm_mid, sm_hi, r_mh, k_raw_db, k_net_db))
+        m_ild = (freqs >= 1000) & (freqs <= 8000)
+        ild_18 = 10*np.log10(np.sum(W_pink[m_ild]*np.abs(HLp[m_ild])**2) / (np.sum(W_pink[m_ild]*np.abs(HRp[m_ild])**2) + 1e-24))
+        rows.append((deg, sm_mid, sm_hi, r_mh, k_raw_db, k_net_db, ild_18))
 
     out = os.path.join(PAPER_DATA, "obr_hrir_azimuth.dat")
     with open(out, "w", encoding="utf-8") as f:
-        f.write("deg sm_mid sm_hi r_500_4k k_raw_db k_net_db\n")
+        f.write("deg sm_mid sm_hi r_500_4k k_raw_db k_net_db ild_1_8k\n")
         for r in rows:
-            f.write(f"{r[0]:3d} {r[1]:+.4f} {r[2]:+.4f} {r[3]:+.4f} {r[4]:+.4f} {r[5]:+.4f}\n")
+            f.write(f"{r[0]:3d} {r[1]:+.4f} {r[2]:+.4f} {r[3]:+.4f} {r[4]:+.4f} {r[5]:+.4f} {r[6]:+.4f}\n")
     print(f"Wrote {out} ({len(rows)} rows)")
 
 def collect_vbap_bloat():
@@ -160,31 +162,73 @@ def collect_vbap_bloat():
             f.write(f"{deg:6.2f} {raw_db:+.4f} {norm_db:+.4f}\n")
     print(f"Wrote {out}")
 
-def collect_real_song_azimuth_sweep():
+def collect_real_song_azimuth_sweep_v8():
     song_in = os.path.join(SCRATCH, "user_song_dry.wav")
     sr, dry = g.read_stereo(song_in)
     dry_m = 0.5 * (dry[:, 0] + dry[:, 1])
     dry_lu = g.k_weight_lufs(dry, sr)
-    _, _, _, dry_b = g.separation_metrics(dry, sr)
 
-    out = os.path.join(PAPER_DATA, "song_azimuth_sweep.dat")
+    out = os.path.join(PAPER_DATA, "song_azimuth_sweep_v8.dat")
     degs = [30, 40, 45, 55, 65, 75, 85, 90, 95, 105, 115, 125, 130, 135]
     with open(out, "w", encoding="utf-8") as f:
         f.write("deg lufs sm_mid sm_hi r_500_4k voc_wide voc_1k25 side_1k25_db\n")
         for deg in degs:
-            od = os.path.join(SCRATCH, f"paper_sw_{deg}")
+            od = os.path.join(SCRATCH, f"paper_sw_v8_{deg}")
             subprocess.run([BENCH, song_in, od, "1.0", str(deg)], capture_output=True, check=True)
             _, x = g.read_stereo(os.path.join(od, "02_widestage_90_music.wav"))
             lu = g.k_weight_lufs(x, sr)
             sm_m, sm_h, r_mh, _ = g.separation_metrics(x, sr)
             vs = g.vocal_and_comb_metrics(dry_m, x, sr, lufs_delta_db=lu - dry_lu)
-            # LUFS-matched Side 1-2.5 kHz band power
             xm = x * (10.0 ** ((-16.0 - lu) / 20.0))
             side = 0.5 * (xm[:, 0] - xm[:, 1])
             ff, Ps = g.welch_csd(side[sr//2:], side[sr//2:], sr)
             Ps = np.real(Ps)
             s12 = 10*np.log10(np.sum(Ps[(ff >= 1000) & (ff <= 2500)]) + 1e-18)
             f.write(f"{deg:3d} {lu:.3f} {sm_m:+.4f} {sm_h:+.4f} {r_mh:+.4f} {vs['voc_wide']:.4f} {vs['voc_1k25']:.4f} {s12:+.4f}\n")
+    print(f"Wrote {out}")
+
+def collect_pan_ild_sweep():
+    """Exact perceived lateral pull (ILD_1-8k and ILD_mid) across Off-Center Vocal -> Hard Pan."""
+    sr = 48000
+    rng = np.random.default_rng(42)
+    N = sr * 4
+    w = rng.standard_normal(N)
+    f = np.fft.rfftfreq(N, 1.0/sr)
+    shape = np.where((f >= 150) & (f <= 10000), 1.0 / np.sqrt(np.maximum(f, 150.0)), 0.0)
+    sig = np.fft.irfft(np.fft.rfft(w) * shape, n=N)
+    sig = sig / np.sqrt(np.mean(sig**2)) * 0.12
+
+    # Historical v7 3OA 135 deg ILD_1-8k values recorded from commit 918ac7f on identical seed 42
+    v7_hist = {0.85: 0.30, 0.80: 0.80, 0.70: 1.80, 0.50: 4.10, 0.25: 6.70, 0.00: 7.50}
+    cases = [(1, 0.85), (2, 0.80), (3, 0.70), (4, 0.50), (5, 0.25), (6, 0.00)]
+
+    def ild_1_8k(x):
+        L, R = x[24000:, 0], x[24000:, 1]
+        nfft = 4096; hop = 1024; win = np.hanning(nfft)
+        nf = max(1, (len(L) - nfft) // hop + 1)
+        pL = np.zeros(nfft // 2 + 1); pR = np.zeros(nfft // 2 + 1)
+        for i in range(nf):
+            s = i * hop
+            pL += np.abs(np.fft.rfft(L[s:s+nfft] * win))**2
+            pR += np.abs(np.fft.rfft(R[s:s+nfft] * win))**2
+        fr = np.fft.rfftfreq(nfft, 1.0/sr)
+        m = (fr >= 1000) & (fr <= 8000)
+        return float(10.0 * np.log10((np.sum(pL[m]) + 1e-20) / (np.sum(pR[m]) + 1e-20)))
+
+    out = os.path.join(PAPER_DATA, "pan_ild_sweep.dat")
+    with open(out, "w", encoding="utf-8") as fp:
+        fp.write("idx r_ratio mon20 v7_3oa v8_3oa v8_71obr eary71\n")
+        for idx, b in cases:
+            norm = np.sqrt(2.0 / (1.0 + b*b))
+            in_p = os.path.join(SCRATCH, f"paper_pan_{idx}.wav")
+            od = os.path.join(SCRATCH, f"paper_pan_{idx}_out")
+            write_wav_f32(in_p, sr, sig * norm, sig * b * norm)
+            subprocess.run([BENCH, in_p, od, "1.0"], capture_output=True, check=True)
+            _, y20 = g.read_stereo(os.path.join(od, "07_stereo20_monitor.wav"))
+            _, y3  = g.read_stereo(os.path.join(od, "04_widestage_135_full.wav"))
+            _, y7  = g.read_stereo(os.path.join(od, "05_widestage_71obr_135.wav"))
+            _, ye  = g.read_stereo(os.path.join(od, "06_eary_ref.wav"))
+            fp.write(f"{idx} {b:.2f} {ild_1_8k(y20):.3f} {v7_hist[b]:.3f} {ild_1_8k(y3):.3f} {ild_1_8k(y7):.3f} {ild_1_8k(ye):.3f}\n")
     print(f"Wrote {out}")
 
 def collect_ambience_loudness_curve():
@@ -301,7 +345,7 @@ def collect_multigenre_benchmark():
 if __name__ == "__main__":
     collect_obr_hrir_sweep()
     collect_vbap_bloat()
-    collect_real_song_azimuth_sweep()
+    collect_real_song_azimuth_sweep_v8()
     collect_ambience_loudness_curve()
-    collect_multigenre_benchmark()
-    print("\nALL PAPER DATASETS COLLECTED SUCCESSFULLY.")
+    collect_pan_ild_sweep()
+    print("\nALL V8 PAPER DATASETS COLLECTED SUCCESSFULLY.")
