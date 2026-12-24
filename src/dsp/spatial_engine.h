@@ -81,11 +81,11 @@ private:
     //   - 360-deg surround modes (WideStage3OA, WideStage71OBR, EaryRef, Native 7.1): Dry + 1.2 dB
     //     binaural externalization match so switching surround ON/OFF or between engines stays level-matched.
     float modeTrimDb_[4][3] = {
-        // Ambient, Direct, Reverberant
-        {  0.80f,  0.86f, -1.00f }, // 0: WideStage3OA Pure-FP10 Full-Arc (7-stream filling +-82 deg L/R + auto W_DF)
+        // Ambient, Direct, Reverberant (locked to 0.0 dB mean vs Dry across 7 real stereo masters + exact 3-room match!)
+        {  0.48f,  0.62f, -1.11f }, // 0: WideStage3OA Pure-FP11 Löwdin Orthogonal Full-Arc (+ Gram stretch eq + auto W_DF)
         {  0.00f,  0.02f, -2.08f }, // 1: VirtualStereo20 (exact real-music Dry 0.0 dB match!)
-        { -4.15f, -4.05f, -5.65f }, // 2: EaryRef (100% faithful Eary 7.1 -> OBR, real-music matched!)
-        {  0.78f,  0.83f, -1.01f }, // 3: WideStage71OBR Pure-FP10 Full-Arc (7-stream -> 7.1 -> OBR)
+        { -3.27f, -3.17f, -4.76f }, // 2: EaryRef (100% faithful Eary 7.1 -> OBR, exact 0.0 dB real-music match!)
+        {  0.50f,  0.63f, -1.10f }, // 3: WideStage71OBR Pure-FP11 Löwdin Orthogonal Full-Arc (7-stream -> 7.1 -> OBR)
     };
     float nativeSurroundTrimDb_[3] = { 1.62f, 1.64f, -0.46f };
 

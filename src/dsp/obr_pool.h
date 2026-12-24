@@ -24,13 +24,19 @@ namespace spatial {
 //  - autoWingDeg: azimuth in [45..75 deg] maximizing 300-3000 Hz binaural ILD (53-54 deg on KU100)
 //  - wDf[kCalBins]: textbook SN3D 3OA isotropic diffuse-field equalization W_DF(f) with C^1
 //    smoothstep ramps to unity below 100-200 Hz (LR4 crossover lock) and above 18-22 kHz (96k safe)
+//  - binauralGram[16][16]: pink (1/f * W_DF^2) weighted 150-6000 Hz binaural HRIR Gram matrix
+//    normalized by G[0][0], enabling exact HRIR-coupled stretch equal-loudness (30..135 deg)
 struct RoomHrirCal {
     static constexpr int kCalBins = 2049;
     float autoWingDeg = 53.0f;
     float wDf[kCalBins];
+    float binauralGram[16][16];
 
     RoomHrirCal() noexcept {
         for (int i = 0; i < kCalBins; ++i) wDf[i] = 1.0f;
+        for (int p = 0; p < 16; ++p)
+            for (int q = 0; q < 16; ++q)
+                binauralGram[p][q] = (p == q) ? 1.0f : 0.0f;
     }
 };
 

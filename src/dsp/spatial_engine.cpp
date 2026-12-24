@@ -423,10 +423,11 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
                                             shAmbPtrs_.data(), kBlockSize);
         obrPool_.decode3OA(p.roomProfile, shAmbPtrs_.data(), wetL_.data(), wetR_.data(), false);
         trimDb += modeTrimDb_[static_cast<int>(EngineMode::EaryRef)][rIdx];
+        const float earyTrimG = std::pow(10.0f, modeTrimDb_[static_cast<int>(EngineMode::EaryRef)][rIdx] / 20.0f);
         auto eRms = [&](int c) -> float {
             double e = 0.0;
             for (int i = 0; i < kBlockSize; ++i) e += double(earyWin8_[c][i]) * earyWin8_[c][i];
-            return static_cast<float>(std::sqrt(e / kBlockSize));
+            return static_cast<float>(std::sqrt(e / kBlockSize)) * earyTrimG;
         };
         radar16[0] = eRms(2); radar16[1] = eRms(0); radar16[15] = eRms(1);
         radar16[4] = eRms(6); radar16[12] = eRms(7); radar16[6] = eRms(4); radar16[10] = eRms(5);
@@ -473,15 +474,26 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
                 sG *= normC;
             }
             const float subScale = 0.7071067811865475f * std::pow(10.0f, std::clamp(-ambTrimDb71, -2.0f, 2.0f) / 20.0f);
+            double subSq = 0.0;
             for (int i = 0; i < kBlockSize; ++i) {
                 const float subMono = (loDelL_[i] + loDelR_[i]) * subScale;
+                subSq += double(subMono) * subMono;
                 earyWin8_[2][i] += subMono * cG;
                 if (sG > 1e-6f) {
                     earyWin8_[0][i] += subMono * sG;
                     earyWin8_[1][i] += subMono * sG;
                 }
             }
+            const float subRms = static_cast<float>(std::sqrt(subSq / kBlockSize));
+            radar16[0] = std::hypot(radar16[0], subRms * cG);
+            if (sG > 1e-6f) {
+                radar16[1]  = std::hypot(radar16[1],  subRms * sG);
+                radar16[15] = std::hypot(radar16[15], subRms * sG);
+            }
         }
+
+        const float ws71TrimG = std::pow(10.0f, modeTrimDb_[static_cast<int>(EngineMode::WideStage71OBR)][rIdx] / 20.0f);
+        for (int s = 0; s < kRadarSectors; ++s) radar16[s] *= ws71TrimG;
 
         obrPool_.encodeWindowsSurroundTo3OA(earyWin8Ptrs_.data(), 8, false,
                                             shAmbPtrs_.data(), kBlockSize);
@@ -520,6 +532,19 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
             // exact 1/sqrt(2) matches Pure-FP9 mono Center gain (W_DF == 1.0 at <=100 Hz) with 0.00 dB step!
             const float subComp = std::pow(10.0f, std::clamp(-ambTrimDb3, -2.0f, 2.0f) / 20.0f);
             const float subAlign = 0.7071067811865475f * subComp;
+            double subSq = 0.0;
+            for (int i = 0; i < kBlockSize; ++i) {
+                const float subMono = (loDelL_[i] + loDelR_[i]) * subAlign;
+                subSq += double(subMono) * subMono;
+            }
+            const float subRms = static_cast<float>(std::sqrt(subSq / kBlockSize));
+            const float cG = 1.0f / std::sqrt(1.0f + 2.0f * lk);
+            const float sG = std::sqrt(lk) * cG;
+            radar16[0] = std::hypot(radar16[0], subRms * cG);
+            if (sG > 1e-6f) {
+                radar16[1]  = std::hypot(radar16[1],  subRms * sG);
+                radar16[15] = std::hypot(radar16[15], subRms * sG);
+            }
             for (int q = 0; q < 16; ++q) {
                 const float w = subBloomSH_[q] * subAlign;
                 if (std::abs(w) < 1e-7f) continue;
@@ -529,6 +554,8 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
                 }
             }
         }
+        const float ws3TrimG = std::pow(10.0f, modeTrimDb_[static_cast<int>(EngineMode::WideStage3OA)][rIdx] / 20.0f);
+        for (int s = 0; s < kRadarSectors; ++s) radar16[s] *= ws3TrimG;
 
         if (p.roomProfile == RoomProfile::Direct) {
             // Single Direct decode pass (sum both SH beds into shDir_)

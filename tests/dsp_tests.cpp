@@ -323,9 +323,12 @@ static void testHrirSelfDerivation() {
         const bool wingOk = (cal.autoWingDeg >= 50.0f && cal.autoWingDeg <= 58.0f);
         const bool edgeOk = (std::abs(w100 - 1.0f) < 1e-4f) && (std::abs(w23k - 1.0f) < 1e-4f);
         const bool eqOk   = (r == 2) ? (db10k > -0.5f && db10k < 2.5f) : (db10k < -0.3f && db10k > -4.0f);
-        CHECK(wingOk && edgeOk && eqOk,
-              "%-11s: autoWing=%.0f deg, W_DF(100Hz)=%.4f, W_DF(10kHz)=%+.2f dB, W_DF(23kHz)=%.4f",
-              names[r], cal.autoWingDeg, w100, db10k, w23k);
+        const bool gramOk = (std::abs(cal.binauralGram[0][0] - 1.0f) < 1e-4f) &&
+                            (cal.binauralGram[1][1] > 0.1f && cal.binauralGram[1][1] < 4.0f) &&
+                            std::isfinite(cal.binauralGram[15][15]);
+        CHECK(wingOk && edgeOk && eqOk && gramOk,
+              "%-11s: autoWing=%.0f deg, W_DF(100Hz)=%.4f, W_DF(10kHz)=%+.2f dB, W_DF(23kHz)=%.4f, G11=%.3f",
+              names[r], cal.autoWingDeg, w100, db10k, w23k, cal.binauralGram[1][1]);
     }
 }
 

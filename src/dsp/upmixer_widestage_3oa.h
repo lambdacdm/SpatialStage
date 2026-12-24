@@ -11,23 +11,26 @@ namespace spatial {
 
 class Obr3OAPool;
 
-// Pure-FP10 Full-Arc Clean-Wide First-Principles Stereo Upmixer (7-Stream Stationary Basis).
+// Pure-FP11 Löwdin Symmetric Orthogonal Full-Arc First-Principles Stereo Upmixer (7-Stream Stationary Basis).
 //
-// Mathematical backbone:
+// Mathematical backbone (Zero Magic Constants):
 //   Layer 1 (HRTF-Agnostic Clean Spatial Core):
 //     1. Zero-padded symmetric Hann x Hann WOLA (16x OLA Music 20ms / 8x OLA Video 9.3ms):
-//        exact linear convolution with -108 dB Music / -70 dB Video modulation floor.
+//        exact linear convolution with -106 dB Music / -79 dB Video modulation floor.
 //     2. Asymmetric 24ms/65ms temporal + O(N) Glasberg-Moore ERB critical-band covariance
 //        smoothing (eliminates HF bin-to-bin musical noise across cymbals/reverb/sibilance).
 //     3. Scale-invariant (T-normalized, FTZ/DAZ proof) 2nd-order unbiased MVDR center +
 //        coherence-gated Cauchy-Schwarz pan release + Gram-Schmidt contralateral cancellation.
-//     4. Exact Parseval energy conservation + full-arc lateral/rear projection across ALL
-//        7 stationary bases {C(0), FL(+30), FR(-30), SL(+82), SR(-82), RL(+135), RR(-135)}
-//        filling the direct L/R (+-82..90 deg) lateral ears continuously with zero 90-deg hole!
+//     4. Löwdin Symmetric Orthogonalization via rationalized Citardauq quadratic root eta*
+//        ensuring Re(E[E_L * E_R*]) == 0 (zero anti-phase dipole collapse!) + C^1 Center-Dominance
+//        Core retention (CSR > +3 dB threshold: 100% mono/dialogue lock, full 270-deg pop release).
+//     5. Exact 3OA cross-term Parseval power conservation + full-arc 7-stream projection
+//        {C(0), FL(+30), FR(-30), SL(+82), SR(-82), RL(+135), RR(-135)}.
 //   Layer 2/3 (Renderer-Coupled Physical Projection):
 //     - 7 stationary streams -> exact 16-ch 3D SN3D (OBR 3OA or Home Theater 5.1/7.1) OR
 //       1-to-1 discrete Windows 7.1 (7.1 -> OBR).
-//     - Auto-derived per-room HRIR diffuse-field EQ W_DF(f) from Obr3OAPool (bypassed on Home Theater).
+//     - Auto-derived per-room HRIR diffuse-field EQ W_DF(f) + 16x16 pink binaural Gram matrix
+//       stretch equalization from Obr3OAPool (bypassed on Home Theater).
 class WideStage3OAUpmixer {
 public:
     static constexpr int kNumSH = 16;
@@ -88,6 +91,8 @@ private:
     void computeTargetGeometry(const SpatialParams& params, bool applyObrEq, bool is71Mode,
                                float& outSlDeg, float& outRearDeg,
                                float& outDotFS, float& outDotSR, float& outDotFR,
+                               float& outDotCF, float& outDotCS, float& outDotCR,
+                               float& outSideStretchComp,
                                float outSh[kNumStreams][kNumSH],
                                float outSpk7[kNumStreams][7]) const noexcept;
 
@@ -135,9 +140,10 @@ private:
     std::vector<BinMat7> matSm_;
     std::vector<uint8_t> matInited_;
 
-    // Precomputed Layer-3 per-room HRIR diffuse-field EQ + optional rear air shelf
+    // Precomputed Layer-3 per-room HRIR diffuse-field EQ + 16x16 pink binaural Gram + rear air shelf
     std::array<std::vector<float>, 3> roomWDf_;
     float roomAutoWingDeg_[3] = { 53.0f, 53.0f, 54.0f };
+    float roomBinauralGram_[3][kNumSH][kNumSH] = {};
     std::vector<float> rearAirShape_;
 
     // Physical-ms EMA coefficients

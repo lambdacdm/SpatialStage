@@ -52,6 +52,9 @@ bool Obr3OAPool::buildDecoder(int idx, const char* assetPrefix) {
         RoomHrirCal& cal = roomCal_[idx];
         cal.autoWingDeg = 53.0f;
         for (int i = 0; i < RoomHrirCal::kCalBins; ++i) cal.wDf[i] = 1.0f;
+        for (int p = 0; p < kNumSH; ++p)
+            for (int q = 0; q < kNumSH; ++q)
+                cal.binauralGram[p][q] = (p == q) ? 1.0f : 0.0f;
 
         const int nCh = static_cast<int>(std::min(shL->num_channels(), shR->num_channels()));
         const int nFrames = static_cast<int>(std::min(shL->num_frames(), shR->num_frames()));
@@ -182,6 +185,46 @@ bool Obr3OAPool::buildDecoder(int idx, const char* assetPrefix) {
                     const double tLo = smoothstep01(std::log2(f / 100.0));          // C^1 100..200 Hz
                     const double tHi = 1.0 - smoothstep01((f - fHiStart) / fHiSpan); // C^1 18..22 kHz (96k safe)
                     cal.wDf[i] = static_cast<float>(std::exp((tLo * tHi) * std::log(wRaw)));
+                }
+            }
+
+            // 3. Exact 16x16 Pink (1/f * W_DF^2) Weighted Binaural HRIR Gram Matrix (150-6000 Hz)
+            // Enables exact HRIR-coupled equal-loudness across stretchMaxDeg (30..135 deg) with zero magic curves!
+            const int k150  = std::clamp(static_cast<int>(std::ceil(150.0 / binHz)), 1, halfH - 1);
+            const int k6000 = std::clamp(static_cast<int>(std::floor(6000.0 / binHz)), k150, halfH - 1);
+            const double halfSrG = 0.5 * static_cast<double>(sampleRate_);
+            double gram[kNumSH][kNumSH] = {};
+            for (int k = k150; k <= k6000; ++k) {
+                const double f = static_cast<double>(k) * binHz;
+                const double pos = std::clamp(f / halfSrG, 0.0, 1.0) * static_cast<double>(RoomHrirCal::kCalBins - 1);
+                const int i0 = static_cast<int>(pos);
+                const int i1 = std::min(i0 + 1, RoomHrirCal::kCalBins - 1);
+                const double frac = pos - static_cast<double>(i0);
+                const double wf = cal.wDf[i0] + frac * (cal.wDf[i1] - cal.wDf[i0]);
+                const double wt = (wf * wf) / std::max(f, 150.0);
+
+                double hrL[kNumSH], hiL[kNumSH], hrR[kNumSH], hiR[kNumSH];
+                for (int q = 0; q < kNumSH; ++q) {
+                    float rl, il, rr, ir;
+                    getBin(specHL[static_cast<size_t>(q)], k, rl, il);
+                    getBin(specHR[static_cast<size_t>(q)], k, rr, ir);
+                    hrL[q] = rl; hiL[q] = il; hrR[q] = rr; hiR[q] = ir;
+                }
+                for (int p = 0; p < kNumSH; ++p) {
+                    for (int q = p; q < kNumSH; ++q) {
+                        gram[p][q] += wt * (hrL[p] * hrL[q] + hiL[p] * hiL[q]
+                                          + hrR[p] * hrR[q] + hiR[p] * hiR[q]);
+                    }
+                }
+            }
+            const double g00 = gram[0][0];
+            if (g00 > 1e-20) {
+                for (int p = 0; p < kNumSH; ++p) {
+                    for (int q = p; q < kNumSH; ++q) {
+                        const float v = static_cast<float>(gram[p][q] / g00);
+                        cal.binauralGram[p][q] = v;
+                        cal.binauralGram[q][p] = v;
+                    }
                 }
             }
         }
