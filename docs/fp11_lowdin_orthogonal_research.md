@@ -185,3 +185,53 @@ All FATAL/HIGH/MEDIUM findings from both independent adversarial red-team audits
 - **Blind Ear Verification + Isolated Side (`L - R`) Stem Audit**:
   - Independent blind critic confirmed `9/10` cleanliness, tonal neutrality, and zero comb-filtering across all 9 renders (`sophie`, `comxx`, `userpop`).
   - Direct ear audit of isolated Side (`L - R`) stems confirmed `Eary 7.1` exhibits audible bubbly/watery modulation grit on brass, funk guitar, and vocal reverb tails, whereas `FP11` Side channels sound completely clean and studio-master smooth.
+
+---
+
+## 7. FP11.1 — Blumlein Stereophonic Tangent-Law Progressive Panning & Asymmetric Cross-Term Conservation
+
+### 7.1 Forensic Diagnosis of Narrator Micro-ILD Over-Magnification
+User audition on a stereo YouTube/Bilibili narrator video (`media_1798148084084_92d7a572.mp4`, dry clip `13.0–15.8s` extracted to `vid_right_bias.wav`) revealed that `FP11 (20cecd2)` pulled the voice slightly **front-right**, whereas `Eary 7.1` sounded dead-front and Dry sounded centered (in-head). Forensic measurement exposed **three stacking root causes** in `upmixer_widestage_3oa.cpp`:
+1. **Input Reality**: The narrator's room-mic recording (`r = +0.916, ITD = 0 μs`) has a tiny natural right tilt of `ILD(200–1000 Hz) = -0.51 dB` (`-1.26 dB` in `500–1000 Hz`, carrying ~75% of male vocal energy) and `+1.62 dB` left in `1–4 kHz`.
+2. **Root Cause A — Steep Linear Pan Release + Binary Wing Snap**: `rhoR = cGate * (nRe - nLL) / rPos` activated linearly from `0.00 dB` (releasing 31% of Center already at `-1.26 dB`), while `uR` snapped to `1.00` via `wRraw = (eRR - eLL) / eSum` and flung even a `-0.5 dB` residual directly to the lateral wing `(FL 42% + SL 91% @ ±82°)` instead of `FR (-30°)`. This amplified `-1.5 dB` coherent tilts by **`3.8×`** (`-5.7 dB / 208 μs`) and created a Half-Pan (`+6 dB`) to Hard-Pan plateau.
+3. **Root Cause B — Unaccounted Asymmetric Coherent Cross-Term (`2·b·(1-b)`) in `gS_sc`**: For a slightly panned coherent source `L = b·x, R = x` (`b = 0.865`, `-1.26 dB`), exact stereo power is $1 + b^2 = 2b^2 + (1-b)^2 + 2b(1-b)$. Setting `pS_tgt = 1 - pC_out` forced the tiny `1.04%` residual `E_R = (1-b)x` to absorb the entire `13.4%` coherent cross-power `2b(1-b)`, driving `gS_sc = sqrt(14.4% / 1.04%) = 3.72 -> 2.80` (**`+9.0 dB` false amplification of every micro-pan residual**!).
+
+### 7.2 Zero-Magic-Constant First-Principles Solution (Hardened via Red-Team Audit `6eea153c`)
+Three exact analytical laws (zero magic constants, zero CRT DLL calls on RT thread via inline Chebyshev polynomials):
+1. **Blumlein Stereophonic Tangent-Law Progressive Panning (`C(0°) → FL/FR(±30°) → SL/SR(±slDeg) [→ RL/RR Home Theater]`)**:
+   $$p_{\text{tot}} = \frac{|\sqrt{n_{LL}} - \sqrt{n_{RR}}|}{\sqrt{n_{LL}} + \sqrt{n_{RR}}}, \qquad \theta_{\text{coh}} = \frac{\arctan(p_{\text{tot}} \tan 30^\circ)}{30^\circ} \cdot \theta_{\text{dir,max}}$$
+   where $\theta_{\text{dir,max}} = \text{slDeg} = \min(\text{st}, 82^\circ)$ on headphones and $\text{st} \in [30^\circ, 135^\circ]$ on Home Theater (`!applyObrEq`, with `htAngSl/htAngRl` exact 5° $C^1$ ramps eliminating double-scaling compression at intermediate stretch angles).
+   - **Zone 1 (`0° → 30°`)**: $t_1 = \text{clip}(\theta_{\text{coh}}/30^\circ, 0, 1)$, $\rho_{\text{pan}} = 1 - \cos(\frac{\pi}{2} t_1)$ (quadratic near `0°` — keeps micro-ILD voice tilts locked to Center + `FL/FR(±30°)` with zero `SL/SR(±82°)` spill!). Citardauq Löwdin `etaEff = (1 - rho)*eta` + `rho*beta` preserves exact contralateral null `E_R == 0` (`< -124 dB`) for any `rho in [0, 1]`.
+   - **Zone 2 (`30° → slDeg`)**: $t_2 = \text{clip}((\theta_{\text{coh}} - 30^\circ) / (\text{slDeg} - 30^\circ), 0, 1)$ smoothly walks constant-power VBAP along `FL(30°) → SL(slDeg)`, matching the incoherent wing endpoint bit-for-bit as `gR → 0+` (zero step jump!).
+2. **Exact Cauchy-Schwarz Excess-Coherence Guard (`panEx`)**:
+   $$r_{\text{excess}} = n_{Re} - \min(n_{LL}, n_{RR}), \qquad \text{panEx} = \text{clip}\!\left(\frac{r_{\text{excess}}}{\min(\sqrt{n_{LL}}, \sqrt{n_{RR}})\cdot|\sqrt{n_{LL}} - \sqrt{n_{RR}}| + 10^{-6}},\; 0,\; 1\right)$$
+   - Additive Center + uncorrelated side (`Movie Dialogue + Footstep`, `nRe <= min(nLL, nRR)`) gives `panEx == 0` identically: eliminates the `nRe == min(nLL, nRR)` step discontinuity (`0.132 → 4.4e-5`), preserves full lateral Movie footsteps (`+13.8 dB`), and short-circuits trig on ~85% of RT frames (`< +0.34%` total CPU).
+   - Pure coherent pans give `panEx == 1.000` identically.
+3. **Asymmetric Coherent Cross-Term Quadratic Conservation (`gS_sc`)**:
+   $$b_S = \sqrt{2}\, g_{C,\text{sc}} \cdot \big|\max(0, r_{CEL}) - \max(0, r_{CER})\big|, \qquad g_{S,\text{base}} = \frac{2\,(1 - p_{C,\text{out}})}{b_S + \sqrt{b_S^2 + 4\,e_{\text{sum}}(1 - p_{C,\text{out}})}}$$
+   - On **any symmetric stereo** (`Test 3` `0°..180°` phase sweep, symmetric pop reverb): `rCEL == rCER ⇒ bS == 0` identically (bit-exact FP11 `1.27 dB` phase-sweep continuity and full 270° pop width!).
+   - On **any uncorrelated dual-source** (`Movie Dialogue + Footstep`): `rCEL == rCER == 0 ⇒ bS == 0` identically.
+   - On **any coherent pan `L = b·x, R = x`**: `rCEL == 0 ⇒ bS == sqrt(2)*gC*rCER ⇒ gS_base == 1.000` identically (completely eliminates the `+9.0 dB` micro-pan bloat!).
+
+### 7.3 Final Compiled C++20 Verification (`FP11.1`)
+- **Unit & Integration Suites**:
+  - `dsp_tests.exe` **9/9 ALL PASS** (`Test 3` phase sweep: **`4.22 dB / 1.27 dB`**; `Test 5` 100 Hz crossover: **`+0.00 dB`**; `Test 6`: **`0` RT allocs, `0` NaN, `8.95%` of 1 core**; `Test 8a` Movie ILD `0/+3/+6/+12/HardL`: **`-0.01 / +4.90 / +8.77 / +11.26 / +11.12 dB`**; `Test 8b` Dialogue+Footstep: **`Bias = +0.23 dB, Footstep = +10.67 dB`**; `Test 8c` Micro-ILD Narrator Stability: **`+1.0 dB (r=1.0) → +1.06 dB`, `+0.5 dB (r=0.92) → +0.67 dB`**; `Test 9` anti-phase guard: **`r_out = -0.526`**).
+  - `audio_bridge_tests.exe` **ALL PASS** (Home Theater 7.1 `Center +16.9 dB`, `Hard-Pan L 90° -> SL +28.0 dB`, `135° -> RL +21.7 dB`, `LFE 10.00 dB`, Drift Resampler `±200 ppm`).
+- **User's Actual UP主 Dry Voice Regression (`13.0–15.8s` of `vid_right_bias.wav`, compiled C++)**:
+  - `Dry Stereo`: `ILD(.2-1k) = -0.51 dB`, `ILD(1-4k) = +1.62 dB`, `ILD(.2-4k) = +0.08 dB`, `ITD = 0 μs`, `r = +0.916`.
+  - `Virtual 2.0`: `ILD(.2-1k) = +0.13 dB`, `ILD(1-4k) = +1.24 dB`, `ILD(.2-4k) = +0.35 dB`, `ITD = -21 μs`, `r = +0.860`.
+  - `Eary 7.1`: `ILD(.2-1k) = +0.40 dB`, `ILD(1-4k) = +2.83 dB`, `ILD(.2-4k) = +0.98 dB`, `ITD = -21 μs`, `r = +0.690`.
+  - **`FP11.1 3OA (135°)`**: **`ILD(.2-1k) = +0.07 dB` (dead center!)**, **`ILD(1-4k) = +1.65 dB` (matches Dry `+1.62 dB`!)**, **`ILD(.2-4k) = +0.44 dB`**, **`ITD = -21 μs`**, **`r = +0.659`** (vs old FP11 `+0.364`).
+- **Movie Single-Source Localization & Dual-Source (`fp9_cpp_verify.py`, 135°)**:
+  - Monotonic ladder (`0 / +1.5 / +3.1 / +6 / +12 / Hard L`): **`0.0 → +1.5/+2.4 (+62 μs) → +3.7/+6.1 (+146 μs) → +6.2/+10.9 (+312 μs) → +8.2/+12.5 (+562 μs) → +7.7/+13.6 dB (+729 μs)`** — strictly monotonic with zero Half-Pan plateau!
+  - Simultaneous Dialogue + Hard-Left Footstep: **`Footstep = +5.8 / +13.8 dB`** (vs Eary `+5.2 / +8.7 dB`), **`Dialogue Bias = -0.28 dB`** (`Video 9.3ms`: `+5.9 / +14.1 dB`, `Bias = -0.08 dB`).
+  - Dynamic Moving Pan Sweep (`L → C → R`): `Strictly Monotonic = True`.
+- **8-Track Real-Music Corpus & Cleanliness (`fp9_cpp_verify.py`)**:
+  - 7-Stereo Mean: `FP11.1 3OA` **`S/M = +1.31 / +0.51 dB, r = -0.24`** (`02_SophieWorld`: `-1.5/-2.6 dB` vs Eary `-2.8/-3.2 dB`; `03_Comxxpuda`: `+1.4/+1.3 dB, r = -0.24`; `08_UserPop`: `+2.2/-0.3 dB, r = -0.39`).
+  - 9-Tone Modulated Grit: `FP11.1 3OA 20ms` **`-100.3 / -126.0 dB`**, `FP11.1 7.1` **`-100.8 / -126.1 dB`** (`+61.4 dB` cleaner than `Eary 7.1` `-39.4 / -48.2 dB`!), `Video 9.3ms` **`-72.8 / -104.3 dB`**.
+- **Equal-Loudness (`calibrate_modes.exe`)**:
+  - `30° → 135°` Stretch Span: **`0.09 LUFS`**; 15-point `Amb × Stretch` Grid Span: **`0.39 LUFS`**; 3-Room Trims unchanged (`0.00 dB` shift).
+- **Live GUI Radar Bars (`check_radar_bars.exe`)**:
+  - `UP主 Dry Voice`: `FP11.1 3OA` `0°(C) = 58.4%` (stronger vocal center than Eary `47.9%`), `L/R = 20.1% / 20.8%` (dead-symmetric, lower than Eary `20.9% / 20.2%`).
+  - `02_SophieWorld`: `FP11.1 3OA` `L/R = 55.6% / 61.1%` (fuller than Eary `52.6% / 53.0%`).
+  - `08_UserPop`: `FP11.1 3OA` `L/R = 71.2% / 71.4%` (matched to Eary `73.3% / 70.7%`).

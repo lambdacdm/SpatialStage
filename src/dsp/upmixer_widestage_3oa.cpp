@@ -33,6 +33,25 @@ inline float smoothstep01(float x) noexcept {
     return t * t * (3.0f - 2.0f * t);
 }
 
+// Inline branchless Chebyshev approximations (zero CRT DLL calls on RT audio thread):
+//   - fastAtanTan30: max err 3.0e-6 rad (0.00017 deg) on [0, tan(30 deg)]
+//   - fastCosHalfPi: exact cos(0)=1, max err 1.9e-7 on [0, pi/2]
+//   - fastSinHalfPi: exact sin(0)=0, max err 4.7e-6 on [0, pi/2]
+inline float fastAtanTan30(float x) noexcept {
+    const float u = x * x;
+    return x * (0.99999345f + u * (-0.33269889f + u * (0.19005186f - 0.08953697f * u)));
+}
+
+inline float fastCosHalfPi(float x) noexcept {
+    const float u = x * x;
+    return std::clamp(1.0f + u * (-0.49999992f + u * (0.04166567f + u * (-0.00138686f + 0.00002348f * u))), 0.0f, 1.0f);
+}
+
+inline float fastSinHalfPi(float x) noexcept {
+    const float u = x * x;
+    return std::clamp(x * (1.0f + u * (-0.16666542f + u * (0.00832420f - 0.00018847f * u))), 0.0f, 1.0f);
+}
+
 inline int azToSector(float azRad) noexcept {
     float normAz = azRad / kTwoPi;
     if (normAz < 0.0f) normAz += 1.0f;
@@ -528,14 +547,30 @@ void WideStage3OAUpmixer::processFrame(const SpatialParams& params, bool applyOb
     // Pure Parseval-conserved ambience contrast (0.0 dB at default 100%, -4 dB at 0%, +2.5 dB at 150%)
     const float amb = std::clamp(params.ambienceAmount, 0.0f, 1.5f);
     const float sideGainDb = (amb <= 1.0f) ? (-4.0f + 4.0f * amb) : (5.0f * (amb - 1.0f));
-    const float sidePowBoost = std::pow(10.0f, sideGainDb * 0.1f);
+    const float sideAmpBoost = std::pow(10.0f, sideGainDb * 0.05f);
     const float stretchCurve = std::clamp(params.stretchCurve, 0.50f, 1.50f);
     const float uniThresh = std::clamp(0.35f * stretchCurve, 0.15f, 0.50f);
     const float invUniSpan = 1.0f / std::max(0.20f, 0.90f - uniThresh);
 
-    // Physical Home Theater speaker hard-pan anchor (preserves exact 90->SL and 135->RL!)
+    // Physical Home Theater & Headphone loop-invariant directional geometry (FP11.1 Blumlein Tangent Law)
     const float stNorm = std::clamp((params.stretchMaxDeg - 30.0f) / 105.0f, 0.0f, 1.0f);
-    const float htHardRL = smoothstep01((params.stretchMaxDeg - 95.0f) / 35.0f);
+    const float slAmt  = smoothstep01(stNorm * 2.0f);
+    const float rlAmt  = smoothstep01((stNorm - 0.35f) / 0.65f);
+    const float dFL = 1.0f - 0.62f * slAmt;
+    const float dSL = 0.78f * slAmt;
+    const float dRL = 0.56f * rlAmt;
+
+    const float dirMaxDeg = applyObrEq ? slDeg : rearDeg;
+    constexpr float kTan30    = 0.57735026919f;  // tan(30 deg) — ITU-R BS.775 stereo half-angle
+    constexpr float kInv30Rad = 1.90985931710f;  // 1 / (30 deg in radians)
+    const float invSlSpan = (slDeg > 30.5f) ? (1.0f / (slDeg - 30.0f)) : 0.0f;
+    const float invRlSpan = (!applyObrEq && rearDeg > 90.5f) ? (1.0f / (rearDeg - 90.0f)) : 0.0f;
+    const float angMax    = 1.137352f * slAmt;   // acos(0.42f) * slAmt — headphone max-ILD lateral wing
+    const float htAngSl   = kHalfPi * smoothstep01((slDeg   - 30.0f) * 0.2f);
+    const float htAngRl   = kHalfPi * smoothstep01((rearDeg - 90.0f) * 0.2f);
+    const float hFL_inc   = applyObrEq ? std::cos(angMax) : std::cos(htAngSl);
+    const float hSL_inc   = applyObrEq ? std::sin(angMax) : (std::sin(htAngSl) * std::cos(htAngRl));
+    const float hRL_inc   = applyObrEq ? 0.0f             : (std::sin(htAngSl) * std::sin(htAngRl));
 
     const int roomIdx = std::clamp(static_cast<int>(params.roomProfile), 0, 2);
     const float* wDfPtr = roomWDf_[roomIdx].data();
@@ -580,15 +615,62 @@ void WideStage3OAUpmixer::processFrame(const SpatialParams& params, bool applyOb
             const float pC2 = pC * pC;
             const float gammaC = pC2 / (pC2 + 0.16f * pNoise * pNoise + 1e-12f);
 
-            // (b) Coherence-Gated Cauchy-Schwarz Pan Release + Rationalized Löwdin Symmetric Orthogonalization
+            // (b) FP11.1 Zero-Magic-Constant Blumlein Tangent-Law Progressive Panning + Excess-Coherence Guard
+            //     - Additive Center + uncorrelated side (nRe <= min(nLL, nRR)) yields rExcess <= 0 -> panEx == 0:
+            //       C^0 continuous at nRe == min(nLL, nRR), zero dialogue capture, full lateral footstep/pop width!
+            //     - Coherent point source (rExcess > 0): Blumlein angle thetaCoh = atan(p * tan30)/30 * dirMaxDeg
+            //       walks C(0) -> FL/FR(+-30) in Zone 1 (keeping micro-ILD voice tilts cleanly frontal) and
+            //       FL/FR(+-30) -> SL/SR(+-slDeg) in Zone 2 (monotonic ladder with zero Half-Pan plateau).
             float rhoL = 0.0f, rhoR = 0.0f;
-            if (rPos > 1e-7f) {
+            float hFL = hFL_inc, hSL = hSL_inc, hRL = hRL_inc;
+            const float minLR = std::min(nLL, nRR);
+            const float rExcess = nRe - minLR;
+            if (rPos > 1e-7f && rExcess > 0.0f) {
                 const float coh2 = std::clamp((rPos * rPos) / (nLL * nRR + 1e-6f), 0.0f, 1.0f);
-                const float c2 = coh2 * coh2;
-                const float cGate = c2 * c2;
-                const float invR = 1.0f / (rPos + 1e-4f);
-                if (nRe > nRR)      rhoL = std::clamp(cGate * (nRe - nRR) * invR, 0.0f, 1.0f);
-                else if (nRe > nLL) rhoR = std::clamp(cGate * (nRe - nLL) * invR, 0.0f, 1.0f);
+                const float c2   = coh2 * coh2;
+                if (c2 > 1e-5f) {
+                    const float sLa   = std::sqrt(nLL);
+                    const float sRa   = std::sqrt(nRR);
+                    const float rSpan = std::min(sLa, sRa) * std::abs(sLa - sRa);
+                    const float panEx = std::clamp(rExcess / (rSpan + 1e-6f), 0.0f, 1.0f);
+                    const float wCoh  = c2 * panEx;
+                    if (wCoh > 1e-5f) {
+                        const float pTot     = std::abs(sLa - sRa) / (sLa + sRa + 1e-12f);
+                        const float thetaCoh = fastAtanTan30(pTot * kTan30) * kInv30Rad * dirMaxDeg;
+                        const float t1Coh    = std::clamp(thetaCoh * (1.0f / 30.0f), 0.0f, 1.0f);
+                        const float t2Coh    = (slDeg > 30.5f) ? std::clamp((thetaCoh - 30.0f) * invSlSpan, 0.0f, 1.0f) : 0.0f;
+                        const float rhoPan   = (t1Coh < 1.0f) ? (1.0f - fastCosHalfPi(kHalfPi * t1Coh)) : 1.0f;
+                        const float rhoVal   = std::clamp((c2 * c2) * panEx * rhoPan, 0.0f, 1.0f);
+                        if (nLL > nRR) rhoL = rhoVal;
+                        else           rhoR = rhoVal;
+
+                        float cohFL = 1.0f, cohSL = 0.0f, cohRL = 0.0f;
+                        if (t2Coh > 0.0f) {
+                            if (applyObrEq) {
+                                const float a = t2Coh * angMax;
+                                cohFL = fastCosHalfPi(a);
+                                cohSL = fastSinHalfPi(a);
+                            } else {
+                                const float a1 = t2Coh * htAngSl;
+                                cohFL = fastCosHalfPi(a1);
+                                const float s1 = fastSinHalfPi(a1);
+                                const float t3Coh = (rearDeg > 90.5f)
+                                                  ? std::clamp((thetaCoh - 90.0f) * invRlSpan, 0.0f, 1.0f) : 0.0f;
+                                if (t3Coh > 0.0f) {
+                                    const float a2 = t3Coh * htAngRl;
+                                    cohSL = s1 * fastCosHalfPi(a2);
+                                    cohRL = s1 * fastSinHalfPi(a2);
+                                } else {
+                                    cohSL = s1;
+                                }
+                            }
+                        }
+                        const float wInc = 1.0f - wCoh;
+                        hFL = wCoh * cohFL + wInc * hFL_inc;
+                        hSL = wCoh * cohSL + wInc * hSL_inc;
+                        hRL = wCoh * cohRL + wInc * hRL_inc;
+                    }
+                }
             }
             const float rho = std::min(1.0f, rhoL + rhoR);
             const float betaL = std::min(1.0f, rPos / (nLL + 1e-6f));
@@ -596,6 +678,7 @@ void WideStage3OAUpmixer::processFrame(const SpatialParams& params, bool applyOb
 
             // Citardauq root of Re(E[(L - eta*cHat)(R - eta*cHat)*]) == 0 (zero float32 cancellation & FTZ/DAZ safe!)
             // Symmetric stereo -> eta* = 1 - sqrt((1-r)/(1+r)) => r(E_L, E_R) == 0.000 (zero anti-phase dipole!)
+            // Single coherent pan -> E_R == 0 identically for ANY rho in [0, 1]!
             const float oneMinusRho = 1.0f - rho;
             const float cL0   = gammaC * wL;
             const float cR0   = gammaC * wR;
@@ -621,7 +704,6 @@ void WideStage3OAUpmixer::processFrame(const SpatialParams& params, bool applyOb
             const float eRR   = std::max(0.0f, aRL * aRL * nLL + aRR * aRR * nRR + 2.0f * aRL * aRR * nRe);
             const float eSum  = eLL + eRR;
 
-            const float minLR     = std::min(nLL, nRR);
             const float monoMatch = (minLR > 1e-12f) ? std::clamp(rPos / minLR, 0.0f, 1.0f) : 0.0f;
             const float cCore     = std::clamp(3.0f * monoMatch - 2.0f, 0.0f, 1.0f);
             const float cFrac     = cCore * cCore;
@@ -631,26 +713,26 @@ void WideStage3OAUpmixer::processFrame(const SpatialParams& params, bool applyOb
                 ? std::clamp(std::sqrt(pC_tgt / (pChat + 1e-12f)), 0.0f, kSqrt2)
                 : 0.0f;
             const float pC_out = (gC_sc * gC_sc) * pChat;
-            const float pS_tgt = std::max(0.0f, 1.0f - pC_out) * sidePowBoost;
-            const float gS_sc  = (eSum > 1e-10f && pS_tgt > 0.0f)
-                ? std::clamp(std::sqrt(pS_tgt / (eSum + 1e-12f)), 0.0f, 2.8f)
+            const float pS_rem = std::max(0.0f, 1.0f - pC_out);
+
+            // Exact quadratic residual conservation for the ASYMMETRIC coherent pan cross-term |rCEL+ - rCER+|:
+            //   - Symmetric stereo (rCEL == rCER): bS == 0 -> exact FP11 270-deg diffuse width & smooth 0..180 phase sweep!
+            //   - Uncorrelated side atop Center (rCEL == rCER == 0): bS == 0 -> exact full lateral movie footstep!
+            //   - Coherent pan (rCER == 0 or rCEL == 0): bS == sqrt(2)*gC*|rCE| -> exact gS == 1.0 (zero +9 dB micro-pan bloat!)
+            const float rCEL = cL * aLL * nLL + cR * aLR * nRR + (cL * aLR + cR * aLL) * nRe;
+            const float rCER = cL * aRL * nLL + cR * aRR * nRR + (cL * aRR + cR * aRL) * nRe;
+            const float bS   = kSqrt2 * gC_sc * std::abs(std::max(0.0f, rCEL) - std::max(0.0f, rCER));
+            const float dS   = bS + std::sqrt(bS * bS + 4.0f * eSum * pS_rem);
+            const float gS_base = (eSum > 1e-10f && pS_rem > 0.0f && dS > 1e-24f)
+                ? (2.0f * pS_rem) / dS
                 : 0.0f;
+            const float gS_sc = std::clamp(gS_base * sideAmpBoost, 0.0f, 2.8f);
 
             // (d) Full-Arc 3-Zone Projection {FL(+30), SL(+82/90 L!), RL(+135)} with exact 3OA SH power norm:
             const float wLraw = (eSum > 1e-12f) ? std::clamp((eLL - eRR) / eSum, 0.0f, 1.0f) : 0.0f;
             const float wRraw = (eSum > 1e-12f) ? std::clamp((eRR - eLL) / eSum, 0.0f, 1.0f) : 0.0f;
             const float uL = std::max(smoothstep01((wLraw - uniThresh) * invUniSpan), smoothstep01(rhoL * 1.4f));
             const float uR = std::max(smoothstep01((wRraw - uniThresh) * invUniSpan), smoothstep01(rhoR * 1.4f));
-
-            const float slAmt = smoothstep01(stNorm * 2.0f);
-            const float rlAmt = smoothstep01((stNorm - 0.35f) / 0.65f);
-            const float dFL = 1.0f - 0.62f * slAmt;
-            const float dSL = 0.78f * slAmt;
-            const float dRL = 0.56f * rlAmt;
-
-            const float hFL = applyObrEq ? (1.0f - 0.58f * slAmt) : (1.0f - slAmt);
-            const float hSL = applyObrEq ? (0.91f * slAmt)        : (slAmt * (1.0f - htHardRL));
-            const float hRL = applyObrEq ? 0.0f                   : (slAmt * htHardRL);
 
             float gFL = (1.0f - uL) * dFL + uL * hFL;
             float gSL = (1.0f - uL) * dSL + uL * hSL;
@@ -668,8 +750,6 @@ void WideStage3OAUpmixer::processFrame(const SpatialParams& params, bool applyOb
 
             // Exact 3OA SH Cross-Term Power Normalization (C <-> E_L/E_R only; negative anti-phase E_L <-> E_R
             // intentionally omitted so KU100 binaural anti-phase is never boosted!).
-            const float rCEL  = cL * aLL * nLL + cR * aLR * nRR + (cL * aLR + cR * aLL) * nRe;
-            const float rCER  = cL * aRL * nLL + cR * aRR * nRR + (cL * aRR + cR * aRL) * nRe;
             const float dotCL = gFL * dCF + gSL * dCS + gRL * dCR;
             const float dotCR = gFR * dCF + gSR * dCS + gRR * dCR;
             const float pCrossC = 2.0f * gC_sc * gS_sc * (rCEL * dotCL + rCER * dotCR);

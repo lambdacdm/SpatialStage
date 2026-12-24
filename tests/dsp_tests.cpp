@@ -432,6 +432,35 @@ static void testMovieDirectionalAndDualSource() {
     CHECK(std::abs(dialBiasDb) < 1.0 && footIldDb > 8.5,
           "Simultaneous Dialogue+Footstep: DialogueBias=%+.2f dB (<1.0), FootstepILD=%+.2f dB (>8.5)",
           dialBiasDb, footIldDb);
+
+    // 8c. FP11.1 Micro-ILD Narrator Stability (0.5 dB / 1.0 dB small mic tilt must NOT explode >2.6x!)
+    auto measureSmallTilt = [&](float tiltDb, float corr) {
+        eng.reset();
+        eng.publishParams(p);
+        const float gR = std::pow(10.0f, -tiltDb / 20.0f);
+        const float sOrth = std::sqrt(std::max(0.0f, 1.0f - corr * corr));
+        double eL = 0.0, eR = 0.0;
+        for (int b = 0; b < nBlocks; ++b) {
+            for (int i = 0; i < 256; ++i) {
+                const size_t idx = static_cast<size_t>(b * 256 + i);
+                inL[static_cast<size_t>(i)] = s1[idx];
+                inR[static_cast<size_t>(i)] = (corr * s1[idx] + sOrth * s2[idx]) * gR;
+            }
+            eng.processStereoBlock(inL.data(), inR.data(), outL.data(), outR.data());
+            if (b >= 30) {
+                for (int i = 0; i < 256; ++i) {
+                    eL += double(outL[static_cast<size_t>(i)]) * outL[static_cast<size_t>(i)];
+                    eR += double(outR[static_cast<size_t>(i)]) * outR[static_cast<size_t>(i)];
+                }
+            }
+        }
+        return static_cast<float>(10.0 * std::log10((eL + 1e-20) / (eR + 1e-20)));
+    };
+    const float tiltCoh1 = measureSmallTilt(1.0f, 1.0f);
+    const float tiltRoom05 = measureSmallTilt(0.5f, 0.92f);
+    CHECK(tiltCoh1 > 0.5f && tiltCoh1 < 2.2f && tiltRoom05 > 0.1f && tiltRoom05 < 1.0f,
+          "Micro-ILD Narrator Stability: +1.0dB(r=1.0)->%+.2f dB (<2.2), +0.5dB(r=0.92)->%+.2f dB (<1.0)",
+          tiltCoh1, tiltRoom05);
 }
 
 static void testAntiPhaseStability() {
