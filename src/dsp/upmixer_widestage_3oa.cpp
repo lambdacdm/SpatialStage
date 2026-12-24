@@ -154,11 +154,13 @@ void WideStage3OAUpmixer::prepare(double sampleRate, LatencyMode mode, int maxBl
     atkAlpha_ = static_cast<float>(1.0 - std::exp(-hopSec / 0.018));
     relAlpha_ = static_cast<float>(1.0 - std::exp(-hopSec / 0.045));
 
+    curBloomK_ = -1.0f;
     computeCenterBloomSH3(0.35f, bloomFull_);
     constexpr int kHorizMap[kNumUniqueHoriz] = { 0, 1, 3, 4, 8, 9, 15 };
     for (int u = 0; u < kNumUniqueHoriz; ++u) {
         bloomHoriz_[u] = bloomFull_[kHorizMap[u]];
     }
+    curBloomK_ = 0.35f;
 
     inRingL_.assign(static_cast<size_t>(fftSize_), 0.0f);
     inRingR_.assign(static_cast<size_t>(fftSize_), 0.0f);
@@ -315,6 +317,15 @@ void WideStage3OAUpmixer::updateErbCovariance() noexcept {
 
 void WideStage3OAUpmixer::processFrame3OA(const SpatialParams& params) noexcept {
     updateErbCovariance();
+
+    // Update Parseval-normalized frontal vocal bloom dynamically if user adjusts Leak Center!
+    const float lk = std::clamp(params.leakCenter, 0.0f, 1.5f);
+    if (std::abs(lk - curBloomK_) > 1e-4f) {
+        computeCenterBloomSH3(lk, bloomFull_);
+        constexpr int kHorizMap[kNumUniqueHoriz] = { 0, 1, 3, 4, 8, 9, 15 };
+        for (int u = 0; u < kNumUniqueHoriz; ++u) bloomHoriz_[u] = bloomFull_[kHorizMap[u]];
+        curBloomK_ = lk;
+    }
 
     const int N = fftSize_;
     const int halfN = N / 2;
@@ -561,6 +572,11 @@ void WideStage3OAUpmixer::processFrame71(const SpatialParams& params) noexcept {
         const float az = (u >= 0.0f ? 1.0f : -1.0f) * shapePanFiniteSlope(absU, gamma) * thetaMaxRad;
 
         // Constant-power VBAP onto stationary 7.1 virtual speakers (ZERO circling!)
+        const float lk = std::clamp(params.leakCenter, 0.0f, 1.5f);
+        const float lkDen = std::sqrt(1.0f + 2.0f * lk);
+        const float lkC = 1.0f / lkDen;
+        const float lkS = std::sqrt(lk) / lkDen;
+
         float gSpk[7] = {};
         const float deg = std::abs(az) / kDeg2Rad;
         const bool isL = (az >= 0.0f);
@@ -568,10 +584,10 @@ void WideStage3OAUpmixer::processFrame71(const SpatialParams& params) noexcept {
             const float t = deg / 30.0f;
             const float gC = std::cos(t * kHalfPi);
             const float gF = std::sin(t * kHalfPi);
-            // Smooth studio phantom-center bloom across FL/C/FR
-            gSpk[2] = gC * 0.82f;
-            gSpk[0] = gC * 0.40f + (isL ? gF : 0.0f);
-            gSpk[1] = gC * 0.40f + (!isL ? gF : 0.0f);
+            // User-adjustable Leak Center (C -> FL/FR) for WideStage 7.1!
+            gSpk[2] = gC * lkC;
+            gSpk[0] = gC * lkS + (isL ? gF : 0.0f);
+            gSpk[1] = gC * lkS + (!isL ? gF : 0.0f);
         } else if (deg <= 90.0f) {
             const float t = (deg - 30.0f) / 60.0f;
             const float gF = std::cos(t * kHalfPi);

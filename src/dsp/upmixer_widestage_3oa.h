@@ -113,7 +113,8 @@ private:
     float atkAlpha_ = 0.14f;
     float relAlpha_ = 0.06f;
 
-    // Precomputed Parseval-normalized frontal vocal bloom (k=0.35)
+    // Precomputed Parseval-normalized frontal vocal bloom (dynamically tracks params.leakCenter!)
+    float curBloomK_ = -1.0f;
     float bloomFull_[kNumSH] = {};
     float bloomHoriz_[kNumUniqueHoriz] = {};
 

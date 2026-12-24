@@ -1344,11 +1344,15 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
 
     ImGui::Dummy(ImVec2(0, dp(10)));
 
+    const bool ambDisabled = upmixDisabled || (config_.params.engineMode == EngineMode::EaryRef);
+    if (!upmixDisabled && ambDisabled) ImGui::BeginDisabled();
     ImGui::SetCursorPosX(rightX);
     ImGui::Text("空间氛围感");
     ImGui::SameLine();
     ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, 14.0f);
-    char ambBuf[16]; std::snprintf(ambBuf, sizeof(ambBuf), "%.0f%%", config_.params.ambienceAmount * 100.0f);
+    char ambBuf[24];
+    if (config_.params.engineMode == EngineMode::EaryRef) std::snprintf(ambBuf, sizeof(ambBuf), "Eary 无此项");
+    else std::snprintf(ambBuf, sizeof(ambBuf), "%.0f%%", config_.params.ambienceAmount * 100.0f);
     ImGui::SetCursorPosX(rightX + rightW - ImGui::CalcTextSize(ambBuf).x);
     ImGui::TextColored(ImVec4(0.15f, 0.85f, 0.96f, 1.0f), "%s", ambBuf);
     ImGui::PopFont();
@@ -1356,6 +1360,12 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
     if (DolbyHSlider("##amb", rightW, &config_.params.ambienceAmount, 0.0f, 1.5f, 1.0f, dpiScale_)) {
         config_.activePreset = PresetId::Custom;
         changed = true;
+    }
+    if (!upmixDisabled && ambDisabled) {
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+            ImGui::SetTooltip("Eary 7.1 原版算法不包含空间氛围感滑块；\n可前往「高级调音」调节原版 Leak Center / Crosstalk / Rear Bias / LFE。");
+        }
     }
     if (upmixDisabled) ImGui::EndDisabled();
 
@@ -1450,6 +1460,7 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
     }
 
     ImGui::EndGroup();
+    ImGui::PopStyleVar();
 
     if (changed) pushParamsAndSave(false);
     ImGui::EndChild();
@@ -1815,16 +1826,17 @@ void SpatialStageApp::renderPageAdvanced(float width, float height) {
     const bool isNative = (engine_.meters().activeNativeSurround.load(std::memory_order_relaxed) != 0);
     const bool isHt = (config_.params.outputTarget != OutputTarget::Headphones);
 
-    ImGui::SetCursorPos(ImVec2(padX, dp(20)));
-    ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, 22.0f);
+    ImGui::SetCursorPos(ImVec2(padX, dp(14)));
+    ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, 21.0f);
     ImGui::Text("高级调音与音频诊断");
     ImGui::PopFont();
 
-    const float colY = dp(66);
+    const float colY = dp(52);
     const float leftW = contentW * 0.54f;
     const float rightX = padX + leftW + dp(26);
     const float rightW = contentW - leftW - dp(26);
 
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(dp(8), dp(4)));
     ImGui::SetCursorPos(ImVec2(padX, colY));
     ImGui::BeginGroup();
 
@@ -1867,22 +1879,35 @@ void SpatialStageApp::renderPageAdvanced(float width, float height) {
         }
     };
 
-    const bool upmixNa = isNative || (config_.params.engineMode != EngineMode::WideStage3OA &&
-                                      config_.params.engineMode != EngineMode::WideStage71OBR);
-    if (upmixNa) ImGui::BeginDisabled();
-    advSlider("人声中置直达润饰", &config_.params.vocalDirectMix, 0.0f, 1.0f, 0.20f, "%.0f%%", true);
-    advSlider("虚拟房间融合度（统一声场）", &config_.params.diffuseAmbientSend, 0.0f, 1.0f, 1.00f, "%.0f%%", true);
-    advSlider("3D 垂直高度感", &config_.params.heightAmount, 0.0f, 1.0f, 0.75f, "%.0f%%", true);
-    advSlider("后方空气感补偿（>105°）", &config_.params.rearAirDb, 0.0f, 1.5f, 0.0f, "+%.2f dB", false);
-    advSlider("展开非线性曲率 γ", &config_.params.stretchCurve, 0.50f, 1.50f, 1.00f, "%.2f", false);
+    const bool isEaryMode = !isNative && (config_.params.engineMode == EngineMode::EaryRef);
+    const bool isWideMode = !isNative && (config_.params.engineMode == EngineMode::WideStage3OA ||
+                                          config_.params.engineMode == EngineMode::WideStage71OBR);
 
-    ImGui::Dummy(ImVec2(0, dp(4)));
-    ImGui::SetCursorPosX(padX);
-    if (DolbyToggle("##bass_bp", &config_.params.bassBypassEnabled,
-                    "100Hz LR4 低频直达保护：已开", "100Hz LR4 低频直达保护：已关", dpiScale_)) {
-        changed = true;
+    if (isEaryMode) {
+        ImGui::SetCursorPosX(padX);
+        ImGui::TextColored(ImVec4(0.38f, 0.85f, 1.0f, 1.0f), "Eary 7.1 原版精确参数（双击滑块恢复原版出厂默认）");
+        advSlider("Leak Center（中置泄漏到左右前）", &config_.params.earyLeakCenter, 0.0f, 1.5f, 0.00f, "%.2f", false);
+        advSlider("Crosstalk（相邻声道串扰平滑）", &config_.params.earyCrosstalk, 0.0f, 0.5f, 0.10f, "%.2f", false);
+        advSlider("Rear Bias（后置环绕偏置）", &config_.params.earyRearBias, 0.0f, 1.0f, 0.50f, "%.2f", false);
+        advSlider("LFE 分频点（4 阶 Bessel 低通）", &config_.params.earyLfeCutoffHz, 40.0f, 200.0f, 80.0f, "%.0f Hz", false);
+        advSlider("LFE 增益（拉到最左 -12.1 dB 关闭）", &config_.params.earyLfeLevelDb, -12.1f, 12.0f, 0.0f, "%+.1f dB", false);
+    } else {
+        if (!isWideMode) ImGui::BeginDisabled();
+        advSlider("Leak Center（中置泄漏 / 前场铺开）", &config_.params.leakCenter, 0.0f, 1.5f, 0.35f, "%.2f", false);
+        advSlider("人声中置直达润饰", &config_.params.vocalDirectMix, 0.0f, 1.0f, 0.20f, "%.0f%%", true);
+        advSlider("虚拟房间融合度（统一声场）", &config_.params.diffuseAmbientSend, 0.0f, 1.0f, 1.00f, "%.0f%%", true);
+        advSlider("3D 垂直高度感", &config_.params.heightAmount, 0.0f, 1.0f, 0.75f, "%.0f%%", true);
+        advSlider("后方空气感补偿（>105°）", &config_.params.rearAirDb, 0.0f, 1.5f, 0.0f, "+%.2f dB", false);
+        advSlider("展开非线性曲率 γ", &config_.params.stretchCurve, 0.50f, 1.50f, 1.00f, "%.2f", false);
+
+        ImGui::Dummy(ImVec2(0, dp(4)));
+        ImGui::SetCursorPosX(padX);
+        if (DolbyToggle("##bass_bp", &config_.params.bassBypassEnabled,
+                        "100Hz LR4 低频直达保护：已开", "100Hz LR4 低频直达保护：已关", dpiScale_)) {
+            changed = true;
+        }
+        if (!isWideMode) ImGui::EndDisabled();
     }
-    if (upmixNa) ImGui::EndDisabled();
 
     ImGui::Dummy(ImVec2(0, dp(4)));
     advSlider("盲听输出响度微调", &config_.params.userTrimDb, -12.0f, 6.0f, 0.0f, "%+.1f dB", false);
@@ -1895,6 +1920,7 @@ void SpatialStageApp::renderPageAdvanced(float width, float height) {
         }
     }
     ImGui::EndGroup();
+    ImGui::PopStyleVar();
 
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const float docH = dp(352);

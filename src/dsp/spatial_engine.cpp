@@ -28,6 +28,7 @@ bool SpatialEngine::prepare(int sampleRate) {
     upmixers_[1].prepare(sampleRate, LatencyMode::MusicBalanced,   kBlockSize);
     upmixers_[2].prepare(sampleRate, LatencyMode::MusicHighRes,    kBlockSize);
     WideStage3OAUpmixer::computeCenterBloomSH3(0.35f, subBloomSH_);
+    curSubBloomK_ = 0.35f;
 
     lr4_.prepare(sampleRate, 100.0f, 4096);
     eq_.prepare(sampleRate);
@@ -404,7 +405,10 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
     else if (p.engineMode == EngineMode::EaryRef) {
         const float stretchNorm = std::clamp((p.stretchMaxDeg - 30.0f) / 105.0f, 0.0f, 1.0f);
         earyRef_.process(workIn_[0].data(), workIn_[1].data(),
-                         earyWin8Ptrs_.data(), kBlockSize, stretchNorm, 0.35f);
+                         earyWin8Ptrs_.data(), kBlockSize,
+                         stretchNorm, p.earyLeakCenter,
+                         p.earyCrosstalk, p.earyRearBias,
+                         p.earyLfeCutoffHz, p.earyLfeLevelDb);
         obrPool_.encodeWindowsSurroundTo3OA(earyWin8Ptrs_.data(), 8, false,
                                             shAmbPtrs_.data(), kBlockSize);
         obrPool_.decode3OA(p.roomProfile, shAmbPtrs_.data(), wetL_.data(), wetR_.data(), false);
@@ -471,6 +475,11 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
                     kBlockSize, p, radar16);
 
         if (p.bassBypassEnabled) {
+            const float lk = std::clamp(p.leakCenter, 0.0f, 1.5f);
+            if (std::abs(lk - curSubBloomK_) > 1e-4f) {
+                WideStage3OAUpmixer::computeCenterBloomSH3(lk, subBloomSH_);
+                curSubBloomK_ = lk;
+            }
             // Inject STFT-delay-aligned LR4 low-pass cleanly into the SAME unified room (shAmb_)
             // using exact Parseval-normalized frontal bloom -> 0.0 deg phase lock + warm full room bass!
             constexpr float kInvSqrt2 = 0.7071067811865475f;

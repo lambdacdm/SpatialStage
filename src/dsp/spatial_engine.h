@@ -82,7 +82,7 @@ private:
         // Ambient, Direct, Reverberant
         {  1.30f,  1.36f, -0.35f }, // 0: WideStage3OA v3
         {  1.77f,  1.79f, -0.31f }, // 1: VirtualStereo20
-        { -1.75f, -1.68f, -3.45f }, // 2: EaryRef (Eary 7.1 -> OBR)
+        { -3.10f, -3.00f, -4.60f }, // 2: EaryRef (100% faithful Eary 7.1 -> OBR, pop-music matched!)
         { -1.34f, -1.25f, -2.99f }, // 3: WideStage71OBR (ERB-PCA 7.1 -> OBR)
     };
     float nativeSurroundTrimDb_[3] = { 1.77f, 1.79f, -0.31f };
@@ -103,6 +103,7 @@ private:
     bool lastNativeSurround_ = false;
 
     // Pre-allocated RT scratch buffers (ZERO heap allocations in processBlock!)
+    float curSubBloomK_ = -1.0f;
     float subBloomSH_[16] = {};
     std::array<std::array<float, kBlockSize>, kMaxCh> workIn_{};
     std::array<float*, kMaxCh> workInPtrs_{};

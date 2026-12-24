@@ -120,12 +120,20 @@ struct SpatialParams {
     float ambienceAmount = 1.0f;      // [0.0, 1.5] scales phase-intact surround arc
     float heightAmount = 0.75f;       // [0.0, 1.0] scales subtle 3D surround elevation
 
-    // Advanced orthogonal controls
+    // Advanced orthogonal controls (WideStage 3OA & 7.1->OBR)
+    float leakCenter = 0.35f;         // [0.0, 1.5] frontal center spread (C -> FL/FR) for WideStage
     float vocalDirectMix = 0.20f;     // [0.0, 1.0] subtle frontal Direct presence polish (80% unified room)
     float diffuseAmbientSend = 1.00f; // [0.0, 1.0] unified room blend (1.0 = full cohesive OBR room)
     float rearAirDb = 0.0f;           // [0.0, 1.5] high-shelf >=4.5kHz on direct |az|>105 deg
     bool bassBypassEnabled = true;    // LR4 100 Hz -> unified room frontal bloom (0 deg phase lock, warm bass)
     float bassBypassHz = 100.0f;      // [60.0, 150.0]
+
+    // Exact Eary's Spatial Expander 7.1 native controls (factory defaults!)
+    float earyLeakCenter = 0.00f;     // [0.0, 1.5] exact Eary default = 0.00
+    float earyCrosstalk = 0.10f;      // [0.0, 0.5] exact Eary default = 0.10
+    float earyRearBias = 0.50f;       // [0.0, 1.0] exact Eary default = 0.50
+    float earyLfeCutoffHz = 80.0f;    // [40.0, 200.0] exact Eary default = 80 Hz
+    float earyLfeLevelDb = 0.0f;      // [-12.1 (off), +12.0] exact Eary default = 0.0 dB
 
     // Volume Leveler (Dolby Access pillar #2, default OFF)
     LevelerStrength levelerStrength = LevelerStrength::Off;

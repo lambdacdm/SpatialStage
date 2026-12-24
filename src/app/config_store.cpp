@@ -173,7 +173,7 @@ bool ConfigStore::save(const AppConfig& cfg) {
     if (!f) return false;
     const auto& p = cfg.params;
 
-    f << "dspTuningVersion=3\n";
+    f << "dspTuningVersion=4\n";
     f << "activePreset=" << static_cast<int>(cfg.activePreset) << "\n";
     f << "spatialEnabled=" << (p.spatialEnabled ? 1 : 0) << "\n";
     f << "engineMode=" << static_cast<int>(p.engineMode) << "\n";
@@ -186,11 +186,17 @@ bool ConfigStore::save(const AppConfig& cfg) {
     f << "stretchCurve=" << p.stretchCurve << "\n";
     f << "ambienceAmount=" << p.ambienceAmount << "\n";
     f << "heightAmount=" << p.heightAmount << "\n";
+    f << "leakCenter=" << p.leakCenter << "\n";
     f << "vocalDirectMix=" << p.vocalDirectMix << "\n";
     f << "diffuseAmbientSend=" << p.diffuseAmbientSend << "\n";
     f << "rearAirDb=" << p.rearAirDb << "\n";
     f << "bassBypassEnabled=" << (p.bassBypassEnabled ? 1 : 0) << "\n";
     f << "bassBypassHz=" << p.bassBypassHz << "\n";
+    f << "earyLeakCenter=" << p.earyLeakCenter << "\n";
+    f << "earyCrosstalk=" << p.earyCrosstalk << "\n";
+    f << "earyRearBias=" << p.earyRearBias << "\n";
+    f << "earyLfeCutoffHz=" << p.earyLfeCutoffHz << "\n";
+    f << "earyLfeLevelDb=" << p.earyLfeLevelDb << "\n";
 
     f << "levelerStrength=" << static_cast<int>(p.levelerStrength) << "\n";
     f << "eqEnabled=" << (p.eqEnabled ? 1 : 0) << "\n";
@@ -252,11 +258,17 @@ bool ConfigStore::load(AppConfig& cfg) {
         else if (k == "stretchCurve") p.stretchCurve = std::clamp(asFlt(), 0.50f, 1.60f);
         else if (k == "ambienceAmount") p.ambienceAmount = std::clamp(asFlt(), 0.0f, 1.5f);
         else if (k == "heightAmount") p.heightAmount = std::clamp(asFlt(), 0.0f, 1.0f);
+        else if (k == "leakCenter") p.leakCenter = std::clamp(asFlt(), 0.0f, 1.5f);
         else if (k == "vocalDirectMix") p.vocalDirectMix = std::clamp(asFlt(), 0.0f, 1.0f);
         else if (k == "diffuseAmbientSend") p.diffuseAmbientSend = std::clamp(asFlt(), 0.0f, 1.0f);
         else if (k == "rearAirDb") p.rearAirDb = std::clamp(asFlt(), 0.0f, 1.5f);
         else if (k == "bassBypassEnabled") p.bassBypassEnabled = (asInt() != 0);
         else if (k == "bassBypassHz") p.bassBypassHz = std::clamp(asFlt(), 60.0f, 150.0f);
+        else if (k == "earyLeakCenter") p.earyLeakCenter = std::clamp(asFlt(), 0.0f, 1.5f);
+        else if (k == "earyCrosstalk") p.earyCrosstalk = std::clamp(asFlt(), 0.0f, 0.5f);
+        else if (k == "earyRearBias") p.earyRearBias = std::clamp(asFlt(), 0.0f, 1.0f);
+        else if (k == "earyLfeCutoffHz") p.earyLfeCutoffHz = std::clamp(asFlt(), 40.0f, 200.0f);
+        else if (k == "earyLfeLevelDb") p.earyLfeLevelDb = std::clamp(asFlt(), -12.1f, 12.0f);
         else if (k == "levelerStrength") p.levelerStrength = static_cast<LevelerStrength>(std::clamp(asInt(), 0, 3));
         else if (k == "eqEnabled") p.eqEnabled = (asInt() != 0);
         else if (k == "useCustomPeq") p.useCustomPeq = (asInt() != 0);
