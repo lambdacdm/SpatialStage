@@ -79,7 +79,7 @@ void SpatialEngine::reset() noexcept {
 void SpatialEngine::setModeCalibrationDb(EngineMode mode, RoomProfile room, float gainDb) noexcept {
     const int m = static_cast<int>(mode);
     const int r = static_cast<int>(room);
-    if (m >= 0 && m < 3 && r >= 0 && r < 3) {
+    if (m >= 0 && m < 4 && r >= 0 && r < 3) {
         modeTrimDb_[m][r] = gainDb;
     }
 }
@@ -87,7 +87,7 @@ void SpatialEngine::setModeCalibrationDb(EngineMode mode, RoomProfile room, floa
 float SpatialEngine::getModeCalibrationDb(EngineMode mode, RoomProfile room) const noexcept {
     const int m = static_cast<int>(mode);
     const int r = static_cast<int>(room);
-    if (m >= 0 && m < 3 && r >= 0 && r < 3) return modeTrimDb_[m][r];
+    if (m >= 0 && m < 4 && r >= 0 && r < 3) return modeTrimDb_[m][r];
     return 0.0f;
 }
 
@@ -108,6 +108,7 @@ int SpatialEngine::currentAlgoLatencySamples() const noexcept {
             return obrPeak + limDelay;
 #endif
         case EngineMode::WideStage3OA:
+        case EngineMode::WideStage71OBR:
         default: {
             const int lm = std::clamp(static_cast<int>(activeParams_.latencyMode), 0, 2);
             return upmixers_[lm].latencySamples() + obrPeak + limDelay;
@@ -228,7 +229,7 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
         if (p.roomProfile != lastRoomProfile_) {
             obrPool_.clearProfileState(p.roomProfile);
         }
-        if (p.latencyMode != lastLatencyMode_) {
+        if (p.latencyMode != lastLatencyMode_ || p.engineMode != lastEngineMode_) {
             const int lm = std::clamp(static_cast<int>(p.latencyMode), 0, 2);
             upmixers_[lm].reset();
             lr4_.reset();
@@ -268,7 +269,7 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
     const int obrPeak = homeTheaterOut ? 0 : obrPool_.measuredDirectPeakDelay();
     int upmixLatency = 0;
     if (!detectedNativeSurround_) {
-        if (p.engineMode == EngineMode::WideStage3OA) {
+        if (p.engineMode == EngineMode::WideStage3OA || p.engineMode == EngineMode::WideStage71OBR) {
             const int lm = std::clamp(static_cast<int>(p.latencyMode), 0, 2);
             upmixLatency = upmixers_[lm].latencySamples();
         }
@@ -417,8 +418,40 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
         radar16[4] = eRms(6); radar16[12] = eRms(7); radar16[6] = eRms(4); radar16[10] = eRms(5);
     }
 #endif
+    else if (p.engineMode == EngineMode::WideStage71OBR) {
+        // Discrete 7.1 Virtual Speakers (ERB-PCA VBAP + Phase-Intact Surround) -> OBR ITU 7.1 Binaural!
+        const int lm = std::clamp(static_cast<int>(p.latencyMode), 0, 2);
+        auto& upm = upmixers_[lm];
+
+        const float* feedL = workIn_[0].data();
+        const float* feedR = workIn_[1].data();
+        if (p.bassBypassEnabled) {
+            lr4_.setCutoff(p.bassBypassHz);
+            lr4_.processSplit(workIn_[0].data(), workIn_[1].data(),
+                              hiL_.data(), hiR_.data(),
+                              loDelL_.data(), loDelR_.data(),
+                              kBlockSize, upm.latencySamples());
+            feedL = hiL_.data();
+            feedR = hiR_.data();
+        }
+
+        upm.processToWin71(feedL, feedR, earyWin8Ptrs_.data(), kBlockSize, p, radar16);
+
+        if (p.bassBypassEnabled) {
+            // Re-inject delay-matched LR4 sub-bass cleanly onto FL/FR (tight 7.1 bass punch!)
+            for (int i = 0; i < kBlockSize; ++i) {
+                earyWin8_[0][i] += loDelL_[i];
+                earyWin8_[1][i] += loDelR_[i];
+            }
+        }
+
+        obrPool_.encodeWindowsSurroundTo3OA(earyWin8Ptrs_.data(), 8, false,
+                                            shAmbPtrs_.data(), kBlockSize);
+        obrPool_.decode3OA(p.roomProfile, shAmbPtrs_.data(), wetL_.data(), wetR_.data(), false);
+        trimDb += modeTrimDb_[static_cast<int>(EngineMode::WideStage71OBR)][rIdx];
+    }
     else {
-        // Primary Engine: WideStage3OA (PCA/Wiener + 16-SH All-Pass + LR4->3OA Direct + OBR Dual-Group)
+        // Primary Engine: WideStage3OA v3 (Zero-Subtraction ERB-PCA + Phase-Intact 3D Arc + OBR)
         const int lm = std::clamp(static_cast<int>(p.latencyMode), 0, 2);
         auto& upm = upmixers_[lm];
 

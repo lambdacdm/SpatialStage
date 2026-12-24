@@ -7,10 +7,11 @@
 namespace spatial {
 
 enum class EngineMode : int {
-    WideStage3OA = 0,
-    VirtualStereo20 = 1,
-    EaryRef = 2,  // Local A/B reference only (under SPATIALSTAGE_INTERNAL_AB_BENCH)
-    Count = 3
+    WideStage3OA = 0,     // Direct 3OA continuous sphere -> OBR 3OA
+    VirtualStereo20 = 1,  // Pure 2.0 (±30 deg) virtual monitors -> OBR
+    EaryRef = 2,          // Eary's Spatial Expander (7.1) -> OBR 7.1
+    WideStage71OBR = 3,   // Artifact-free ERB-PCA 7.1 virtual speakers -> OBR 7.1
+    Count = 4
 };
 
 enum class RoomProfile : int {
@@ -115,7 +116,7 @@ struct SpatialParams {
 
     // Core macro controls
     float stretchMaxDeg = 90.0f;      // [30.0, 135.0] default 90 deg sweet spot
-    float stretchCurve = 0.72f;       // [0.50, 1.50] concave power-law expansion gamma
+    float stretchCurve = 1.00f;       // [0.50, 1.50] 1.0 = smooth sin(pi/2*u) finite-slope expansion
     float ambienceAmount = 1.0f;      // [0.0, 1.5] scales phase-intact surround arc
     float heightAmount = 0.75f;       // [0.0, 1.0] scales subtle 3D surround elevation
 

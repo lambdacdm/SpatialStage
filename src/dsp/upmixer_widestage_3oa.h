@@ -8,14 +8,20 @@
 
 namespace spatial {
 
-// WideStage 3OA v2 — High-Clarity, Zero-Allpass Stereo -> 3OA (ACN/SN3D) Upmixer.
-//  - Exact Linear 2x2 PCA/Wiener Direct-Ambient decomposition (zero nonlinear distortion / 180-deg dropout)
-//  - Symmetric 8x-overlap (1024/128, 2048/256) AND Asymmetric Low-Latency STFT (1024/256/128 = 2.67 ms!)
-//  - Fast, crisp covariance tracking (3 ms attack / 12 ms release, zero cross-bin blur < 1.5 kHz)
-//  - Parseval-normalized frontal vocal bloom (C + FL/FR ±30 deg, sum Y_q^2 == 4.0) eliminating 0-deg pinna pinch
-//  - Phase-intact 3D Left/Right Surround Arcs (SL/RL & SR/RR + subtle elevation) for (aL, aR):
-//      ZERO metallic Schroeder all-pass smearing, exact Parseval energy conservation, 100% unified OBR room!
-//  - Only 10 IFFTs per hop (down from 16): 7 horizontal Direct + 1 Center Direct clarity + 2 phase-intact Ambient!
+// WideStage v3 — Artifact-Free ERB-Smoothed, Zero-Subtraction Stereo Upmixer.
+// Supports TWO rendering architectures cleanly from the same zero-alloc core:
+//   1. Direct 3OA (`process`): Continuous 3OA sphere with max-rE order damping on
+//      low-coherence bins + Parseval frontal vocal bloom + phase-intact 3D surround arcs.
+//   2. Discrete 7.1 -> OBR (`processToWin71`): Stationary 7.1 virtual speakers
+//      {FL +30, FR -30, C 0, LFE, RL +135, RR -135, SL +90, SR -90} via constant-power
+//      VBAP + phase-intact surround channels -> exact OBR ITU 7.1 binaural rendering!
+//
+// Zero-artifact guarantees:
+//   - ERB-band triangular frequency smoothing + 18 ms / 45 ms temporal covariance smoothing
+//   - ZERO subtractive residual cancellation (`L - c*sPar` removed -> eliminates watery
+//     gurgling / circling musical noise completely!); ambient uses unmodified phase of L & R
+//     via smooth Parseval-exact masks: wDir = sqrt(2*cDir/(1+cDir)), mAmb = sqrt(1 - cDir)
+//   - Finite-slope pan curve sin(pi/2 * |u|) at u=0 (zero near-center angular jitter!)
 class WideStage3OAUpmixer {
 public:
     static constexpr int kNumSH = 16;
@@ -26,15 +32,18 @@ public:
     int latencySamples() const noexcept { return algoLatency_; }
     LatencyMode latencyMode() const noexcept { return latencyMode_; }
 
-    // Processes `numSamples` stereo input (high-passed if LR4 enabled) into two
-    // 16-channel ACN/SN3D 3OA beds:
-    //   outAmbientSH[16] -> OBR Group 0 (unified active room profile: Ambient / Reverberant / Direct)
-    //   outDirectSH[16]  -> OBR Group 1 (Direct anechoic polish: subtle vocal clarity & optional hall trim)
-    // Also updates 16-sector 360 deg radar energy (linear RMS) if `radarOut16 != nullptr`.
+    // Mode 1: Direct 3OA continuous sphere output (outAmbientSH[16] + outDirectSH[16]).
     void process(const float* inL, const float* inR,
                  float* const* outAmbientSH, float* const* outDirectSH,
                  int numSamples, const SpatialParams& params,
                  float* radarOut16 = nullptr) noexcept;
+
+    // Mode 2: Discrete Windows 7.1 speaker output {FL, FR, C, LFE(0), RL, RR, SL, SR}
+    // ready for exact OBR 7.1 (kLayout7_1_0_ch) binaural rendering or 7.1 speaker output!
+    void processToWin71(const float* inL, const float* inR,
+                        float* const* outWin8, int numSamples,
+                        const SpatialParams& params,
+                        float* radarOut16 = nullptr) noexcept;
 
     // Exact horizontal (el=0) 3OA ACN/SN3D weights (matches obr::AmbisonicEncoder bit-for-bit).
     static void computeHorizontalSH3(float azimuthRad, float outSH[kNumSH]) noexcept;
@@ -47,7 +56,9 @@ public:
 
 private:
     void buildWindows();
-    void processFrame(const SpatialParams& params) noexcept;
+    void updateErbCovariance() noexcept;
+    void processFrame3OA(const SpatialParams& params) noexcept;
+    void processFrame71(const SpatialParams& params) noexcept;
 
     double sampleRate_ = 48000.0;
     LatencyMode latencyMode_ = LatencyMode::MusicBalanced;
@@ -59,24 +70,21 @@ private:
 
     RealFFT fft_;
     std::vector<float> winAna_;
-    std::vector<float> winSyn_;  // length = synSize_ (applied on [synOffset_ .. fftSize_-1])
+    std::vector<float> winSyn_;
 
     // Sliding input buffers (length = fftSize_)
     std::vector<float> inRingL_;
     std::vector<float> inRingR_;
     int inFill_ = 0;
 
-    // 7 unique horizontal SH bases: ACN 0, 1, 3, 4, 8, 9, 15
-    // (ACN 6 = -0.5*ACN0, ACN 11 = -sqrt(3/8)*ACN1, ACN 13 = -sqrt(3/8)*ACN3)
+    // 7 unique horizontal SH bases (3OA) OR 7 discrete speakers {FL,FR,C,RL,RR,SL,SR} (7.1)
     static constexpr int kNumUniqueHoriz = 7;
 
-    // Overlap-add buffers (length = synSize_ each)
     std::array<std::vector<float>, kNumUniqueHoriz> olaAmb_;
     std::vector<float> olaCenterDir_;
     std::vector<float> olaDiffL_;
     std::vector<float> olaDiffR_;
 
-    // Ready output FIFO queues
     int outCap_ = 2048;
     int outAvail_ = 0;
     std::array<std::vector<float>, kNumUniqueHoriz> fifoAmb_;
@@ -93,7 +101,8 @@ private:
     std::vector<float> specDiffL_;
     std::vector<float> specDiffR_;
 
-    // Smoothed per-bin spatial covariance (length = fftSize_/2 + 1)
+    // ERB-smoothed per-bin spatial covariance (length = fftSize_/2 + 1)
+    std::vector<int> erbRadius_;
     std::vector<float> covLL_;
     std::vector<float> covRR_;
     std::vector<float> covLRRe_;
@@ -101,8 +110,8 @@ private:
     std::vector<float> smRR_;
     std::vector<float> smLRRe_;
 
-    float atkAlpha_ = 0.55f;
-    float relAlpha_ = 0.20f;
+    float atkAlpha_ = 0.14f;
+    float relAlpha_ = 0.06f;
 
     // Precomputed Parseval-normalized frontal vocal bloom (k=0.35)
     float bloomFull_[kNumSH] = {};

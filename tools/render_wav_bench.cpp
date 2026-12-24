@@ -168,11 +168,11 @@ int main(int argc, char** argv) {
     p.latencyMode = LatencyMode::VideoLowLatency; p.stretchMaxDeg = 90.0f;
     renderPreset(dir + "/03_widestage_90_video.wav", sr, inL, inR, p);
 
-    p.latencyMode = LatencyMode::MusicBalanced; p.stretchMaxDeg = 135.0f; p.rearAirDb = 1.0f;
+    p.latencyMode = LatencyMode::MusicBalanced; p.stretchMaxDeg = 135.0f; p.rearAirDb = 0.0f;
     renderPreset(dir + "/04_widestage_135_full.wav", sr, inL, inR, p);
 
-    p.stretchMaxDeg = 30.0f; p.rearAirDb = 0.0f; p.diffuseAmbientSend = 0.25f;
-    renderPreset(dir + "/05_widestage_30_hall.wav", sr, inL, inR, p);
+    p.engineMode = EngineMode::WideStage71OBR; p.stretchMaxDeg = 135.0f;
+    renderPreset(dir + "/05_widestage_71obr_135.wav", sr, inL, inR, p);
 
 #ifdef SPATIALSTAGE_INTERNAL_AB_BENCH
     p.engineMode = EngineMode::EaryRef; p.stretchMaxDeg = 135.0f;

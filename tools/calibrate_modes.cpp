@@ -107,7 +107,7 @@ static double measureModeLufs(const std::vector<float>& L, const std::vector<flo
     SpatialEngine eng;
     eng.prepare(48000);
     // Zero out internal mode trims to measure raw uncalibrated gain
-    for (int m = 0; m < 3; ++m)
+    for (int m = 0; m < 4; ++m)
         for (int r = 0; r < 3; ++r)
             eng.setModeCalibrationDb(static_cast<EngineMode>(m), static_cast<RoomProfile>(r), 0.0f);
     eng.publishParams(p);
@@ -134,18 +134,21 @@ int main() {
     std::printf("=== Multi-Genre Music-Spectrum Calibration (Dry = %.2f LUFS) ===\n", dryLufs);
 
     const char* roomNames[3] = {"Ambient", "Direct", "Reverberant"};
-    const char* modeNames[3] = {"WideStage3OA", "VirtualStereo20", "EaryRef"};
+    const char* modeNames[4] = {"WideStage3OA", "VirtualStereo20", "EaryRef", "WideStage71OBR"};
+    // +1.30 dB psychoacoustic binaural externalization loudness compensation vs in-head dry stereo
+    const double targetLufs = dryLufs + 1.30;
+    std::printf("  (Perceived headphone externalization target = %.2f LUFS = Dry + 1.30 dB)\n", targetLufs);
 
-    for (int m = 0; m < 3; ++m) {
+    for (int m = 0; m < 4; ++m) {
         for (int r = 0; r < 3; ++r) {
             SpatialParams p;
             p.spatialEnabled = true;
             p.engineMode = static_cast<EngineMode>(m);
             p.roomProfile = static_cast<RoomProfile>(r);
-            p.stretchMaxDeg = 90.0f;
+            p.stretchMaxDeg = 135.0f;
             const double wetLufs = measureModeLufs(L, R, p);
-            std::printf("  %-16s | %-11s -> raw=%.2f LUFS | recommended trim = %+.2f dB\n",
-                        modeNames[m], roomNames[r], wetLufs, dryLufs - wetLufs);
+            std::printf("  %-16s | %-11s -> raw=%.2f LUFS | trim(Dry)=%+.2f | trim(Dry+1.3)=%+.2f dB\n",
+                        modeNames[m], roomNames[r], wetLufs, dryLufs - wetLufs, targetLufs - wetLufs);
         }
     }
 

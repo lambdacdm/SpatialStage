@@ -1255,7 +1255,12 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
 
     ImGui::SameLine(0, dp(14));
     const ImVec2 pillPos = ImVec2(ImGui::GetCursorScreenPos().x, ImGui::GetCursorScreenPos().y + dp(4));
-    const char* modeTag = isNative ? "原生 7.1 直通" : (isHt ? "家庭影院多声道" : "3OA 立体声上混");
+    const char* modeTag = isNative ? "原生 7.1 直通"
+                        : (isHt ? "家庭影院多声道"
+                        : (config_.params.engineMode == EngineMode::WideStage71OBR ? "7.1 虚拟音箱 → OBR"
+                        : (config_.params.engineMode == EngineMode::EaryRef        ? "Eary 7.1 → OBR"
+                        : (config_.params.engineMode == EngineMode::VirtualStereo20 ? "2.0 虚拟监听"
+                                                                                    : "3OA 立体声上混"))));
     DrawStatusPill(dl, pillPos, modeTag, isNative ? kColGreen : kColCyan, dpiScale_);
 
     ImGui::SetCursorPos(ImVec2(padX + contentW - dp(196), dp(22)));
@@ -1354,7 +1359,26 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
     }
     if (upmixDisabled) ImGui::EndDisabled();
 
-    ImGui::Dummy(ImVec2(0, dp(12)));
+    ImGui::Dummy(ImVec2(0, dp(8)));
+
+    // 4-Way Render Architecture Selector right on main page for instant 1-click A/B comparison!
+    if (isNative) ImGui::BeginDisabled();
+    ImGui::SetCursorPosX(rightX);
+    ImGui::Text("上混与渲染架构（实时对比）");
+    ImGui::SetCursorPosX(rightX);
+    static constexpr EngineMode kUiEngMap[4] = {
+        EngineMode::WideStage3OA, EngineMode::WideStage71OBR, EngineMode::EaryRef, EngineMode::VirtualStereo20
+    };
+    const char* engLbls[4] = { "WideStage 3OA", "7.1 → OBR", "Eary 7.1", "2.0 监听" };
+    int uiEngIdx = 0;
+    for (int ei = 0; ei < 4; ++ei) if (config_.params.engineMode == kUiEngMap[ei]) uiEngIdx = ei;
+    if (DolbySegmented("##hero_eng_seg", engLbls, 4, &uiEngIdx, rightW, dp(30), dpiScale_)) {
+        config_.params.engineMode = kUiEngMap[uiEngIdx];
+        changed = true;
+    }
+    if (isNative) ImGui::EndDisabled();
+
+    ImGui::Dummy(ImVec2(0, dp(6)));
 
     if (isHt) ImGui::BeginDisabled();
     ImGui::SetCursorPosX(rightX);
@@ -1362,33 +1386,35 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
     ImGui::SetCursorPosX(rightX);
     const char* roomLbls[3] = { "音乐室 (推荐)", "无反射监听", "混响大厅" };
     int roomIdx = static_cast<int>(config_.params.roomProfile);
-    if (DolbySegmented("##room_seg", roomLbls, 3, &roomIdx, rightW, dp(32), dpiScale_)) {
+    if (DolbySegmented("##room_seg", roomLbls, 3, &roomIdx, rightW, dp(30), dpiScale_)) {
         config_.params.roomProfile = static_cast<RoomProfile>(roomIdx);
         config_.activePreset = PresetId::Custom;
         changed = true;
     }
     if (isHt) ImGui::EndDisabled();
 
-    ImGui::Dummy(ImVec2(0, dp(6)));
+    ImGui::Dummy(ImVec2(0, dp(5)));
 
-    if (upmixDisabled) ImGui::BeginDisabled();
+    const bool latDisabled = isNative || (config_.params.engineMode == EngineMode::VirtualStereo20) ||
+                             (config_.params.engineMode == EngineMode::EaryRef);
+    if (latDisabled) ImGui::BeginDisabled();
     ImGui::SetCursorPosX(rightX);
     ImGui::Text("延迟与解析模式");
     ImGui::SetCursorPosX(rightX);
     const char* latLbls[3] = { "低延迟 2.7ms", "音乐平衡", "高解析 2048" };
     int latIdx = static_cast<int>(config_.params.latencyMode);
-    if (DolbySegmented("##lat_seg", latLbls, 3, &latIdx, rightW, dp(32), dpiScale_)) {
+    if (DolbySegmented("##lat_seg", latLbls, 3, &latIdx, rightW, dp(30), dpiScale_)) {
         config_.params.latencyMode = static_cast<LatencyMode>(latIdx);
         config_.activePreset = PresetId::Custom;
         changed = true;
     }
-    if (upmixDisabled) ImGui::EndDisabled();
+    if (latDisabled) ImGui::EndDisabled();
 
-    ImGui::Dummy(ImVec2(0, dp(16)));
+    ImGui::Dummy(ImVec2(0, dp(10)));
 
     const ImVec2 divP = ImGui::GetCursorScreenPos();
     dl->AddLine(ImVec2(divP.x, divP.y), ImVec2(divP.x + rightW, divP.y), kColHairline, 1.0f);
-    ImGui::Dummy(ImVec2(0, dp(14)));
+    ImGui::Dummy(ImVec2(0, dp(10)));
 
     const float halfW = rightW * 0.5f;
     ImGui::SetCursorPosX(rightX);
@@ -1802,17 +1828,16 @@ void SpatialStageApp::renderPageAdvanced(float width, float height) {
     ImGui::SetCursorPos(ImVec2(padX, colY));
     ImGui::BeginGroup();
 
-    const char* engItems[] = { "WideStage 3OA", "2.0 虚拟监听", "Eary Ref (对比)" };
-#ifndef SPATIALSTAGE_INTERNAL_AB_BENCH
-    const int engCount = 2;
-#else
-    const int engCount = 3;
-#endif
-    int engIdx = static_cast<int>(config_.params.engineMode);
+    static constexpr EngineMode kAdvEngMap[4] = {
+        EngineMode::WideStage3OA, EngineMode::WideStage71OBR, EngineMode::EaryRef, EngineMode::VirtualStereo20
+    };
+    const char* engItems[] = { "WideStage 3OA", "7.1 → OBR", "Eary 7.1", "2.0 监听" };
+    int engIdx = 0;
+    for (int ei = 0; ei < 4; ++ei) if (config_.params.engineMode == kAdvEngMap[ei]) engIdx = ei;
     ImGui::Text("核心上混引擎");
     ImGui::SetCursorPosX(padX);
-    if (DolbySegmented("##adv_eng", engItems, engCount, &engIdx, leftW, dp(30), dpiScale_)) {
-        config_.params.engineMode = static_cast<EngineMode>(engIdx);
+    if (DolbySegmented("##adv_eng", engItems, 4, &engIdx, leftW, dp(30), dpiScale_)) {
+        config_.params.engineMode = kAdvEngMap[engIdx];
         changed = true;
     }
 
@@ -1842,13 +1867,14 @@ void SpatialStageApp::renderPageAdvanced(float width, float height) {
         }
     };
 
-    const bool upmixNa = isNative || (config_.params.engineMode != EngineMode::WideStage3OA);
+    const bool upmixNa = isNative || (config_.params.engineMode != EngineMode::WideStage3OA &&
+                                      config_.params.engineMode != EngineMode::WideStage71OBR);
     if (upmixNa) ImGui::BeginDisabled();
     advSlider("人声中置直达润饰", &config_.params.vocalDirectMix, 0.0f, 1.0f, 0.20f, "%.0f%%", true);
     advSlider("虚拟房间融合度（统一声场）", &config_.params.diffuseAmbientSend, 0.0f, 1.0f, 1.00f, "%.0f%%", true);
     advSlider("3D 垂直高度感", &config_.params.heightAmount, 0.0f, 1.0f, 0.75f, "%.0f%%", true);
     advSlider("后方空气感补偿（>105°）", &config_.params.rearAirDb, 0.0f, 1.5f, 0.0f, "+%.2f dB", false);
-    advSlider("展开非线性曲率 γ", &config_.params.stretchCurve, 0.50f, 1.50f, 0.72f, "%.2f", false);
+    advSlider("展开非线性曲率 γ", &config_.params.stretchCurve, 0.50f, 1.50f, 1.00f, "%.2f", false);
 
     ImGui::Dummy(ImVec2(0, dp(4)));
     ImGui::SetCursorPosX(padX);

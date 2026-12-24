@@ -76,14 +76,16 @@ private:
 #endif
 
     // Static mode calibration table [EngineMode][RoomProfile] in dB
-    // Empirically calibrated by calibrate_modes.exe on multi-genre IEC music spectrum (BS.1770 LUFS).
-    float modeTrimDb_[3][3] = {
+    // Empirically calibrated by calibrate_modes.exe (BS.1770 LUFS + +1.30 dB binaural externalization match
+    // so enabling spatial NEVER drops perceived loudness vs in-head Dry stereo!).
+    float modeTrimDb_[4][3] = {
         // Ambient, Direct, Reverberant
-        { -0.11f, -0.07f, -1.83f }, // WideStage3OA v2
-        {  0.47f,  0.49f, -1.61f }, // VirtualStereo20
-        { -3.50f, -3.45f, -5.35f }, // EaryRef (matched to real pop music loudness so A/B is fair!)
+        {  1.30f,  1.36f, -0.35f }, // 0: WideStage3OA v3
+        {  1.77f,  1.79f, -0.31f }, // 1: VirtualStereo20
+        { -1.75f, -1.68f, -3.45f }, // 2: EaryRef (Eary 7.1 -> OBR)
+        { -1.34f, -1.25f, -2.99f }, // 3: WideStage71OBR (ERB-PCA 7.1 -> OBR)
     };
-    float nativeSurroundTrimDb_[3] = { 0.47f, 0.49f, -1.61f };
+    float nativeSurroundTrimDb_[3] = { 1.77f, 1.79f, -0.31f };
 
     // Sticky 2.0 vs 5.1/7.1 detector state
     bool detectedNativeSurround_ = false;
