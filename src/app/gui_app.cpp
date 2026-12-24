@@ -288,7 +288,25 @@ void SpatialStageApp::controlWorkerMain() {
                 devBatch.swap(pendingDevEvents_);
             }
             bool needRefresh = devBatch.empty(); // e.g. power resume sets devicesDirty_ directly
-            const auto now = std::chrono::steady_clock::now();
+            // Auto-clear any stale "no loopback signal" warning as soon as live audio flows through the bridge!
+    if (uiSnap_.audioInitialized && !uiSnap_.preflight.virtualSinkPassesAudio && bridge_.isRunning() &&
+        engine_.meters().inRmsDb.load(std::memory_order_relaxed) > -72.0f) {
+        uiSnap_.preflight.virtualSinkPassesAudio = true;
+        postControlTask([this]() {
+            if (!wPreflight_.virtualSinkPassesAudio) {
+                wPreflight_.virtualSinkPassesAudio = true;
+                for (auto& ep : wEndpoints_) {
+                    if (ep.id == wActiveVirtualId_) {
+                        ep.loopbackProbed = true;
+                        ep.loopbackVerified = true;
+                    }
+                }
+                publishSnapshotFromWorker();
+            }
+        });
+    }
+
+    const auto now = std::chrono::steady_clock::now();
             for (const auto& ev : devBatch) {
                 if (ev.second == 2 && now < wSuppressSelfDefaultUntil_) continue;
                 if (ev.second == 2 && wGlobalModeRunning_ && ev.first == wActiveVirtualId_) continue;
@@ -417,8 +435,14 @@ void SpatialStageApp::workerRefreshEndpoints(bool restartBridgeIfChanged, bool p
     if (!virtHealthy && !probeAllVirtualSinks) {
         std::wstring chosen = AudioDeviceManager::chooseBestVirtualSink(wEndpoints_);
         if (!chosen.empty()) {
-            nextVirt = chosen;
-            wPreferredVirtualId_ = chosen;
+            const auto* chosenEp = findById(chosen);
+            const bool chosenVerified = (chosenEp && chosenEp->loopbackVerified);
+            // Only replace the user's saved virtual sink if the candidate actually passes loopback
+            // (or if the saved sink no longer exists at all).
+            if (chosenVerified || nextVirt.empty() || !findById(nextVirt)) {
+                nextVirt = chosen;
+                wPreferredVirtualId_ = chosen;
+            }
         }
     }
 
@@ -479,7 +503,8 @@ void SpatialStageApp::workerRefreshEndpoints(bool restartBridgeIfChanged, bool p
         std::lock_guard<std::mutex> lk(prefSyncMu_);
         syncedVirtualId_ = wPreferredVirtualId_;
         syncedPhysicalId_ = wPreferredPhysicalId_;
-        syncedGlobalMode_ = wGlobalModeRunning_;
+        // During initial startup (before workerSetGlobalSpatialMode runs), preserve saved globalSpatialMode!
+        syncedGlobalMode_ = wAudioInitialized_ ? wGlobalModeRunning_ : wStartInGlobalMode_;
         syncedForceHeadphones_ = forceHp;
         prefSyncDirty_ = true;
     }
@@ -553,6 +578,27 @@ void SpatialStageApp::workerHandleNewSession(uint32_t pid, const std::wstring& e
 
 bool SpatialStageApp::workerSetGlobalSpatialMode(bool enable, bool showOsd) {
     if (enable) {
+        if (!wActiveVirtualId_.empty() && !wPreflight_.virtualSinkPassesAudio) {
+            // Re-verify live signal or re-probe on demand (handles virtual router started after app launch!)
+            bool passes = (bridge_.isRunning() &&
+                           engine_.meters().inRmsDb.load(std::memory_order_relaxed) > -72.0f);
+            bool postVol = wPreflight_.virtualSinkIsPostVolume;
+            if (!passes) {
+                AudioDeviceManager::probeVirtualSinkLoopback(wActiveVirtualId_, &passes, &postVol);
+            }
+            if (passes) {
+                wPreflight_.virtualSinkPassesAudio = true;
+                wPreflight_.virtualSinkIsPostVolume = postVol;
+                for (auto& ep : wEndpoints_) {
+                    if (ep.id == wActiveVirtualId_) {
+                        ep.loopbackProbed = true;
+                        ep.loopbackVerified = true;
+                        ep.loopbackIsPostVolume = postVol;
+                    }
+                }
+                publishSnapshotFromWorker();
+            }
+        }
         if (wActiveVirtualId_.empty() || wActivePhysicalId_.empty() || !wPreflight_.virtualSinkPassesAudio) {
             wStatusToastMsg_ = "当前虚拟通道无回环信号，请先在设备列表中选择有效虚拟通道。";
             publishSnapshotFromWorker();
@@ -771,6 +817,24 @@ void SpatialStageApp::tickPeriodic(bool windowVisible) {
         for (const auto& o : toShow) {
             if (config_.osdEnabled) osd_.showToast(o.title, o.sub, o.active);
         }
+    }
+
+    // Auto-clear any stale "no loopback signal" warning as soon as live audio flows through the bridge!
+    if (uiSnap_.audioInitialized && !uiSnap_.preflight.virtualSinkPassesAudio && bridge_.isRunning() &&
+        engine_.meters().inRmsDb.load(std::memory_order_relaxed) > -72.0f) {
+        uiSnap_.preflight.virtualSinkPassesAudio = true;
+        postControlTask([this]() {
+            if (!wPreflight_.virtualSinkPassesAudio) {
+                wPreflight_.virtualSinkPassesAudio = true;
+                for (auto& ep : wEndpoints_) {
+                    if (ep.id == wActiveVirtualId_) {
+                        ep.loopbackProbed = true;
+                        ep.loopbackVerified = true;
+                    }
+                }
+                publishSnapshotFromWorker();
+            }
+        });
     }
 
     const auto now = std::chrono::steady_clock::now();
@@ -1250,8 +1314,10 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
 
     const float padX = dp(28.0f);
     const float contentW = width - padX * 2.0f;
+    const bool compact = (height < dp(560.0f));
+    const float topY = compact ? dp(12.0f) : dp(18.0f);
 
-    ImGui::SetCursorPos(ImVec2(padX, dp(20)));
+    ImGui::SetCursorPos(ImVec2(padX, topY));
     ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, 22.0f);
     ImGui::Text("%s", ConfigStore::presetDisplayName(config_.activePreset));
     ImGui::PopFont();
@@ -1266,7 +1332,7 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
                                                                                     : "3OA 立体声上混"))));
     DrawStatusPill(dl, pillPos, modeTag, isNative ? kColGreen : kColCyan, dpiScale_);
 
-    ImGui::SetCursorPos(ImVec2(padX + contentW - dp(196), dp(22)));
+    ImGui::SetCursorPos(ImVec2(padX + contentW - dp(196), topY + dp(2)));
     bool gm = uiSnap_.globalModeRunning;
     if (DolbyToggle("##hero_global", &gm, "全局接管：已开启", "一键全局接管", dpiScale_)) {
         requestGlobalSpatialMode(gm, true);
@@ -1275,19 +1341,19 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
         ImGui::SetTooltip("开启后，浏览器/播放器/游戏将全部自动进入空间环绕声（微信/Discord/REAPER 自动直通保护）；\n关闭或退出软件时自动还原系统默认设备。");
     }
 
-    const float bodyY = dp(68.0f);
+    const float bodyY = compact ? dp(54.0f) : dp(64.0f);
     const float leftW = std::clamp(contentW * 0.44f, dp(270), dp(350));
     const float rightX = padX + leftW + dp(28);
     const float rightW = std::max(dp(260), contentW - leftW - dp(28));
 
-    const float radarDiam = std::clamp(std::min(leftW - dp(12), height - dp(156)), dp(205), dp(264));
-    ImGui::SetCursorPos(ImVec2(padX + (leftW - radarDiam) * 0.5f, bodyY + dp(6)));
+    const float radarDiam = std::clamp(std::min(leftW - dp(12), height - bodyY - dp(72)), dp(185), dp(264));
+    ImGui::SetCursorPos(ImVec2(padX + (leftW - radarDiam) * 0.5f, bodyY + dp(4)));
     drawSpatialRadar(radarDiam);
 
     const float pillW = std::min(leftW, dp(312));
-    const float pillH = dp(34);
+    const float pillH = dp(32);
     const float pillX = padX + (leftW - pillW) * 0.5f;
-    const float pillY = bodyY + radarDiam + dp(18);
+    const float pillY = bodyY + radarDiam + dp(14);
     ImGui::SetCursorPos(ImVec2(pillX, pillY));
     const ImVec2 tp0 = ImGui::GetCursorScreenPos();
     dl->AddRectFilled(tp0, ImVec2(tp0.x + pillW, tp0.y + pillH), kColGlassBg, dp(8));
@@ -1318,7 +1384,12 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
 
     bool changed = false;
     const bool upmixDisabled = isNative || (config_.params.engineMode == EngineMode::VirtualStereo20);
-    ImGui::SetCursorPos(ImVec2(rightX, bodyY + dp(8)));
+    const float segH = compact ? dp(26.0f) : dp(29.0f);
+    const float gapSm = compact ? dp(3.0f) : dp(6.0f);
+    const float gapMd = compact ? dp(5.0f) : dp(8.0f);
+
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(dp(10), compact ? dp(4) : dp(6)));
+    ImGui::SetCursorPos(ImVec2(rightX, bodyY + dp(4)));
     ImGui::BeginGroup();
 
     if (upmixDisabled) ImGui::BeginDisabled();
@@ -1355,7 +1426,7 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
     ImGui::TextDisabled("135° 推荐甜点");
     ImGui::PopFont();
 
-    ImGui::Dummy(ImVec2(0, dp(10)));
+    ImGui::Dummy(ImVec2(0, gapMd));
 
     const bool ambDisabled = upmixDisabled || (config_.params.engineMode == EngineMode::EaryRef);
     if (!upmixDisabled && ambDisabled) ImGui::BeginDisabled();
@@ -1383,7 +1454,7 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
     }
     if (upmixDisabled) ImGui::EndDisabled();
 
-    ImGui::Dummy(ImVec2(0, dp(8)));
+    ImGui::Dummy(ImVec2(0, gapSm));
 
     // 4-Way Render Architecture Selector right on main page for instant 1-click A/B comparison!
     if (isNative) ImGui::BeginDisabled();
@@ -1396,13 +1467,13 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
     const char* engLbls[4] = { "WideStage 3OA", "7.1 → OBR", "Eary 7.1", "2.0 监听" };
     int uiEngIdx = 0;
     for (int ei = 0; ei < 4; ++ei) if (config_.params.engineMode == kUiEngMap[ei]) uiEngIdx = ei;
-    if (DolbySegmented("##hero_eng_seg", engLbls, 4, &uiEngIdx, rightW, dp(30), dpiScale_)) {
+    if (DolbySegmented("##hero_eng_seg", engLbls, 4, &uiEngIdx, rightW, segH, dpiScale_)) {
         config_.params.engineMode = kUiEngMap[uiEngIdx];
         changed = true;
     }
     if (isNative) ImGui::EndDisabled();
 
-    ImGui::Dummy(ImVec2(0, dp(6)));
+    ImGui::Dummy(ImVec2(0, gapSm));
 
     if (isHt) ImGui::BeginDisabled();
     ImGui::SetCursorPosX(rightX);
@@ -1410,14 +1481,14 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
     ImGui::SetCursorPosX(rightX);
     const char* roomLbls[3] = { "音乐室 (推荐)", "无反射监听", "混响大厅" };
     int roomIdx = static_cast<int>(config_.params.roomProfile);
-    if (DolbySegmented("##room_seg", roomLbls, 3, &roomIdx, rightW, dp(30), dpiScale_)) {
+    if (DolbySegmented("##room_seg", roomLbls, 3, &roomIdx, rightW, segH, dpiScale_)) {
         config_.params.roomProfile = static_cast<RoomProfile>(roomIdx);
         config_.activePreset = PresetId::Custom;
         changed = true;
     }
     if (isHt) ImGui::EndDisabled();
 
-    ImGui::Dummy(ImVec2(0, dp(5)));
+    ImGui::Dummy(ImVec2(0, gapSm));
 
     const bool latDisabled = isNative || (config_.params.engineMode == EngineMode::VirtualStereo20) ||
                              (config_.params.engineMode == EngineMode::EaryRef);
@@ -1427,18 +1498,18 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
     ImGui::SetCursorPosX(rightX);
     const char* latLbls[3] = { "低延迟 9.3ms", "音乐平衡", "高解析 2048" };
     int latIdx = static_cast<int>(config_.params.latencyMode);
-    if (DolbySegmented("##lat_seg", latLbls, 3, &latIdx, rightW, dp(30), dpiScale_)) {
+    if (DolbySegmented("##lat_seg", latLbls, 3, &latIdx, rightW, segH, dpiScale_)) {
         config_.params.latencyMode = static_cast<LatencyMode>(latIdx);
         config_.activePreset = PresetId::Custom;
         changed = true;
     }
     if (latDisabled) ImGui::EndDisabled();
 
-    ImGui::Dummy(ImVec2(0, dp(10)));
+    ImGui::Dummy(ImVec2(0, gapMd));
 
     const ImVec2 divP = ImGui::GetCursorScreenPos();
     dl->AddLine(ImVec2(divP.x, divP.y), ImVec2(divP.x + rightW, divP.y), kColHairline, 1.0f);
-    ImGui::Dummy(ImVec2(0, dp(10)));
+    ImGui::Dummy(ImVec2(0, gapMd));
 
     const float halfW = rightW * 0.5f;
     ImGui::SetCursorPosX(rightX);
@@ -1474,6 +1545,7 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
     }
 
     ImGui::EndGroup();
+    ImGui::PopStyleVar();
 
     if (changed) pushParamsAndSave(false);
     ImGui::EndChild();

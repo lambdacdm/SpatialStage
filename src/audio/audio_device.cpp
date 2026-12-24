@@ -342,32 +342,49 @@ bool AudioDeviceManager::probeVirtualSinkLoopback(const std::wstring& endpointId
 
     float maxAbsAt100 = 0.0f;
     float maxAbsAt50 = 0.0f;
+    ULONGLONG firstNonZeroMs = 0;
     if (SUCCEEDED(hrR) && SUCCEEDED(hrC) && isFloat &&
         SUCCEEDED(renClient->GetService(IID_PPV_ARGS(&renSvc))) &&
         SUCCEEDED(capClient->GetService(IID_PPV_ARGS(&capSvc)))) {
         UINT32 bufF = 0;
         renClient->GetBufferSize(&bufF);
+
+        HANDLE hTimer = CreateWaitableTimerExW(nullptr, nullptr,
+                                               CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+        LARGE_INTEGER due2ms{};
+        due2ms.QuadPart = -20000LL; // 2 ms high-res wait (avoids 15.6 ms Sleep(4) quantum!)
+
+        uint64_t samplePos = 0;
+        auto fillRender = [&]() {
+            UINT32 pad = 0;
+            if (SUCCEEDED(renClient->GetCurrentPadding(&pad)) && pad < bufF) {
+                const UINT32 avail = bufF - pad;
+                BYTE* p = nullptr;
+                if (avail > 0 && SUCCEEDED(renSvc->GetBuffer(avail, &p)) && p) {
+                    float* dst = reinterpret_cast<float*>(p);
+                    for (UINT32 i = 0; i < avail; ++i) {
+                        // Inaudible -50.5 dBFS 440 Hz probe tone
+                        const float s = 0.003f * std::sin(6.283185307f * 440.0f * static_cast<float>(samplePos++) / static_cast<float>(sr));
+                        for (int c = 0; c < nCh; ++c) dst[i * nCh + c] = (c < 2) ? s : 0.0f;
+                    }
+                    renSvc->ReleaseBuffer(avail, 0);
+                }
+            }
+        };
+
+        // Pre-fill render buffer BEFORE Start() to save ~22 ms of initial pipeline delay
+        fillRender();
         renClient->Start();
         capClient->Start();
 
-        uint64_t samplePos = 0;
-        auto runSlice = [&](int ms, float& maxAbs) {
+        auto runSlice = [&](int maxMs, float& maxAbs, bool earlyExitOnSignal, ULONGLONG* outFirstMs) {
             const ULONGLONG t0 = GetTickCount64();
-            while (GetTickCount64() - t0 < static_cast<ULONGLONG>(ms)) {
-                UINT32 pad = 0;
-                if (SUCCEEDED(renClient->GetCurrentPadding(&pad)) && pad < bufF) {
-                    const UINT32 avail = bufF - pad;
-                    BYTE* p = nullptr;
-                    if (SUCCEEDED(renSvc->GetBuffer(avail, &p)) && p) {
-                        float* dst = reinterpret_cast<float*>(p);
-                        for (UINT32 i = 0; i < avail; ++i) {
-                            // Practically inaudible -54 dBFS 440 Hz tone
-                            const float s = 0.002f * std::sin(6.283185307f * 440.0f * static_cast<float>(samplePos++) / static_cast<float>(sr));
-                            for (int c = 0; c < nCh; ++c) dst[i * nCh + c] = (c < 2) ? s : 0.0f;
-                        }
-                        renSvc->ReleaseBuffer(avail, 0);
-                    }
-                }
+            while (true) {
+                const ULONGLONG el = GetTickCount64() - t0;
+                if (el >= static_cast<ULONGLONG>(maxMs)) break;
+
+                fillRender();
+
                 UINT32 pkt = 0;
                 while (SUCCEEDED(capSvc->GetNextPacketSize(&pkt)) && pkt > 0) {
                     BYTE* data = nullptr;
@@ -381,31 +398,45 @@ bool AudioDeviceManager::probeVirtualSinkLoopback(const std::wstring& endpointId
                                 const float a = std::abs(src[k]);
                                 if (a > maxAbs) maxAbs = a;
                             }
+                            if (outFirstMs && *outFirstMs == 0 && maxAbs > 0.0005f) {
+                                *outFirstMs = el;
+                            }
                         }
                         capSvc->ReleaseBuffer(nf);
                     } else {
                         break;
                     }
                 }
-                Sleep(4);
+                if (earlyExitOnSignal && maxAbs > 0.0005f) break;
+
+                if (hTimer) {
+                    SetWaitableTimer(hTimer, &due2ms, 0, nullptr, nullptr, FALSE);
+                    WaitForSingleObject(hTimer, 5);
+                } else {
+                    Sleep(2);
+                }
             }
         };
 
-        // Pass 1: verify audio actually comes back on loopback (~90 ms)
-        runSlice(95, maxAbsAt100);
+        // Pass 1: verify audio actually comes back on loopback.
+        // Voicemeeter VAIO loopback pipe has ~93-110 ms startup latency; 260 ms ceiling gives >2.3x
+        // margin while early-exiting immediately (~90-110 ms) on healthy sinks!
+        runSlice(260, maxAbsAt100, true, &firstNonZeroMs);
 
-        // Pass 2 (only if requested & audio passed): check pre-volume vs post-volume at 50% (~55 ms)
+        // Pass 2 (only if requested & audio passed): check pre-volume vs post-volume at 50%.
+        // Drain measured pipe latency + 45 ms so old 100%-volume buffered audio flushes cleanly.
         if (outIsPostVolume && maxAbsAt100 > 0.0005f && haveVol) {
             epVol->SetMasterVolumeLevelScalar(0.5f, &kVolMirrorEventContext);
-            // Drain 30 ms of old 100% buffer first
+            const int drainMs = std::clamp(static_cast<int>(firstNonZeroMs) + 45, 70, 200);
             float dummy = 0.0f;
-            runSlice(35, dummy);
-            runSlice(55, maxAbsAt50);
+            runSlice(drainMs, dummy, false, nullptr);
+            runSlice(65, maxAbsAt50, false, nullptr);
             *outIsPostVolume = (maxAbsAt50 < maxAbsAt100 * 0.75f);
         }
 
         capClient->Stop();
         renClient->Stop();
+        if (hTimer) CloseHandle(hTimer);
     }
 
     if (haveVol) {
@@ -449,13 +480,15 @@ std::wstring AudioDeviceManager::chooseBestVirtualSink(std::vector<AudioEndpoint
     for (const auto& c : cands) {
         auto& ep = endpoints[c.idx];
         if (fallbackId.empty()) fallbackId = ep.id;
-        bool passes = false;
-        bool postVol = false;
-        probeVirtualSinkLoopback(ep.id, &passes, &postVol);
-        ep.loopbackProbed = true;
-        ep.loopbackVerified = passes;
-        ep.loopbackIsPostVolume = postVol;
-        if (passes) {
+        if (!ep.loopbackProbed) {
+            bool passes = false;
+            bool postVol = false;
+            probeVirtualSinkLoopback(ep.id, &passes, &postVol);
+            ep.loopbackProbed = true;
+            ep.loopbackVerified = passes;
+            ep.loopbackIsPostVolume = postVol;
+        }
+        if (ep.loopbackVerified) {
             return ep.id;
         }
     }
