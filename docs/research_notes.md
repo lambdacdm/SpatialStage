@@ -1,6 +1,7 @@
 # SpatialStage — 耳机实时空间音频虚拟化 技术调研与实证档案
 
 > **用途**：本项目的前期技术调研全量归档（供后续架构定型与工程开发直接查阅）。所有源码结论、二进制滤镜数值与论文数据均经过一手仓库源码、Git 提交历史、WAV 二进制解析及论文原文核实。
+> **最新续篇（第一性原理完整科研报告 FP9）**：见 [first_principles_research.md](./first_principles_research.md)（2026-12-24，含 OBR 三房间物理全图谱、心理声学铁律、用户 8 首真实曲目协方差剖析、低延迟滤波器组混叠证明、5 大范式横评与消融实验）。
 > **创建日期**：2026-12-23
 > **本地开发环境核实**：Windows x64 | MSVC 19.44 (`C:\BuildTools`) | Windows SDK `10.0.26100.0` | CMake + Ninja (`C:\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake`) | 本地物理耳机：`SMSL USB AUDIO | 耳机` | 本地已装虚拟音频驱动：`VB-Audio Matrix VAIO`、`VB-Audio Voicemeeter VAIO`、`EqualizerAPO`。
 
