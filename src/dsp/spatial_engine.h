@@ -82,10 +82,10 @@ private:
     //     binaural externalization match so switching surround ON/OFF or between engines stays level-matched.
     float modeTrimDb_[4][3] = {
         // Ambient, Direct, Reverberant
-        {  2.50f,  2.56f,  0.57f }, // 0: WideStage3OA v6 (MVDR center-first zero-vocal-tearing + 16x STFT!)
+        {  1.75f,  1.82f, -0.13f }, // 0: WideStage3OA v7 (Pareto Hann16x + C^1 MVDR + sym side recovery)
         {  0.00f,  0.02f, -2.08f }, // 1: VirtualStereo20 (exact real-music Dry 0.0 dB match!)
         { -4.15f, -4.05f, -5.65f }, // 2: EaryRef (100% faithful Eary 7.1 -> OBR, real-music matched!)
-        {  1.65f,  1.72f, -0.19f }, // 3: WideStage71OBR v6 (MVDR center-first 7.1 -> OBR + 16x STFT!)
+        {  1.05f,  1.11f, -0.77f }, // 3: WideStage71OBR v7 (Pareto Hann16x + C^1 MVDR + SH-norm VBAP)
     };
     float nativeSurroundTrimDb_[3] = { 1.62f, 1.64f, -0.46f };
 

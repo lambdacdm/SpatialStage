@@ -157,6 +157,7 @@ int main(int argc, char** argv) {
 
     const std::string dir = argv[2];
     const float ambOverride = (argc >= 4) ? static_cast<float>(std::atof(argv[3])) : 1.0f;
+    const float deg90Override = (argc >= 5) ? static_cast<float>(std::atof(argv[4])) : 90.0f;
     writeWavFloat32(dir + "/01_dry.wav", sr, inL, inR);
 
     SpatialParams p;
@@ -164,7 +165,7 @@ int main(int argc, char** argv) {
     p.roomProfile = RoomProfile::Ambient;
     p.ambienceAmount = ambOverride;
 
-    p.engineMode = EngineMode::WideStage3OA; p.latencyMode = LatencyMode::MusicBalanced; p.stretchMaxDeg = 90.0f;
+    p.engineMode = EngineMode::WideStage3OA; p.latencyMode = LatencyMode::MusicBalanced; p.stretchMaxDeg = deg90Override;
     renderPreset(dir + "/02_widestage_90_music.wav", sr, inL, inR, p);
 
     p.latencyMode = LatencyMode::VideoLowLatency; p.stretchMaxDeg = 90.0f;

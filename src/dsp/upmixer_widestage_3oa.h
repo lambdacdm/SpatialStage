@@ -54,6 +54,10 @@ public:
     // Exact Parseval-normalized (sum_q Y_q^2 == 4.0) frontal vocal bloom (C + ±30 deg).
     static void computeCenterBloomSH3(float bloomK, float outSH[kNumSH]) noexcept;
 
+    // Signal-adaptive slow-smoothed equal-loudness trim (dB) compensating ambienceAmount != 1.0.
+    // Exactly 0.0 dB at ambienceAmount == 1.0 and 0.0 dB on mono signals (zero pumping!).
+    float lastAmbTrimDb() const noexcept { return ambTrimDb_; }
+
 private:
     void buildWindows();
     void updateErbCovariance() noexcept;
@@ -112,6 +116,11 @@ private:
 
     float atkAlpha_ = 0.14f;
     float relAlpha_ = 0.06f;
+
+    // Ultra-slow signal-adaptive ambience power ratio tracker (zero pumping, exact equal-loudness!)
+    float ambRatioSmooth_ = 1.0f;
+    float ambTrimDb_ = 0.0f;
+    int ambWarmupFrames_ = 0;
 
     // Precomputed Parseval-normalized frontal vocal bloom (dynamically tracks params.leakCenter!)
     float curBloomK_ = -1.0f;

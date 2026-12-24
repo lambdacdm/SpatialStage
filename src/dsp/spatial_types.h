@@ -115,7 +115,7 @@ struct SpatialParams {
     OutputTarget outputTarget = OutputTarget::Headphones;
 
     // Core macro controls
-    float stretchMaxDeg = 90.0f;      // [30.0, 135.0] default 90 deg sweet spot
+    float stretchMaxDeg = 135.0f;     // [30.0, 135.0] default 135 deg KU100 acoustic sweet spot (avoids +-90 deg ITD crater!)
     float stretchCurve = 0.90f;       // [0.50, 1.50] 0.90 = bold Eary-like open finite-slope spread
     float ambienceAmount = 1.0f;      // [0.0, 1.5] scales phase-intact surround arc (100% default)
     float heightAmount = 0.20f;       // [0.0, 1.0] subtle air lift without darkening treble

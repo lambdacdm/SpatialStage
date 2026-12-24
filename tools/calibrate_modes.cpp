@@ -166,6 +166,25 @@ int main() {
         std::printf("  stretch=%5.1f deg -> raw=%.2f LUFS (trim=%+.2f dB)\n", deg, lufs, dryLufs - lufs);
     }
 
+    // Check 0%..150% Ambience Equal-Loudness Grid (with post-OBR ambTrim active!)
+    std::printf("\n=== Ambience x Stretch Equal-Loudness Grid (WideStage3OA Ambient, post-OBR ambTrim) ===\n");
+    double gridMin = 999.0, gridMax = -999.0;
+    for (float amb : {0.0f, 0.5f, 1.0f, 1.25f, 1.5f}) {
+        for (float deg : {30.0f, 90.0f, 135.0f}) {
+            SpatialParams p;
+            p.spatialEnabled = true;
+            p.engineMode = EngineMode::WideStage3OA;
+            p.roomProfile = RoomProfile::Ambient;
+            p.stretchMaxDeg = deg;
+            p.ambienceAmount = amb;
+            const double lufs = measureModeLufs(L, R, p);
+            gridMin = std::min(gridMin, lufs);
+            gridMax = std::max(gridMax, lufs);
+            std::printf("  amb=%3.0f%% | deg=%5.1f -> raw=%.2f LUFS\n", amb * 100.0f, deg, lufs);
+        }
+    }
+    std::printf("  Grid Span (max - min) = %.2f LUFS (target <= 0.80 LUFS)\n", gridMax - gridMin);
+
     // Native 7.1 Surround calibration (same music signal distributed across 7.1 channels)
     std::printf("\n=== Native 7.1 Calibration ===\n");
     for (int r = 0; r < 3; ++r) {

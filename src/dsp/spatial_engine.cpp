@@ -441,18 +441,21 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
 
         upm.processToWin71(feedL, feedR, earyWin8Ptrs_.data(), kBlockSize, p, radar16);
 
+        const float ambTrimDb71 = upm.lastAmbTrimDb();
         if (p.bassBypassEnabled) {
-            // Re-inject delay-matched LR4 sub-bass cleanly onto FL/FR (tight 7.1 bass punch!)
+            // Re-inject delay-matched LR4 sub-bass cleanly onto FL/FR, pre-compensated against ambTrimDb
+            // so <100 Hz bass stays invariant across 0%..150% ambience!
+            const float subComp = std::pow(10.0f, std::clamp(-ambTrimDb71, -1.5f, 1.5f) / 20.0f);
             for (int i = 0; i < kBlockSize; ++i) {
-                earyWin8_[0][i] += loDelL_[i];
-                earyWin8_[1][i] += loDelR_[i];
+                earyWin8_[0][i] += loDelL_[i] * subComp;
+                earyWin8_[1][i] += loDelR_[i] * subComp;
             }
         }
 
         obrPool_.encodeWindowsSurroundTo3OA(earyWin8Ptrs_.data(), 8, false,
                                             shAmbPtrs_.data(), kBlockSize);
         obrPool_.decode3OA(p.roomProfile, shAmbPtrs_.data(), wetL_.data(), wetR_.data(), false);
-        trimDb += modeTrimDb_[static_cast<int>(EngineMode::WideStage71OBR)][rIdx];
+        trimDb += modeTrimDb_[static_cast<int>(EngineMode::WideStage71OBR)][rIdx] + ambTrimDb71;
     }
     else {
         // Primary Engine: WideStage3OA v3 (Zero-Subtraction ERB-PCA + Phase-Intact 3D Arc + OBR)
@@ -474,17 +477,20 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
         upm.process(feedL, feedR, shAmbPtrs_.data(), shDirPtrs_.data(),
                     kBlockSize, p, radar16);
 
+        const float ambTrimDb3 = upm.lastAmbTrimDb();
+
         if (p.bassBypassEnabled) {
             const float lk = std::clamp(p.leakCenter, 0.0f, 1.5f);
             if (std::abs(lk - curSubBloomK_) > 1e-4f) {
                 WideStage3OAUpmixer::computeCenterBloomSH3(lk, subBloomSH_);
                 curSubBloomK_ = lk;
             }
-            // Inject STFT-delay-aligned LR4 low-pass cleanly into the SAME unified room (shAmb_)
-            // with +1.2 dB sub-bass alignment matching 7.1/Dry punch (0.0 deg phase lock, warm bass!).
-            constexpr float kSubAlign = 0.7071067811865475f * 1.15f;
+            // Inject STFT-delay-aligned LR4 low-pass cleanly into the SAME unified room (shAmb_),
+            // pre-compensated against ambTrimDb3 so <100 Hz bass stays invariant across 0%..150% ambience!
+            const float subComp = std::pow(10.0f, std::clamp(-ambTrimDb3, -1.5f, 1.5f) / 20.0f);
+            const float subAlign = 0.7071067811865475f * 1.18f * subComp;
             for (int q = 0; q < 16; ++q) {
-                const float w = subBloomSH_[q] * kSubAlign;
+                const float w = subBloomSH_[q] * subAlign;
                 if (std::abs(w) < 1e-7f) continue;
                 float* dst = shAmb_[q].data();
                 for (int i = 0; i < kBlockSize; ++i) {
@@ -506,7 +512,7 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
                 obrPool_.decode3OA(RoomProfile::Direct, shDirPtrs_.data(), wetL_.data(), wetR_.data(), true);
             }
         }
-        trimDb += modeTrimDb_[static_cast<int>(EngineMode::WideStage3OA)][rIdx];
+        trimDb += modeTrimDb_[static_cast<int>(EngineMode::WideStage3OA)][rIdx] + ambTrimDb3;
     }
 
     // Apply calibrated mode gain + clickless 10 ms transition fade + 10 ms spatialEnabled A/B crossfade

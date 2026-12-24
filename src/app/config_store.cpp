@@ -60,7 +60,7 @@ void ConfigStore::applyPreset(PresetId preset, SpatialParams& p) {
         case PresetId::MusicWideStage:
             p.roomProfile = RoomProfile::Ambient;
             p.latencyMode = LatencyMode::MusicBalanced;
-            p.stretchMaxDeg = 90.0f;
+            p.stretchMaxDeg = 135.0f;
             p.stretchCurve = 0.90f;
             p.ambienceAmount = 1.00f;
             p.heightAmount = 0.20f;
@@ -94,7 +94,7 @@ void ConfigStore::applyPreset(PresetId preset, SpatialParams& p) {
             p.latencyMode = LatencyMode::MusicBalanced;
             p.stretchMaxDeg = 135.0f;
             p.stretchCurve = 0.88f;
-            p.ambienceAmount = 1.00f;
+            p.ambienceAmount = 1.40f;
             p.heightAmount = 0.20f;
             p.leakCenter = 0.00f;
             p.vocalDirectMix = 0.00f;
@@ -108,7 +108,7 @@ void ConfigStore::applyPreset(PresetId preset, SpatialParams& p) {
         case PresetId::MovieLowLatency:
             p.roomProfile = RoomProfile::Ambient;
             p.latencyMode = LatencyMode::VideoLowLatency;
-            p.stretchMaxDeg = 105.0f;
+            p.stretchMaxDeg = 125.0f;
             p.stretchCurve = 0.95f;
             p.ambienceAmount = 0.95f;
             p.heightAmount = 0.25f;
@@ -124,7 +124,7 @@ void ConfigStore::applyPreset(PresetId preset, SpatialParams& p) {
         case PresetId::Game71Precision:
             p.roomProfile = RoomProfile::Direct;
             p.latencyMode = LatencyMode::VideoLowLatency;
-            p.stretchMaxDeg = 90.0f;
+            p.stretchMaxDeg = 135.0f;
             p.stretchCurve = 1.00f;
             p.ambienceAmount = 0.70f;
             p.heightAmount = 0.20f;
@@ -178,7 +178,7 @@ bool ConfigStore::save(const AppConfig& cfg) {
     if (!f) return false;
     const auto& p = cfg.params;
 
-    f << "dspTuningVersion=6\n";
+    f << "dspTuningVersion=7\n";
     f << "activePreset=" << static_cast<int>(cfg.activePreset) << "\n";
     f << "spatialEnabled=" << (p.spatialEnabled ? 1 : 0) << "\n";
     f << "engineMode=" << static_cast<int>(p.engineMode) << "\n";
@@ -301,17 +301,23 @@ bool ConfigStore::load(AppConfig& cfg) {
         else if (k == "gameProfiles71") cfg.gameProfiles71 = splitWList(v);
     }
 
-    // Auto-migrate older config.ini DSP defaults to v6 (MVDR center-first zero-vocal-tearing + clean 0.00 dB rearAir)
-    // (preserves user's stretchMaxDeg, engineMode, roomProfile, devices, EQ, hotkeys, Global Mode & apps!)
-    if (dspTuningVersion < 6) {
-        p.stretchCurve = 0.90f;
-        p.ambienceAmount = 1.00f;
-        p.leakCenter = 0.00f;
-        p.vocalDirectMix = 0.00f;
-        p.diffuseAmbientSend = 1.00f;
-        p.heightAmount = 0.20f;
-        p.rearAirDb = 0.00f;
-        if (dspTuningVersion < 2) p.engineMode = EngineMode::WideStage3OA;
+    // Auto-migrate older config.ini DSP defaults to v7 (Pareto Hann16x + KU100 135 deg sweet spot)
+    // (preserves user's engineMode, roomProfile, devices, EQ, hotkeys, Global Mode & apps!)
+    if (dspTuningVersion < 7) {
+        if (dspTuningVersion < 6) {
+            p.stretchCurve = 0.90f;
+            p.ambienceAmount = 1.00f;
+            p.leakCenter = 0.00f;
+            p.vocalDirectMix = 0.00f;
+            p.diffuseAmbientSend = 1.00f;
+            p.heightAmount = 0.20f;
+            p.rearAirDb = 0.00f;
+            if (dspTuningVersion < 2) p.engineMode = EngineMode::WideStage3OA;
+        }
+        // Migrate old 90 deg default (KU100 +-90 deg ITD crater) cleanly to 135 deg sweet spot
+        if (std::abs(p.stretchMaxDeg - 90.0f) < 1.0f) {
+            p.stretchMaxDeg = 135.0f;
+        }
         save(cfg);
     }
 

@@ -1336,7 +1336,7 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
     ImGui::TextColored(ImVec4(0.15f, 0.85f, 0.96f, 1.0f), "%s", degBuf);
     ImGui::PopFont();
     ImGui::SetCursorPosX(rightX);
-    if (DolbyHSlider("##stretch", rightW, &config_.params.stretchMaxDeg, 30.0f, 135.0f, 90.0f, dpiScale_)) {
+    if (DolbyHSlider("##stretch", rightW, &config_.params.stretchMaxDeg, 30.0f, 135.0f, 135.0f, dpiScale_)) {
         config_.activePreset = PresetId::Custom;
         changed = true;
     }
@@ -1346,13 +1346,13 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
     }
     ImGui::PushFont(fonts_.regular, 11.5f);
     ImGui::SetCursorPosX(rightX);
-    ImGui::TextDisabled("30° 音乐厅");
+    ImGui::TextDisabled("30° 监听");
     ImGui::SameLine();
-    ImGui::SetCursorPosX(rightX + rightW * 0.5f - dp(26));
-    ImGui::TextDisabled("90° 推荐甜点");
+    ImGui::SetCursorPosX(rightX + rightW * 0.28f);
+    ImGui::TextDisabled("45° 音乐厅");
     ImGui::SameLine();
-    ImGui::SetCursorPosX(rightX + rightW - dp(54));
-    ImGui::TextDisabled("135° 全景");
+    ImGui::SetCursorPosX(rightX + rightW - dp(80));
+    ImGui::TextDisabled("135° 推荐甜点");
     ImGui::PopFont();
 
     ImGui::Dummy(ImVec2(0, dp(10)));
@@ -2001,7 +2001,7 @@ void SpatialStageApp::renderPageAdvanced(float width, float height) {
     ImGui::Dummy(ImVec2(0, dp(6)));
     ImGui::SetCursorPosX(inX);
     if (DolbyOutlineButton("测试 Win+Alt+V 桌面弹窗", ImVec2(rightW - dp(36), dp(28)), dpiScale_)) {
-        osd_.showToast(L"空间环绕声已启用", L"音乐 · 宽银幕  |  90° 3OA 空间声场", true);
+        osd_.showToast(L"空间环绕声已启用", L"音乐 · 宽银幕  |  135° 3OA 空间声场", true);
     }
 
     if (changed) pushParamsAndSave(false);
@@ -2147,7 +2147,7 @@ void SpatialStageApp::renderSettingsPopup() {
         }
         ImGui::SameLine(0, dp(8));
         if (DolbyOutlineButton("测试弹窗", ImVec2(0, dp(28)), dpiScale_)) {
-            osd_.showToast(L"空间环绕声已启用", L"音乐 · 宽银幕  |  90° 3OA 空间声场", true);
+            osd_.showToast(L"空间环绕声已启用", L"音乐 · 宽银幕  |  135° 3OA 空间声场", true);
         }
 
         ImGui::Dummy(ImVec2(0, dp(10)));

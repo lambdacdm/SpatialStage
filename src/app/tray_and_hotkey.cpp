@@ -110,9 +110,9 @@ void TrayAndHotkey::showContextMenu(HWND hwnd, bool spatialEnabled, int activePr
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
 
     const wchar_t* presets[5] = {
-        L"预设：音乐 · 宽银幕 (90°)",
+        L"预设：音乐 · 宽银幕 (135°)",
         L"预设：音乐 · 音乐厅 (45°)",
-        L"预设：全景 360° (135°)",
+        L"预设：全景 360° (135° · 140%)",
         L"预设：电影 / 视频 (低延迟)",
         L"预设：游戏 · 7.1 定位"
     };
