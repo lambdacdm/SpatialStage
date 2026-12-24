@@ -103,8 +103,8 @@ static void testStftLatencyAndCola() {
     };
 
     runImpulse(LatencyMode::VideoLowLatency, "VideoLowLatency (Asymmetric)", 128);
-    runImpulse(LatencyMode::MusicBalanced,   "MusicBalanced (1024/256)",     768);
-    runImpulse(LatencyMode::MusicHighRes,    "MusicHighRes (2048/256)",     1792);
+    runImpulse(LatencyMode::MusicBalanced,   "MusicBalanced (1024/128 8x)",  896);
+    runImpulse(LatencyMode::MusicHighRes,    "MusicHighRes (2048/256 8x)",  1792);
 }
 
 static void testPhaseSweepZeroSingularity() {

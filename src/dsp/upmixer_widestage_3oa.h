@@ -3,19 +3,19 @@
 #include <array>
 #include <vector>
 
-#include "dsp/allpass_diffuse_3oa.h"
 #include "dsp/fft_wrapper.h"
 #include "dsp/spatial_types.h"
 
 namespace spatial {
 
-// Red-Team Hardened Stereo -> 3OA (ACN/SN3D) Wide-Stage Upmixer.
-//  - Orthogonal Linear 2x2 PCA/Wiener Direct-Ambient decomposition (exact Parseval conservation)
-//  - Symmetric (1024/2048) AND Asymmetric Low-Latency STFT (N_ana=1024, M_syn=256, hop=128 = 2.67 ms!)
-//  - ERB-adaptive covariance smoothing (<500 Hz 0 cross-bin, preserves intra-ERB dual sources)
-//  - Continuous horizontal 3OA direct encoding (7 unique iFFTs + linear scaling for ACN 6/11/13)
-//  - Amplitude-complementary Center Direct clarity split at exact azimuth phi(k) (zero +3 dB jump)
-//  - Direct 16-SH causal all-pass diffuse synthesis (rank-16 exact SN3D isotropy, 0 dB ripple)
+// WideStage 3OA v2 — High-Clarity, Zero-Allpass Stereo -> 3OA (ACN/SN3D) Upmixer.
+//  - Exact Linear 2x2 PCA/Wiener Direct-Ambient decomposition (zero nonlinear distortion / 180-deg dropout)
+//  - Symmetric 8x-overlap (1024/128, 2048/256) AND Asymmetric Low-Latency STFT (1024/256/128 = 2.67 ms!)
+//  - Fast, crisp covariance tracking (3 ms attack / 12 ms release, zero cross-bin blur < 1.5 kHz)
+//  - Parseval-normalized frontal vocal bloom (C + FL/FR ±30 deg, sum Y_q^2 == 4.0) eliminating 0-deg pinna pinch
+//  - Phase-intact 3D Left/Right Surround Arcs (SL/RL & SR/RR + subtle elevation) for (aL, aR):
+//      ZERO metallic Schroeder all-pass smearing, exact Parseval energy conservation, 100% unified OBR room!
+//  - Only 10 IFFTs per hop (down from 16): 7 horizontal Direct + 1 Center Direct clarity + 2 phase-intact Ambient!
 class WideStage3OAUpmixer {
 public:
     static constexpr int kNumSH = 16;
@@ -28,8 +28,8 @@ public:
 
     // Processes `numSamples` stereo input (high-passed if LR4 enabled) into two
     // 16-channel ACN/SN3D 3OA beds:
-    //   outAmbientSH[16] -> OBR Group 0 (Ambient / Reverberant room profile)
-    //   outDirectSH[16]  -> OBR Group 1 (Direct anechoic profile: vocal clarity + anti-double-reverb)
+    //   outAmbientSH[16] -> OBR Group 0 (unified active room profile: Ambient / Reverberant / Direct)
+    //   outDirectSH[16]  -> OBR Group 1 (Direct anechoic polish: subtle vocal clarity & optional hall trim)
     // Also updates 16-sector 360 deg radar energy (linear RMS) if `radarOut16 != nullptr`.
     void process(const float* inL, const float* inR,
                  float* const* outAmbientSH, float* const* outDirectSH,
@@ -38,6 +38,12 @@ public:
 
     // Exact horizontal (el=0) 3OA ACN/SN3D weights (matches obr::AmbisonicEncoder bit-for-bit).
     static void computeHorizontalSH3(float azimuthRad, float outSH[kNumSH]) noexcept;
+
+    // Exact full-3D (az, el) 3OA ACN/SN3D weights.
+    static void computeFullSH3(float azimuthRad, float elevationRad, float outSH[kNumSH]) noexcept;
+
+    // Exact Parseval-normalized (sum_q Y_q^2 == 4.0) frontal vocal bloom (C + ±30 deg).
+    static void computeCenterBloomSH3(float bloomK, float outSH[kNumSH]) noexcept;
 
 private:
     void buildWindows();
@@ -48,8 +54,8 @@ private:
     int fftSize_ = 1024;
     int synSize_ = 1024;   // 256 for Asymmetric VideoLowLatency, == fftSize_ otherwise
     int synOffset_ = 0;    // fftSize_ - synSize_
-    int hopSize_ = 256;
-    int algoLatency_ = 768;
+    int hopSize_ = 128;
+    int algoLatency_ = 896;
 
     RealFFT fft_;
     std::vector<float> winAna_;
@@ -66,15 +72,15 @@ private:
 
     // Overlap-add buffers (length = synSize_ each)
     std::array<std::vector<float>, kNumUniqueHoriz> olaAmb_;
-    std::array<std::vector<float>, kNumUniqueHoriz> olaDir_;
+    std::vector<float> olaCenterDir_;
     std::vector<float> olaDiffL_;
     std::vector<float> olaDiffR_;
 
-    // Ready output FIFO queues (ring or flat shift buffer, max = maxBlockSize + hopSize)
-    int outCap_ = 1024;
+    // Ready output FIFO queues
+    int outCap_ = 2048;
     int outAvail_ = 0;
     std::array<std::vector<float>, kNumUniqueHoriz> fifoAmb_;
-    std::array<std::vector<float>, kNumUniqueHoriz> fifoDir_;
+    std::vector<float> fifoCenterDir_;
     std::vector<float> fifoDiffL_;
     std::vector<float> fifoDiffR_;
 
@@ -83,7 +89,7 @@ private:
     std::vector<float> specL_;
     std::vector<float> specR_;
     std::array<std::vector<float>, kNumUniqueHoriz> specAmb_;
-    std::array<std::vector<float>, kNumUniqueHoriz> specDir_;
+    std::vector<float> specCenterDir_;
     std::vector<float> specDiffL_;
     std::vector<float> specDiffR_;
 
@@ -91,19 +97,16 @@ private:
     std::vector<float> covLL_;
     std::vector<float> covRR_;
     std::vector<float> covLRRe_;
-    std::vector<float> covLRIm_;
     std::vector<float> smLL_;
     std::vector<float> smRR_;
     std::vector<float> smLRRe_;
-    std::vector<float> prevBinMag_;
 
-    float atkAlpha_ = 0.4f;
-    float relAlpha_ = 0.12f;
+    float atkAlpha_ = 0.55f;
+    float relAlpha_ = 0.20f;
 
-    // Direct 16-SH causal all-pass diffuse synthesizer + scratch buffers
-    AllPassDiffuse3OA diffuseSynth_;
-    std::array<std::vector<float>, kNumSH> diffScratch_;
-    std::array<float*, kNumSH> diffScratchPtrs_{};
+    // Precomputed Parseval-normalized frontal vocal bloom (k=0.35)
+    float bloomFull_[kNumSH] = {};
+    float bloomHoriz_[kNumUniqueHoriz] = {};
 
     // Smoothed 16-sector radar display energy
     float radarSmooth_[kRadarSectors] = {};

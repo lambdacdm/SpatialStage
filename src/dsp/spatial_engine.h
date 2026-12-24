@@ -79,9 +79,9 @@ private:
     // Empirically calibrated by calibrate_modes.exe on multi-genre IEC music spectrum (BS.1770 LUFS).
     float modeTrimDb_[3][3] = {
         // Ambient, Direct, Reverberant
-        {  1.77f,  1.74f,  0.54f }, // WideStage3OA
+        { -0.11f, -0.07f, -1.83f }, // WideStage3OA v2
         {  0.47f,  0.49f, -1.61f }, // VirtualStereo20
-        { -2.11f, -2.07f, -3.96f }, // EaryRef
+        { -3.50f, -3.45f, -5.35f }, // EaryRef (matched to real pop music loudness so A/B is fair!)
     };
     float nativeSurroundTrimDb_[3] = { 0.47f, 0.49f, -1.61f };
 
@@ -101,6 +101,7 @@ private:
     bool lastNativeSurround_ = false;
 
     // Pre-allocated RT scratch buffers (ZERO heap allocations in processBlock!)
+    float subBloomSH_[16] = {};
     std::array<std::array<float, kBlockSize>, kMaxCh> workIn_{};
     std::array<float*, kMaxCh> workInPtrs_{};
     std::array<float, kBlockSize> preObrDryL_{};

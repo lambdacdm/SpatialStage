@@ -115,15 +115,15 @@ struct SpatialParams {
 
     // Core macro controls
     float stretchMaxDeg = 90.0f;      // [30.0, 135.0] default 90 deg sweet spot
-    float stretchCurve = 1.05f;       // [0.7, 1.8] power-law exponent gamma
-    float ambienceAmount = 1.0f;      // [0.0, 1.5] scales diffuse 3OA field
-    float heightAmount = 0.70f;       // [0.0, 1.0] scales elevated SH diffuse energy
+    float stretchCurve = 0.72f;       // [0.50, 1.50] concave power-law expansion gamma
+    float ambienceAmount = 1.0f;      // [0.0, 1.5] scales phase-intact surround arc
+    float heightAmount = 0.75f;       // [0.0, 1.0] scales subtle 3D surround elevation
 
     // Advanced orthogonal controls
-    float vocalDirectMix = 0.65f;     // [0.0, 1.0] amplitude-complementary center Direct share
-    float diffuseAmbientSend = 0.40f; // [0.0, 1.0] fraction of diffuse sent to Ambient vs Direct
+    float vocalDirectMix = 0.20f;     // [0.0, 1.0] subtle frontal Direct presence polish (80% unified room)
+    float diffuseAmbientSend = 1.00f; // [0.0, 1.0] unified room blend (1.0 = full cohesive OBR room)
     float rearAirDb = 0.0f;           // [0.0, 1.5] high-shelf >=4.5kHz on direct |az|>105 deg
-    bool bassBypassEnabled = true;    // LR4 100 Hz -> 3OA Direct (zero room mud, 0 deg phase lock)
+    bool bassBypassEnabled = true;    // LR4 100 Hz -> unified room frontal bloom (0 deg phase lock, warm bass)
     float bassBypassHz = 100.0f;      // [60.0, 150.0]
 
     // Volume Leveler (Dolby Access pillar #2, default OFF)

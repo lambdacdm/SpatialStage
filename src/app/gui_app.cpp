@@ -1844,11 +1844,11 @@ void SpatialStageApp::renderPageAdvanced(float width, float height) {
 
     const bool upmixNa = isNative || (config_.params.engineMode != EngineMode::WideStage3OA);
     if (upmixNa) ImGui::BeginDisabled();
-    advSlider("人声中置直达清晰度", &config_.params.vocalDirectMix, 0.0f, 1.0f, 0.65f, "%.0f%%", true);
-    advSlider("防双重混响比例（房间份额）", &config_.params.diffuseAmbientSend, 0.0f, 1.0f, 0.40f, "%.0f%%", true);
-    advSlider("3D 垂直高度感", &config_.params.heightAmount, 0.0f, 1.0f, 0.70f, "%.0f%%", true);
+    advSlider("人声中置直达润饰", &config_.params.vocalDirectMix, 0.0f, 1.0f, 0.20f, "%.0f%%", true);
+    advSlider("虚拟房间融合度（统一声场）", &config_.params.diffuseAmbientSend, 0.0f, 1.0f, 1.00f, "%.0f%%", true);
+    advSlider("3D 垂直高度感", &config_.params.heightAmount, 0.0f, 1.0f, 0.75f, "%.0f%%", true);
     advSlider("后方空气感补偿（>105°）", &config_.params.rearAirDb, 0.0f, 1.5f, 0.0f, "+%.2f dB", false);
-    advSlider("展开非线性曲率 γ", &config_.params.stretchCurve, 0.75f, 1.60f, 1.05f, "%.2f", false);
+    advSlider("展开非线性曲率 γ", &config_.params.stretchCurve, 0.50f, 1.50f, 0.72f, "%.2f", false);
 
     ImGui::Dummy(ImVec2(0, dp(4)));
     ImGui::SetCursorPosX(padX);

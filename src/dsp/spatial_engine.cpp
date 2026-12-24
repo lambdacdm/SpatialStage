@@ -27,6 +27,7 @@ bool SpatialEngine::prepare(int sampleRate) {
     upmixers_[0].prepare(sampleRate, LatencyMode::VideoLowLatency, kBlockSize);
     upmixers_[1].prepare(sampleRate, LatencyMode::MusicBalanced,   kBlockSize);
     upmixers_[2].prepare(sampleRate, LatencyMode::MusicHighRes,    kBlockSize);
+    WideStage3OAUpmixer::computeCenterBloomSH3(0.35f, subBloomSH_);
 
     lr4_.prepare(sampleRate, 100.0f, 4096);
     eq_.prepare(sampleRate);
@@ -437,10 +438,17 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
                     kBlockSize, p, radar16);
 
         if (p.bassBypassEnabled) {
-            // Inject STFT-delay-aligned LR4 low-pass into Group 1 (3OA Direct W) ->
-            // exact 0.0 deg phase lock with 3OA Ambient & zero room mud!
-            Obr3OAPool::injectMonoSubToW(loDelL_.data(), loDelR_.data(),
-                                         shDir_[0].data(), kBlockSize);
+            // Inject STFT-delay-aligned LR4 low-pass cleanly into the SAME unified room (shAmb_)
+            // using exact Parseval-normalized frontal bloom -> 0.0 deg phase lock + warm full room bass!
+            constexpr float kInvSqrt2 = 0.7071067811865475f;
+            for (int q = 0; q < 16; ++q) {
+                const float w = subBloomSH_[q] * kInvSqrt2;
+                if (std::abs(w) < 1e-7f) continue;
+                float* dst = shAmb_[q].data();
+                for (int i = 0; i < kBlockSize; ++i) {
+                    dst[i] += (loDelL_[i] + loDelR_[i]) * w;
+                }
+            }
         }
 
         if (p.roomProfile == RoomProfile::Direct) {
@@ -450,11 +458,11 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
             }
             obrPool_.decode3OA(RoomProfile::Direct, shDirPtrs_.data(), wetL_.data(), wetR_.data(), false);
         } else {
-            // Dual-Group Anti-Double-Reverb + Vocal Clarity decode:
-            //   Group 0 (Ambient/Reverberant) = direct panned sources + calibrated diffuse share
-            //   Group 1 (Direct)              = vocal Direct clarity + anti-double-reverb diffuse + LR4 sub-bass
+            // Unified active room decode + optional subtle Direct vocal clarity / hall trim
             obrPool_.decode3OA(p.roomProfile, shAmbPtrs_.data(), wetL_.data(), wetR_.data(), false);
-            obrPool_.decode3OA(RoomProfile::Direct, shDirPtrs_.data(), wetL_.data(), wetR_.data(), true);
+            if (p.vocalDirectMix > 1e-4f || p.diffuseAmbientSend < 0.999f) {
+                obrPool_.decode3OA(RoomProfile::Direct, shDirPtrs_.data(), wetL_.data(), wetR_.data(), true);
+            }
         }
         trimDb += modeTrimDb_[static_cast<int>(EngineMode::WideStage3OA)][rIdx];
     }
