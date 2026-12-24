@@ -156,11 +156,13 @@ int main(int argc, char** argv) {
     std::printf("Loaded %s (%d Hz, %.2f s)\n", argv[1], sr, double(inL.size()) / sr);
 
     const std::string dir = argv[2];
+    const float ambOverride = (argc >= 4) ? static_cast<float>(std::atof(argv[3])) : 1.0f;
     writeWavFloat32(dir + "/01_dry.wav", sr, inL, inR);
 
     SpatialParams p;
     p.spatialEnabled = true;
     p.roomProfile = RoomProfile::Ambient;
+    p.ambienceAmount = ambOverride;
 
     p.engineMode = EngineMode::WideStage3OA; p.latencyMode = LatencyMode::MusicBalanced; p.stretchMaxDeg = 90.0f;
     renderPreset(dir + "/02_widestage_90_music.wav", sr, inL, inR, p);
