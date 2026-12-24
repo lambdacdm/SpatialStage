@@ -124,7 +124,7 @@ struct SpatialParams {
     float leakCenter = 0.00f;         // [0.0, 1.5] default 0.00 (crisp bright center like Eary!)
     float vocalDirectMix = 0.00f;     // [0.0, 1.0] default 0.00 (100% cohesive room depth like Eary!)
     float diffuseAmbientSend = 1.00f; // [0.0, 1.0] unified room blend (1.0 = full cohesive OBR room)
-    float rearAirDb = 0.65f;          // [0.0, 1.5] gentle >3.5kHz air sparkle matching Eary brightness
+    float rearAirDb = 0.00f;          // [0.0, 1.5] optional >3.5kHz air boost (0.00 = clean natural treble!)
     bool bassBypassEnabled = true;    // LR4 100 Hz -> unified room center (0 deg phase lock, warm bass)
     float bassBypassHz = 100.0f;      // [60.0, 150.0]
 

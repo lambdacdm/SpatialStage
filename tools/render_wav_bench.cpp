@@ -168,7 +168,7 @@ int main(int argc, char** argv) {
     p.latencyMode = LatencyMode::VideoLowLatency; p.stretchMaxDeg = 90.0f;
     renderPreset(dir + "/03_widestage_90_video.wav", sr, inL, inR, p);
 
-    p.latencyMode = LatencyMode::MusicBalanced; p.stretchMaxDeg = 135.0f; p.stretchCurve = 0.88f; p.rearAirDb = 0.75f;
+    p.latencyMode = LatencyMode::MusicBalanced; p.stretchMaxDeg = 135.0f; p.stretchCurve = 0.88f; p.rearAirDb = 0.00f;
     renderPreset(dir + "/04_widestage_135_full.wav", sr, inL, inR, p);
 
     p.engineMode = EngineMode::WideStage71OBR; p.stretchMaxDeg = 135.0f;

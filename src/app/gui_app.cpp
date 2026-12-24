@@ -1425,7 +1425,7 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
     ImGui::SetCursorPosX(rightX);
     ImGui::Text("延迟与解析模式");
     ImGui::SetCursorPosX(rightX);
-    const char* latLbls[3] = { "低延迟 2.7ms", "音乐平衡", "高解析 2048" };
+    const char* latLbls[3] = { "低延迟 4.0ms", "音乐平衡", "高解析 2048" };
     int latIdx = static_cast<int>(config_.params.latencyMode);
     if (DolbySegmented("##lat_seg", latLbls, 3, &latIdx, rightW, dp(30), dpiScale_)) {
         config_.params.latencyMode = static_cast<LatencyMode>(latIdx);
@@ -1910,7 +1910,7 @@ void SpatialStageApp::renderPageAdvanced(float width, float height) {
         advSlider("人声中置直达润饰", &config_.params.vocalDirectMix, 0.0f, 1.0f, 0.00f, "%.0f%%", true);
         advSlider("虚拟房间融合度（统一声场）", &config_.params.diffuseAmbientSend, 0.0f, 1.0f, 1.00f, "%.0f%%", true);
         advSlider("3D 垂直高度感", &config_.params.heightAmount, 0.0f, 1.0f, 0.20f, "%.0f%%", true);
-        advSlider("外围空气感与明亮度（>3.5kHz）", &config_.params.rearAirDb, 0.0f, 1.5f, 0.65f, "+%.2f dB", false);
+        advSlider("外围空气感与明亮度（>3.5kHz）", &config_.params.rearAirDb, 0.0f, 1.5f, 0.00f, "+%.2f dB", false);
         advSlider("展开非线性曲率 γ", &config_.params.stretchCurve, 0.50f, 1.50f, 0.90f, "%.2f", false);
 
         ImGui::Dummy(ImVec2(0, dp(4)));

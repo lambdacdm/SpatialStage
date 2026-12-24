@@ -102,9 +102,9 @@ static void testStftLatencyAndCola() {
               name, measDelay, upm.latencySamples(), expectedDelay, 1000.0 * measDelay / 48000.0);
     };
 
-    runImpulse(LatencyMode::VideoLowLatency, "VideoLowLatency (Asymmetric)", 128);
-    runImpulse(LatencyMode::MusicBalanced,   "MusicBalanced (1024/128 8x)",  896);
-    runImpulse(LatencyMode::MusicHighRes,    "MusicHighRes (2048/256 8x)",  1792);
+    runImpulse(LatencyMode::VideoLowLatency, "VideoLowLatency (Asymmetric 4x)", 192);
+    runImpulse(LatencyMode::MusicBalanced,   "MusicBalanced (1024/64 16x)",     960);
+    runImpulse(LatencyMode::MusicHighRes,    "MusicHighRes (2048/128 16x)",    1920);
 }
 
 static void testPhaseSweepZeroSingularity() {
