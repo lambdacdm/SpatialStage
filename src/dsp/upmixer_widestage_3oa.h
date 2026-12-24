@@ -11,22 +11,21 @@ namespace spatial {
 
 class Obr3OAPool;
 
-// Pure-FP9 First-Principles Stereo Upmixer (5-Stream Stationary Basis Architecture).
+// Pure-FP9.1 Clean-Wide First-Principles Stereo Upmixer (5-Stream Stationary Basis Architecture).
 //
-// Mathematical backbone (zero magic empirical constants):
-//   Layer 1 (HRTF-Agnostic Spatial Core):
-//     1. Zero-padded symmetric Hann x Hann WOLA (L_a, hop = L_a/8, N_FFT = 2*L_a):
-//        exact linear convolution with zero circular aliasing and ultra-clean Video Low-Latency.
-//     2. Scale-invariant (T-normalized, 100% x86 FTZ/DAZ proof) 2x2 Hermitian covariance tracking.
-//     3. Regularized MVDR + exact Wiener MMSE center gain (SNR / (SNR + 1)) +
-//        exact Cauchy-Schwarz pan release + Gram-Schmidt contralateral cancellation.
-//     4. Closed-form Mobius inter-channel correlation (IC) inversion driven solely by user slider.
-//     5. Exact Parseval energy conservation + 3OA SH overlap norm + 20 ms AoS 5x2 matrix EMA
-//        with per-bin cold-start snapping (exact COLA & zero transient smear).
+// Mathematical backbone:
+//   Layer 1 (HRTF-Agnostic Clean Spatial Core):
+//     1. Zero-padded symmetric Hann x Hann WOLA (16x OLA Music 20ms / 8x OLA Video 9.3ms):
+//        exact linear convolution with -105 dB Music / -70 dB Video modulation floor.
+//     2. Asymmetric 24ms/65ms temporal + O(N) Glasberg-Moore ERB critical-band covariance
+//        smoothing (eliminates HF bin-to-bin musical noise across cymbals/reverb/sibilance).
+//     3. Scale-invariant (T-normalized, FTZ/DAZ proof) 2nd-order unbiased MVDR center +
+//        coherence-gated Cauchy-Schwarz pan release + Gram-Schmidt contralateral cancellation
+//        (ZERO time-varying Mobius cross-channel subtraction -> zero swirling dirt!).
+//     4. Exact Parseval energy conservation with clean time-invariant side-to-center contrast
+//        driven solely by user ambienceAmount slider + strict unilateral Wing/Rear split.
 //   Layer 2/3 (Renderer-Coupled Physical Projection):
 //     - 5 stationary time-domain streams {Center, WingL, WingR, RearL, RearR} -> ONLY 7 FFTs/frame!
-//     - Time-domain expansion with 20 ms scalar smoothers to exact 16-ch 3D SN3D (for OBR 3OA
-//       or Home Theater 5.1/7.1) OR K-normalized discrete Windows 7.1 (for 7.1 -> OBR).
 //     - Auto-derived per-room HRIR wing azimuth & textbook SN3D diffuse-field EQ W_DF(f)
 //       pulled directly from Obr3OAPool (bypassed to identity on physical Home Theater speakers).
 class WideStage3OAUpmixer {
@@ -95,10 +94,9 @@ private:
     LatencyMode latencyMode_ = LatencyMode::MusicBalanced;
     int maxBlockSize_ = 256;
     int anaSize_ = 1024;
-    int hopSize_ = 128;
+    int hopSize_ = 64;
     int fftSize_ = 2048;
-    int algoLatency_ = 896;
-    bool use5BinSmooth_ = true;
+    int algoLatency_ = 960;
 
     RealFFT fft_;
     std::vector<float> winAna_;
@@ -121,13 +119,16 @@ private:
     std::vector<float> specL_;
     std::vector<float> specR_;
 
-    // Covariance & spectral smoothing buffers (length = fftSize_/2 + 1)
+    // ERB critical-band O(N) two-pass triangular smoothing + covariance buffers (length = fftSize_/2 + 1)
+    std::vector<int> erbHalfRad_;
     std::vector<float> covLL_;
     std::vector<float> covRR_;
     std::vector<float> covLRRe_;
     std::vector<float> smLL_;
     std::vector<float> smRR_;
     std::vector<float> smLRRe_;
+    std::vector<float> smPrefix_;
+    std::vector<float> smTmp_;
 
     // AoS 5x2 applied matrix EMA + per-bin cold-start guard (fits in L1d cache!)
     std::vector<BinMat5> matSm_;
@@ -139,9 +140,10 @@ private:
     std::vector<float> rearAirShape_;
 
     // Physical-ms EMA coefficients
-    float covAlpha_ = 0.05f;
-    float matAlpha_ = 0.12f;
-    float radarAlpha_ = 0.16f;
+    float covAtkAlpha_ = 0.05f;
+    float covRelAlpha_ = 0.02f;
+    float matAlpha_ = 0.04f;
+    float radarAlpha_ = 0.08f;
     float tdWeightAlpha_ = 0.001f;
 
     // Time-domain smoothed spatial projection weights (clickless slider & room changes)

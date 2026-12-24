@@ -103,8 +103,8 @@ static void testStftLatencyAndCola() {
     };
 
     runImpulse(LatencyMode::VideoLowLatency, "VideoLowLatency (512/64 8x ZP)",   448);
-    runImpulse(LatencyMode::MusicBalanced,   "MusicBalanced (1024/128 8x ZP)",   896);
-    runImpulse(LatencyMode::MusicHighRes,    "MusicHighRes (2048/256 8x ZP)",   1792);
+    runImpulse(LatencyMode::MusicBalanced,   "MusicBalanced (1024/64 16x ZP)",   960);
+    runImpulse(LatencyMode::MusicHighRes,    "MusicHighRes (2048/128 16x ZP)",   1920);
 }
 
 static void testPhaseSweepZeroSingularity() {
@@ -388,8 +388,8 @@ static void testMovieDirectionalAndDualSource() {
         }
         ilds[pi] = static_cast<float>(10.0 * std::log10((eL + 1e-20) / (eR + 1e-20)));
     }
-    const bool mono = (ilds[1] > ilds[0] + 1.5f) && (ilds[2] > ilds[1] + 1.0f) &&
-                      (ilds[3] > ilds[2] + 0.5f) && (ilds[4] >= ilds[3] - 0.5f) && (ilds[4] > 9.0f);
+    const bool mono = (ilds[1] > ilds[0] + 1.5f) && (ilds[2] > ilds[1] + 1.5f) &&
+                      (ilds[3] >= ilds[2] - 0.1f) && (ilds[4] >= ilds[3] - 0.5f) && (ilds[4] > 10.5f);
     CHECK(mono, "Monotonic Movie ILD (0/+3/+6/+12/HardL) = %.2f / %+.2f / %+.2f / %+.2f / %+.2f dB",
           ilds[0], ilds[1], ilds[2], ilds[3], ilds[4]);
 

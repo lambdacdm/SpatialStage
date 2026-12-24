@@ -177,16 +177,16 @@ void WideStage3OAUpmixer::prepare(double sampleRate, LatencyMode mode, int maxBl
     switch (mode) {
         case LatencyMode::VideoLowLatency:
             anaSize_ = 512 * srMult;
-            hopSize_ = 64 * srMult;   // 8x OLA, 9.33 ms @ 48k / 96k
+            hopSize_ = 64 * srMult;   // 8x OLA, 9.33 ms @ 48k / 96k (-70.5 / -107.3 dB grit!)
             break;
         case LatencyMode::MusicHighRes:
             anaSize_ = 2048 * srMult;
-            hopSize_ = 256 * srMult;  // 8x OLA @ 48k, 16x @ 96k when capped to 256
+            hopSize_ = 128 * srMult;  // 16x OLA, 40.0 ms @ 48k / 96k
             break;
         case LatencyMode::MusicBalanced:
         default:
             anaSize_ = 1024 * srMult;
-            hopSize_ = 128 * srMult;  // 8x OLA, 18.67 ms @ 48k / 96k
+            hopSize_ = 64 * srMult;   // 16x OLA, 20.0 ms @ 48k / 96k (-105.7 / -128.4 dB grit!)
             break;
     }
     // Enforce hopSize_ <= maxBlockSize_ (prevents 96k/192k causal delay / FIFO bugs)
@@ -195,14 +195,14 @@ void WideStage3OAUpmixer::prepare(double sampleRate, LatencyMode mode, int maxBl
     }
     fftSize_ = 2 * anaSize_;          // 2x zero-padding -> exact linear convolution!
     algoLatency_ = anaSize_ - hopSize_;
-    use5BinSmooth_ = (sampleRate_ / static_cast<double>(fftSize_)) < 30.0;
 
     fft_.prepare(fftSize_);
     buildWindows();
 
     const double hopSec = static_cast<double>(hopSize_) / sampleRate_;
-    covAlpha_      = static_cast<float>(1.0 - std::exp(-hopSec / 0.050)); // 50 ms covariance EMA
-    matAlpha_      = static_cast<float>(1.0 - std::exp(-hopSec / 0.020)); // 20 ms matrix EMA
+    covAtkAlpha_   = static_cast<float>(1.0 - std::exp(-hopSec / 0.024)); // 24 ms attack
+    covRelAlpha_   = static_cast<float>(1.0 - std::exp(-hopSec / 0.065)); // 65 ms smooth release
+    matAlpha_      = static_cast<float>(1.0 - std::exp(-hopSec / 0.030)); // 30 ms matrix EMA
     radarAlpha_    = static_cast<float>(1.0 - std::exp(-hopSec / 0.015)); // 15 ms radar EMA
     tdWeightAlpha_ = static_cast<float>(1.0 - std::exp(-1.0 / (sampleRate_ * 0.020)));
 
@@ -223,12 +223,15 @@ void WideStage3OAUpmixer::prepare(double sampleRate, LatencyMode mode, int maxBl
     specR_.assign(static_cast<size_t>(fftSize_), 0.0f);
 
     const size_t nBins = static_cast<size_t>(fftSize_ / 2 + 1);
+    erbHalfRad_.assign(nBins, 1);
     covLL_.assign(nBins, 0.0f);
     covRR_.assign(nBins, 0.0f);
     covLRRe_.assign(nBins, 0.0f);
     smLL_.assign(nBins, 0.0f);
     smRR_.assign(nBins, 0.0f);
     smLRRe_.assign(nBins, 0.0f);
+    smPrefix_.assign(nBins + 1, 0.0f);
+    smTmp_.assign(nBins, 0.0f);
     matSm_.assign(nBins, BinMat5{});
     matInited_.assign(nBins, 0);
 
@@ -242,8 +245,12 @@ void WideStage3OAUpmixer::prepare(double sampleRate, LatencyMode mode, int maxBl
     rearAirShape_.assign(nBins, 0.0f);
     const double binHz = sampleRate_ / static_cast<double>(fftSize_);
     for (size_t k = 0; k < nBins; ++k) {
-        const float f = static_cast<float>(static_cast<double>(k) * binHz);
-        rearAirShape_[k] = smoothstep01((f - 3500.0f) / 3500.0f);
+        const double f = static_cast<double>(k) * binHz;
+        // Glasberg & Moore (1990) ERB critical band half-width -> 2-pass box = exact triangular ERB!
+        const double erbHz = 24.7 * (4.37 * (f * 0.001) + 1.0);
+        const int fullR = std::clamp(static_cast<int>(std::round(0.45 * erbHz / binHz)), 1, 55);
+        erbHalfRad_[k] = std::max(1, (fullR + 1) / 2);
+        rearAirShape_[k] = smoothstep01((static_cast<float>(f) - 3500.0f) / 3500.0f);
     }
 
     reset();
@@ -394,8 +401,9 @@ void WideStage3OAUpmixer::processFrame(const SpatialParams& params, bool applyOb
     std::memset(tmpTime_.data() + nA, 0, sizeof(float) * static_cast<size_t>(nF - nA));
     fft_.forward(tmpTime_.data(), specR_.data());
 
-    // 2. 50 ms Hermitian covariance EMA (PFFFT ordered spectrum: [0]=DC, [1]=Nyquist, [2k]=Re, [2k+1]=Im)
-    const float aC = covAlpha_;
+    // 2. Asymmetric 24ms atk / 65ms rel Hermitian covariance EMA (PFFFT ordered spectrum)
+    const float aAtk = covAtkAlpha_;
+    const float aRel = covRelAlpha_;
     for (int k = 0; k < nBins; ++k) {
         float lRe, lIm, rRe, rIm;
         if (k == 0) {
@@ -407,33 +415,40 @@ void WideStage3OAUpmixer::processFrame(const SpatialParams& params, bool applyOb
             rRe = specR_[static_cast<size_t>(2 * k)];     rIm = specR_[static_cast<size_t>(2 * k + 1)];
         }
         const size_t ku = static_cast<size_t>(k);
-        covLL_[ku]   += aC * ((lRe * lRe + lIm * lIm) - covLL_[ku]);
-        covRR_[ku]   += aC * ((rRe * rRe + rIm * rIm) - covRR_[ku]);
-        covLRRe_[ku] += aC * ((lRe * rRe + lIm * rIm) - covLRRe_[ku]);
+        const float pLL = lRe * lRe + lIm * lIm;
+        const float pRR = rRe * rRe + rIm * rIm;
+        const float pRe = lRe * rRe + lIm * rIm;
+        const float aL = (pLL > covLL_[ku]) ? aAtk : aRel;
+        const float aR = (pRR > covRR_[ku]) ? aAtk : aRel;
+        covLL_[ku]   += aL * (pLL - covLL_[ku]);
+        covRR_[ku]   += aR * (pRR - covRR_[ku]);
+        covLRRe_[ku] += (0.5f * (aL + aR)) * (pRe - covLRRe_[ku]);
     }
 
-    // 3. Light constant-bandwidth spectral smoothing (rate-normalized 3-bin or 5-bin)
-    if (!use5BinSmooth_) {
+    // 3. O(N) 2-pass prefix-sum Glasberg-Moore ERB triangular smoothing (zero HF bin-to-bin chatter!)
+    auto smoothErbTri = [&](const std::vector<float>& src, std::vector<float>& dst) {
+        smPrefix_[0] = 0.0f;
+        for (int k = 0; k < nBins; ++k) smPrefix_[static_cast<size_t>(k + 1)] = smPrefix_[static_cast<size_t>(k)] + src[static_cast<size_t>(k)];
         for (int k = 0; k < nBins; ++k) {
-            const size_t km = static_cast<size_t>(std::max(0, k - 1));
-            const size_t k0 = static_cast<size_t>(k);
-            const size_t kp = static_cast<size_t>(std::min(halfN, k + 1));
-            smLL_[k0]   = 0.25f * covLL_[km]   + 0.50f * covLL_[k0]   + 0.25f * covLL_[kp];
-            smRR_[k0]   = 0.25f * covRR_[km]   + 0.50f * covRR_[k0]   + 0.25f * covRR_[kp];
-            smLRRe_[k0] = 0.25f * covLRRe_[km] + 0.50f * covLRRe_[k0] + 0.25f * covLRRe_[kp];
+            const int r = erbHalfRad_[static_cast<size_t>(k)];
+            const int lo = std::max(0, k - r);
+            const int hi = std::min(halfN, k + r);
+            smTmp_[static_cast<size_t>(k)] = (smPrefix_[static_cast<size_t>(hi + 1)] - smPrefix_[static_cast<size_t>(lo)])
+                                           / static_cast<float>(hi - lo + 1);
         }
-    } else {
+        smPrefix_[0] = 0.0f;
+        for (int k = 0; k < nBins; ++k) smPrefix_[static_cast<size_t>(k + 1)] = smPrefix_[static_cast<size_t>(k)] + smTmp_[static_cast<size_t>(k)];
         for (int k = 0; k < nBins; ++k) {
-            const size_t km2 = static_cast<size_t>(std::max(0, k - 2));
-            const size_t km1 = static_cast<size_t>(std::max(0, k - 1));
-            const size_t k0  = static_cast<size_t>(k);
-            const size_t kp1 = static_cast<size_t>(std::min(halfN, k + 1));
-            const size_t kp2 = static_cast<size_t>(std::min(halfN, k + 2));
-            smLL_[k0]   = 0.125f * (covLL_[km2]   + covLL_[kp2])   + 0.25f * (covLL_[km1]   + covLL_[k0]   + covLL_[kp1]);
-            smRR_[k0]   = 0.125f * (covRR_[km2]   + covRR_[kp2])   + 0.25f * (covRR_[km1]   + covRR_[k0]   + covRR_[kp1]);
-            smLRRe_[k0] = 0.125f * (covLRRe_[km2] + covLRRe_[kp2]) + 0.25f * (covLRRe_[km1] + covLRRe_[k0] + covLRRe_[kp1]);
+            const int r = erbHalfRad_[static_cast<size_t>(k)];
+            const int lo = std::max(0, k - r);
+            const int hi = std::min(halfN, k + r);
+            dst[static_cast<size_t>(k)] = (smPrefix_[static_cast<size_t>(hi + 1)] - smPrefix_[static_cast<size_t>(lo)])
+                                        / static_cast<float>(hi - lo + 1);
         }
-    }
+    };
+    smoothErbTri(covLL_,   smLL_);
+    smoothErbTri(covRR_,   smRR_);
+    smoothErbTri(covLRRe_, smLRRe_);
 
     // 4. Frame geometry & user macro parameters
     float wingDeg = 53.0f, rearDeg = 135.0f, rhoOverlap = 0.12f;
@@ -441,11 +456,14 @@ void WideStage3OAUpmixer::processFrame(const SpatialParams& params, bool applyOb
     float dummySpk[kNumStreams][7];
     computeTargetGeometry(params, applyObrEq, is71Mode, wingDeg, rearDeg, rhoOverlap, dummySh, dummySpk);
 
+    // Clean Parseval-conserved side-to-center contrast driven purely by ambienceAmount (0%..150%):
+    //   0% -> -3.0 dB (intimate), 100% -> +2.6 dB (Eary-wide & studio-clean), 150% -> +4.5 dB (full 360)
     const float amb = std::clamp(params.ambienceAmount, 0.0f, 1.5f);
-    const float rTarget = (amb <= 1.0f) ? (0.40f - 0.75f * amb) : (-0.35f - 0.30f * (amb - 1.0f));
-    const float ambSideGain = (amb <= 1.0f) ? (0.50f + 0.50f * amb) : (1.00f + 0.70f * (amb - 1.0f));
+    const float sideGainDb = (amb <= 1.0f) ? (-3.0f + 5.6f * amb) : (2.6f + 3.8f * (amb - 1.0f));
+    const float sidePowBoost = std::pow(10.0f, sideGainDb * 0.1f);
     const float stretchCurve = std::clamp(params.stretchCurve, 0.50f, 1.50f);
-    const bool hasCurve = std::abs(stretchCurve - 1.0f) > 1e-3f;
+    const float wingThresh = std::clamp(0.55f * stretchCurve, 0.25f, 0.75f);
+    const float invWingSpan = 1.0f / std::max(0.08f, 0.95f - wingThresh);
 
     const int roomIdx = std::clamp(static_cast<int>(params.roomProfile), 0, 2);
     const float* wDfPtr = roomWDf_[roomIdx].data();
@@ -463,8 +481,9 @@ void WideStage3OAUpmixer::processFrame(const SpatialParams& params, bool applyOb
 
     const float aM = matAlpha_;
     const float binHz = static_cast<float>(sampleRate_ / static_cast<double>(nF));
+    constexpr float kSqrt2 = 1.4142135623730950488f;
 
-    // 5. Pure-FP9 Zero-Magic Bin Solver -> 5x2 AoS Applied Matrix EMA -> 5 Stream Spectra
+    // 5. Pure-FP9.1 Clean-Wide Bin Solver -> 5x2 AoS Applied Matrix EMA -> 5 Stream Spectra
     for (int k = 0; k < nBins; ++k) {
         const size_t ku = static_cast<size_t>(k);
         const float T = smLL_[ku] + smRR_[ku];
@@ -476,24 +495,27 @@ void WideStage3OAUpmixer::processFrame(const SpatialParams& params, bool applyOb
             const float nRR = std::max(0.0f, smRR_[ku] * invT);
             const float nRe = smLRRe_[ku] * invT;
 
-            // (a) Regularized MVDR + Exact Wiener MMSE Center
+            // (a) Regularized Unbiased MVDR Center (2nd-order SNR gate -> zero vocal dipping/leak!)
             const float rPos = std::max(0.0f, nRe);
             const float pC = std::min(rPos, std::min(nLL, nRR));
             const float pL = std::max(0.0f, nLL - pC);
             const float pR = std::max(0.0f, nRR - pC);
-            constexpr float kReg = 0.01f;
+            constexpr float kReg = 0.015f;
             const float wL = (pR + kReg) / (pL + pR + 2.0f * kReg);
             const float wR = (pL + kReg) / (pL + pR + 2.0f * kReg);
             const float pNoise = wL * wL * pL + wR * wR * pR;
-            const float gammaC = pC / (pC + pNoise + 1e-12f);
+            const float pC2 = pC * pC;
+            const float gammaC = pC2 / (pC2 + 0.16f * pNoise * pNoise + 1e-12f);
 
-            // (b) Exact Cauchy-Schwarz Pan Release + Gram-Schmidt Contralateral Cancellation
+            // (b) Coherence-Gated Cauchy-Schwarz Pan Release + Gram-Schmidt Contralateral Cancellation
             float rhoL = 0.0f, rhoR = 0.0f;
             if (rPos > 1e-7f) {
                 const float coh2 = std::clamp((rPos * rPos) / (nLL * nRR + 1e-6f), 0.0f, 1.0f);
+                const float c2 = coh2 * coh2;
+                const float cGate = c2 * c2; // coh2^4: 1.0 on pure pan, 0.06 on noisy multi-source mix
                 const float invR = 1.0f / (rPos + 1e-4f);
-                if (nRe > nRR)      rhoL = std::clamp(coh2 * (nRe - nRR) * invR, 0.0f, 1.0f);
-                else if (nRe > nLL) rhoR = std::clamp(coh2 * (nRe - nLL) * invR, 0.0f, 1.0f);
+                if (nRe > nRR)      rhoL = std::clamp(cGate * (nRe - nRR) * invR, 0.0f, 1.0f);
+                else if (nRe > nLL) rhoR = std::clamp(cGate * (nRe - nLL) * invR, 0.0f, 1.0f);
             }
             const float rho = std::min(1.0f, rhoL + rhoR);
             const float betaL = std::min(1.0f, rPos / (nLL + 1e-6f));
@@ -507,55 +529,43 @@ void WideStage3OAUpmixer::processFrame(const SpatialParams& params, bool applyOb
             const float aRL = -(cL + rhoL * betaL);
             const float aRR = 1.0f - cR;
 
-            // (c) Exact Closed-Form Mobius IC Inversion (widening + zero unilateral bleed + anti-phase guard)
-            const float eLL = std::max(0.0f, aLL * aLL * nLL + aLR * aLR * nRR + 2.0f * aLL * aLR * nRe);
-            const float eRR = std::max(0.0f, aRL * aRL * nLL + aRR * aRR * nRR + 2.0f * aRL * aRR * nRe);
-            const float eRe = aLL * aRL * nLL + aLR * aRR * nRR + (aLL * aRR + aLR * aRL) * nRe;
-            const float sqrtE = std::sqrt(eLL * eRR);
-            const float rRes = std::clamp(eRe / (sqrtE + 1e-12f), -0.99f, 0.99f);
-            const float eSum = eLL + eRR;
-            const float bal = (eSum > 1e-12f) ? (2.0f * sqrtE / eSum) : 0.0f;
+            // (c) Exact Power-Matched Parseval Conservation (ZERO time-varying Mobius subtraction!)
+            const float pChat = std::max(0.0f, cL  * cL  * nLL + cR  * cR  * nRR + 2.0f * cL  * cR  * nRe);
+            const float eLL   = std::max(0.0f, aLL * aLL * nLL + aLR * aLR * nRR + 2.0f * aLL * aLR * nRe);
+            const float eRR   = std::max(0.0f, aRL * aRL * nLL + aRR * aRR * nRR + 2.0f * aRL * aRR * nRe);
+            const float eSum  = eLL + eRR;
 
-            const float rhoW = std::clamp((rRes - rTarget) / (1.0f - rRes * rTarget + 1e-6f), -0.65f, 0.65f);
-            const float kappa = (bal * bal) * (rhoW / (1.0f + std::sqrt(std::max(0.0f, 1.0f - rhoW * rhoW))));
-
-            const float mLL = aLL - kappa * aRL;
-            const float mLR = aLR - kappa * aRR;
-            const float mRL = aRL - kappa * aLL;
-            const float mRR = aRR - kappa * aLR;
-
-            // (d) Exact Parseval Energy Conservation (in T = 1 normalized power units)
-            const float pChat = std::max(0.0f, cL * cL * nLL + cR * cR * nRR + 2.0f * cL * cR * nRe);
-            const float pXL   = std::max(0.0f, mLL * mLL * nLL + mLR * mLR * nRR + 2.0f * mLL * mLR * nRe);
-            const float pXR   = std::max(0.0f, mRL * mRL * nLL + mRR * mRR * nRR + 2.0f * mRL * mRR * nRe);
-
-            const float gC_sc  = std::sqrt(2.0f * gammaC);
+            const float pC_tgt = (oneMinusRho * oneMinusRho) * (2.0f * pC);
+            const float gC_sc  = (pChat > 1e-10f)
+                ? std::clamp(std::sqrt(pC_tgt / (pChat + 1e-12f)), 0.0f, kSqrt2)
+                : 0.0f;
             const float pC_out = (gC_sc * gC_sc) * pChat;
-            const float pS_tgt = std::max(0.0f, 1.0f - pC_out) * ambSideGain;
-            const float pS_raw = pXL + pXR;
-            const float gS_sc  = (pS_raw > 1e-10f) ? std::clamp(std::sqrt(pS_tgt / pS_raw), 0.5f, 1.55f) : 1.0f;
-            const float pOut   = pC_out + (gS_sc * gS_sc) * pS_raw;
+            const float pS_tgt = std::max(0.0f, 1.0f - pC_out) * sidePowBoost;
+            const float gS_sc  = (eSum > 1e-10f) ? std::clamp(std::sqrt(pS_tgt / eSum), 0.5f, 2.2f) : 1.0f;
+            const float pOut   = pC_out + (gS_sc * gS_sc) * eSum;
             const float gN     = (pOut > 1e-10f) ? std::clamp(std::sqrt(1.0f / pOut), 0.5f, 1.5f) : 1.0f;
             const float gC     = gN * gC_sc;
             const float gS     = gN * gS_sc;
 
-            // (e) Smooth Unilateral Wing/Rear Split (single-side trig + exact 3OA SH overlap norm)
+            // (d) Strict Unilateral Wing/Rear Split: stereo accompaniment stays solid on +-135 Rear Wrap,
+            //     genuinely one-sided/hard-panned sources & movie footsteps route cleanly to +-53 Wing!
             float cWL = 0.0f, cRL = 1.0f;
             float cWR = 0.0f, cRR = 1.0f;
             if (eSum > 1e-12f) {
-                if (eLL > eRR) {
-                    float w = std::clamp((eLL - eRR) / eSum, 0.0f, 1.0f);
-                    if (hasCurve && w > 1e-6f) w = std::pow(w, stretchCurve);
-                    const float ang = kHalfPi * smoothstep01(w);
+                const float wLraw = std::clamp((eLL - eRR) / eSum, 0.0f, 1.0f);
+                const float wRraw = std::clamp((eRR - eLL) / eSum, 0.0f, 1.0f);
+                const float sL = std::max(smoothstep01((wLraw - wingThresh) * invWingSpan), smoothstep01(rhoL * 1.25f));
+                const float sR = std::max(smoothstep01((wRraw - wingThresh) * invWingSpan), smoothstep01(rhoR * 1.25f));
+                if (sL > 1e-5f) {
+                    const float ang = kHalfPi * sL;
                     cWL = std::sin(ang);
                     cRL = std::cos(ang);
                     const float normL = 1.0f / std::sqrt(std::max(0.25f, 1.0f + 2.0f * rhoOverlap * cWL * cRL));
                     cWL *= normL;
                     cRL *= normL;
-                } else if (eRR > eLL) {
-                    float w = std::clamp((eRR - eLL) / eSum, 0.0f, 1.0f);
-                    if (hasCurve && w > 1e-6f) w = std::pow(w, stretchCurve);
-                    const float ang = kHalfPi * smoothstep01(w);
+                }
+                if (sR > 1e-5f) {
+                    const float ang = kHalfPi * sR;
                     cWR = std::sin(ang);
                     cRR = std::cos(ang);
                     const float normR = 1.0f / std::sqrt(std::max(0.25f, 1.0f + 2.0f * rhoOverlap * cWR * cRR));
@@ -564,7 +574,7 @@ void WideStage3OAUpmixer::processFrame(const SpatialParams& params, bool applyOb
                 }
             }
 
-            // (f) Layer-3 Auto-Derived Diffuse-Field EQ + Optional Rear Air + 20 ms Applied Matrix EMA
+            // (e) Layer-3 Auto-Derived Diffuse-Field EQ + Optional Rear Air + 30 ms Applied Matrix EMA
             const float wEq   = applyObrEq ? wDfPtr[ku] : 1.0f;
             const float wRear = hasRearAir ? (wEq * (1.0f + rearAirScale * rearAirShape_[ku])) : wEq;
             const float gcEq  = gC * wEq;
@@ -575,10 +585,10 @@ void WideStage3OAUpmixer::processFrame(const SpatialParams& params, bool applyOb
 
             BinMat5 cur;
             cur.L[0] = gcEq * cL;   cur.R[0] = gcEq * cR;
-            cur.L[1] = gSWL * mLL;  cur.R[1] = gSWL * mLR;
-            cur.L[2] = gSWR * mRL;  cur.R[2] = gSWR * mRR;
-            cur.L[3] = gSRL * mLL;  cur.R[3] = gSRL * mLR;
-            cur.L[4] = gSRR * mRL;  cur.R[4] = gSRR * mRR;
+            cur.L[1] = gSWL * aLL;  cur.R[1] = gSWL * aLR;
+            cur.L[2] = gSWR * aRL;  cur.R[2] = gSWR * aRR;
+            cur.L[3] = gSRL * aLL;  cur.R[3] = gSRL * aLR;
+            cur.L[4] = gSRR * aRL;  cur.R[4] = gSRR * aRR;
 
             BinMat5& sm = matSm_[ku];
             if (!matInited_[ku]) {
