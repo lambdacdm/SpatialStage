@@ -913,12 +913,13 @@ void SpatialStageApp::drawSpatialRadar(float diameter) {
     dl->PathArcTo(c, R + dp(2), -kPi * 0.5f - stretchRad, -kPi * 0.5f + stretchRad, 48);
     dl->PathStroke(arcCol, 0, dp(2.4f));
 
+    const bool isContinuous3OA = !isNative && (config_.params.engineMode == EngineMode::WideStage3OA);
+    const float halfW = (kPi / kRadarSectors) * (isContinuous3OA ? 0.86f : 1.55f);
     for (int s = 0; s < kRadarSectors; ++s) {
         const float norm = telDisp_.radarEma[s];
         if (norm < 0.025f) continue;
         const float az = static_cast<float>(s) * (2.0f * kPi / kRadarSectors);
         const float angCenter = -kPi * 0.5f - az;
-        const float halfW = (kPi / kRadarSectors) * 0.78f;
         const float rLen = R * (0.20f + 0.78f * norm);
         const ImU32 baseCol = !enabled ? IM_COL32(130, 142, 162, 0)
                                        : (isNative ? IM_COL32(52, 211, 153, 0) : IM_COL32(38, 216, 246, 0));

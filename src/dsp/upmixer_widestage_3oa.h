@@ -45,7 +45,7 @@ public:
     void process(const float* inL, const float* inR,
                  float* const* outAmbientSH, float* const* outDirectSH,
                  int numSamples, const SpatialParams& params,
-                 float* radarOut16 = nullptr,
+                 float* radarOut = nullptr,
                  bool applyObrEq = true) noexcept;
 
     // Mode 2: Discrete Windows 7.1 speaker output {FL, FR, C, LFE(0), RL, RR, SL, SR}
@@ -53,7 +53,7 @@ public:
     void processToWin71(const float* inL, const float* inR,
                         float* const* outWin8, int numSamples,
                         const SpatialParams& params,
-                        float* radarOut16 = nullptr,
+                        float* radarOut = nullptr,
                         bool applyObrEq = true) noexcept;
 
     // Exact horizontal (el=0) 3OA ACN/SN3D weights (matches obr::AmbisonicEncoder bit-for-bit).
@@ -72,6 +72,15 @@ public:
         computeCenterBloomWeights(bloomK, cG, sG, outSH);
     }
 
+    // Exact 2D horizontal 3OA max-rE polar beamformer RMS over all kRadarSectors (360 deg, 0=front, CCW).
+    static void computeHorizontalMaxRERadar(const float* const* shAmb,
+                                            const float* const* shDir,
+                                            bool hasDir, int numSamples,
+                                            float outRms[kRadarSectors]) noexcept;
+
+    // Magnitude response |w_maxrE(theta_s)^T * y_h| of a stationary 3OA SH vector (for smooth sub-bass radar blend).
+    static void computeSH3MaxRELobe(const float sh[kNumSH], float outLobe[kRadarSectors]) noexcept;
+
 private:
     static constexpr int kNumStreams = 7; // 0=C, 1=FL, 2=FR, 3=SL(L), 4=SR(R), 5=RL, 6=RR
 
@@ -84,12 +93,14 @@ private:
     struct ArcGeometry {
         bool valid = false;
         float keyStretch = -1.0f;
+        float keyCurve = -1.0f;
         float keyHeight = -1.0f;
         float keyLeak = -1.0f;
         int keyRoom = -1;
         bool keyApplyObrEq = true;
         bool keyIs71Mode = false;
 
+        static constexpr int kResLutSize = 129;
         float slDeg = 58.0f;
         float rlDeg = 120.0f;
         float invSlSpan = 0.0f;
@@ -98,7 +109,11 @@ private:
         float dFS = 0.25f, dSR = 0.45f, dFR = 0.17f;
         float dCF = 0.50f, dCS = 0.10f, dCR = 0.05f;
         float sideStretchComp = 1.0f;
-        int streamSec[kNumStreams] = { 0, 1, 15, 4, 12, 6, 10 };
+        int streamSec[kNumStreams] = { 0, 3, 29, 8, 24, 12, 20 };
+        float resThetaLut[kResLutSize] = {};
+        float resVbapFL[kResLutSize] = {};
+        float resVbapSL[kResLutSize] = {};
+        float resVbapRL[kResLutSize] = {};
         float sh[kNumStreams][kNumSH] = {};
         float spk7[kNumStreams][7] = {};
     };

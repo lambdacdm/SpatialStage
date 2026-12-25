@@ -156,7 +156,7 @@ struct SpatialParams {
     bool bypassAllEffects = false;    // True hard bypass (skips EQ + Leveler + Spatial)
 };
 
-static constexpr int kRadarSectors = 16;  // 16 angular sectors around 360 deg (0 = front, CCW)
+static constexpr int kRadarSectors = 32;  // 32 angular sectors around 360 deg (11.25 deg/sector, 0 = front, CCW)
 
 struct SpatialMeters {
     std::atomic<float> inPeakL{0.0f};

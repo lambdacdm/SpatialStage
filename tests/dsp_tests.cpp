@@ -441,12 +441,13 @@ static void testMovieDirectionalAndDualSource() {
     checkDual(90.0f, 8.5f);
     checkDual(135.0f, 8.0f);
 
-    // 135-deg Hard-Pan L wraps to RL (sector 6 > sector 4) while maintaining >7.5 dB rear separation (R5)
+    // 135-deg Hard-Pan L wraps to rear-left (~120 deg: sector 11=123.75 deg, sector 12=135 deg)
+    // in continuous 32-sector 3OA max-rE polar radar while maintaining >7.5 dB rear separation (R5)
     {
         p.stretchMaxDeg = 135.0f;
         eng.reset();
         eng.publishParams(p);
-        double eL = 0.0, eR = 0.0, rRL = 0.0, rSL = 0.0;
+        double eL = 0.0, eR = 0.0, rRearPeak = 0.0, rRear135 = 0.0, rSide90 = 0.0, rSide56 = 0.0;
         for (int b = 0; b < nBlocks; ++b) {
             for (int i = 0; i < 256; ++i) {
                 inL[static_cast<size_t>(i)] = s1[static_cast<size_t>(b * 256 + i)] * 1.41421356f;
@@ -458,15 +459,48 @@ static void testMovieDirectionalAndDualSource() {
                     eL += double(outL[static_cast<size_t>(i)]) * outL[static_cast<size_t>(i)];
                     eR += double(outR[static_cast<size_t>(i)]) * outR[static_cast<size_t>(i)];
                 }
-                rRL += eng.meters().radarSector[6].load();
-                rSL += eng.meters().radarSector[4].load();
+                rRearPeak += eng.meters().radarSector[11].load(); // +123.75 deg (autoRearDeg ~120 deg)
+                rRear135  += eng.meters().radarSector[12].load(); // +135.00 deg
+                rSide90   += eng.meters().radarSector[8].load();  //  +90.00 deg
+                rSide56   += eng.meters().radarSector[5].load();  //  +56.25 deg (autoSideDeg ~58 deg)
             }
         }
-        const float rearIld = static_cast<float>(10.0 * std::log10((eL + 1e-20) / (eR + 1e-20)));
-        const float rlVsSlDb = static_cast<float>(20.0 * std::log10((rRL + 1e-12) / (rSL + 1e-12)));
-        CHECK(rearIld > 7.5f && rlVsSlDb > 6.0f,
-              "135-deg Hard-Pan L Rear Wrap (R5): RearILD=%+.2f dB (>7.5), Radar RL/SL=%+.1f dB (>6.0)",
-              rearIld, rlVsSlDb);
+        const float rearIld    = static_cast<float>(10.0 * std::log10((eL + 1e-20) / (eR + 1e-20)));
+        const float rearVs56Db = static_cast<float>(20.0 * std::log10((rRearPeak + 1e-12) / (rSide56 + 1e-12)));
+        const float rearVs90Db = static_cast<float>(20.0 * std::log10((rRear135 + 1e-12) / (rSide90 + 1e-12)));
+        CHECK(rearIld > 7.5f && rearVs56Db > 10.0f && rearVs90Db > 1.5f,
+              "135-deg Hard-Pan L Rear Wrap (R5): RearILD=%+.2f dB (>7.5), 3OA Radar 124/56=%+.1f dB (>10), 135/90=%+.1f dB (>1.5)",
+              rearIld, rearVs56Db, rearVs90Db);
+    }
+
+    // 8d. Front-Arc FL/FR Density (PartCoh +3 dB, r=0.6) & Continuous 32-Sector 3OA Radar Sanity
+    {
+        p.stretchMaxDeg = 135.0f;
+        eng.reset();
+        eng.publishParams(p);
+        const float gR = std::pow(10.0f, -3.0f / 20.0f);
+        double radAcc[kRadarSectors] = {};
+        for (int b = 0; b < nBlocks; ++b) {
+            for (int i = 0; i < 256; ++i) {
+                const size_t idx = static_cast<size_t>(b * 256 + i);
+                inL[static_cast<size_t>(i)] = s1[idx];
+                inR[static_cast<size_t>(i)] = (0.6f * s1[idx] + 0.8f * s2[idx]) * gR;
+            }
+            eng.processStereoBlock(inL.data(), inR.data(), outL.data(), outR.data());
+            if (b >= 30) {
+                for (int s = 0; s < kRadarSectors; ++s) radAcc[s] += eng.meters().radarSector[s].load();
+            }
+        }
+        int activeSectors = 0;
+        double maxRad = 0.0;
+        for (int s = 0; s < kRadarSectors; ++s) maxRad = std::max(maxRad, radAcc[s]);
+        for (int s = 0; s < kRadarSectors; ++s) {
+            if (radAcc[s] > 0.15 * maxRad) ++activeSectors;
+        }
+        const float flVsRearDb = static_cast<float>(20.0 * std::log10((radAcc[3] + 1e-12) / (radAcc[11] + 1e-12)));
+        CHECK(flVsRearDb > 0.5f && activeSectors >= 12,
+              "135-deg Front-Arc FL Density & 3OA Radar (PartCoh +3dB r=0.6): FL(34)/RL(124)=%+.2f dB (>+0.5), activeSectors=%d/32 (>=12)",
+              flVsRearDb, activeSectors);
     }
 
     // 8c. Micro-ILD Narrator Stability at BOTH 90 deg and 135 deg (R4)

@@ -393,21 +393,21 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
             return static_cast<float>(std::sqrt(e / kBlockSize));
         };
         radar16[0]  = chRms(2); // C (0°)
-        radar16[1]  = chRms(0); // FL (+30°)
-        radar16[15] = chRms(1); // FR (-30°)
-        radar16[4]  = chRms(detectedIs51_ ? 4 : 6); // SL (+90°)
-        radar16[12] = chRms(detectedIs51_ ? 5 : 7); // SR (-90°)
+        radar16[3]  = chRms(0); // FL (+30° ≈ +33.75°)
+        radar16[29] = chRms(1); // FR (-30° ≈ -33.75°)
+        radar16[8]  = chRms(detectedIs51_ ? 4 : 6); // SL (+90°)
+        radar16[24] = chRms(detectedIs51_ ? 5 : 7); // SR (-90°)
         if (!detectedIs51_) {
-            radar16[6]  = chRms(4); // RL (+135°)
-            radar16[10] = chRms(5); // RR (-135°)
+            radar16[12] = chRms(4); // RL (+135°)
+            radar16[20] = chRms(5); // RR (-135°)
         }
     } else if (p.engineMode == EngineMode::VirtualStereo20) {
         obrPool_.encodeStereoTo3OA(workIn_[0].data(), workIn_[1].data(),
                                    shAmbPtrs_.data(), kBlockSize, false);
         obrPool_.decode3OA(p.roomProfile, shAmbPtrs_.data(), wetL_.data(), wetR_.data(), false);
         trimDb += modeTrimDb_[static_cast<int>(EngineMode::VirtualStereo20)][rIdx];
-        radar16[1]  = pkInL * 0.7f;
-        radar16[15] = pkInR * 0.7f;
+        radar16[3]  = pkInL * 0.7f;
+        radar16[29] = pkInR * 0.7f;
     }
 #ifdef SPATIALSTAGE_INTERNAL_AB_BENCH
     else if (p.engineMode == EngineMode::EaryRef) {
@@ -427,8 +427,8 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
             for (int i = 0; i < kBlockSize; ++i) e += double(earyWin8_[c][i]) * earyWin8_[c][i];
             return static_cast<float>(std::sqrt(e / kBlockSize)) * earyTrimG;
         };
-        radar16[0] = eRms(2); radar16[1] = eRms(0); radar16[15] = eRms(1);
-        radar16[4] = eRms(6); radar16[12] = eRms(7); radar16[6] = eRms(4); radar16[10] = eRms(5);
+        radar16[0] = eRms(2); radar16[3] = eRms(0); radar16[29] = eRms(1);
+        radar16[8] = eRms(6); radar16[24] = eRms(7); radar16[12] = eRms(4); radar16[20] = eRms(5);
     }
 #endif
     else if (p.engineMode == EngineMode::WideStage71OBR) {
@@ -469,8 +469,8 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
             const float subRms = static_cast<float>(std::sqrt(subSq / kBlockSize));
             radar16[0] = std::hypot(radar16[0], subRms * cG);
             if (sG > 1e-6f) {
-                radar16[1]  = std::hypot(radar16[1],  subRms * sG);
-                radar16[15] = std::hypot(radar16[15], subRms * sG);
+                radar16[3]  = std::hypot(radar16[3],  subRms * sG);
+                radar16[29] = std::hypot(radar16[29], subRms * sG);
             }
         }
 
@@ -520,10 +520,10 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
                 subSq += double(subMono) * subMono;
             }
             const float subRms = static_cast<float>(std::sqrt(subSq / kBlockSize));
-            radar16[0] = std::hypot(radar16[0], subRms * cG);
-            if (sG > 1e-6f) {
-                radar16[1]  = std::hypot(radar16[1],  subRms * sG);
-                radar16[15] = std::hypot(radar16[15], subRms * sG);
+            float subLobe[kRadarSectors];
+            WideStage3OAUpmixer::computeSH3MaxRELobe(subBloomSH_, subLobe);
+            for (int s = 0; s < kRadarSectors; ++s) {
+                radar16[s] = std::hypot(radar16[s], subRms * subLobe[s]);
             }
             for (int q = 0; q < 16; ++q) {
                 const float w = subBloomSH_[q] * kSubAlign;

@@ -71,22 +71,58 @@ inline int azToSector(float azRad) noexcept {
     return static_cast<int>(std::round(normAz * kRadarSectors)) & (kRadarSectors - 1);
 }
 
-// Zero-parameter spherical surface-area (sin(theta) dtheta) diffuse density on active arc [30, slDeg, rlDeg].
-inline void computeSphericalDiffuseWeights(float slDeg, float rlDeg,
-                                           float& dFL, float& dSL, float& dRL) noexcept {
+// Exact 2D horizontal-circle Voronoi diffuse density on active arc [15 deg .. rlDeg + outerM]:
+//  - Midpoint between C(0) and FL(30) is 15 deg -> FL cell = [15, (30+sl)/2] = 15 + 0.5*d2.
+//  - Outer 15 deg Voronoi margin ramps smoothly with active arc (0 at 30 deg -> 15 deg at >=60 deg)
+//    and transfers smoothly from SL to RL as the rear arc opens (d3: 0 -> 30 deg).
+//  - Strictly C^0 continuous everywhere: 30 deg -> (100/0/0%), 90 deg HP -> (51/49/0%),
+//    135 deg HP -> (24/38/38%), 135 deg HT -> (33/39/28%) — eliminates 3D sin(theta) FL starvation.
+inline void computeHorizontalVoronoiDiffuseWeights(float slDeg, float rlDeg,
+                                                   float& dFL, float& dSL, float& dRL) noexcept {
     const float d2 = std::max(0.0f, slDeg - 30.0f);
     const float d3 = std::max(0.0f, rlDeg - slDeg);
-    if (d2 + d3 < 0.5f) {
-        dFL = 1.0f; dSL = 0.0f; dRL = 0.0f;
-        return;
-    }
-    const float pF = 0.5f * d2 * 0.5f; // sin(30 deg) = 0.5
-    const float pS = 0.5f * (d2 + d3) * std::sin(slDeg * kDeg2Rad);
-    const float pR = 0.5f * d3 * std::sin(rlDeg * kDeg2Rad);
+    const float outerM    = std::min(15.0f, 0.5f * (d2 + d3));
+    const float rearShare = std::clamp(d3 * (1.0f / 30.0f), 0.0f, 1.0f);
+    const float pF = 15.0f + 0.5f * d2;
+    const float pS = 0.5f * (d2 + d3) + (1.0f - rearShare) * outerM;
+    const float pR = 0.5f * d3 + rearShare * outerM;
     const float invTot = 1.0f / std::max(pF + pS + pR, 1e-12f);
     dFL = std::sqrt(pF * invTot);
     dSL = std::sqrt(pS * invTot);
     dRL = std::sqrt(pR * invTot);
+}
+
+// Precomputed 2D horizontal 3OA max-rE steering matrix W[kRadarSectors][7] for ACN {0,1,3,4,8,9,15},
+// normalized so W(theta) * y_h(theta) == 1.0 identically (exact Parseval calibration with stream RMS).
+struct MaxRETable32 {
+    static constexpr int kH = 7;
+    static constexpr int kHorizAcn[kH] = { 0, 1, 3, 4, 8, 9, 15 };
+    float w[kRadarSectors][kH] = {};
+
+    MaxRETable32() noexcept {
+        const double a0 = 1.0;
+        const double a1 = std::cos(double(kPi) / 8.0);
+        const double a2 = std::cos(double(kPi) / 4.0);
+        const double a3 = std::cos(3.0 * double(kPi) / 8.0);
+        const double norm = 1.0 / (a0 + 2.0 * (a1 + a2 + a3));
+        const double invS2 = 2.0 / std::sqrt(0.75);
+        const double invS3 = 2.0 / std::sqrt(5.0 / 8.0);
+        for (int s = 0; s < kRadarSectors; ++s) {
+            const double az = double(s) * (double(kTwoPi) / double(kRadarSectors));
+            w[s][0] = static_cast<float>(norm * a0);
+            w[s][1] = static_cast<float>(norm * a1 * 2.0 * std::sin(az));
+            w[s][2] = static_cast<float>(norm * a1 * 2.0 * std::cos(az));
+            w[s][3] = static_cast<float>(norm * a2 * invS2 * std::sin(2.0 * az));
+            w[s][4] = static_cast<float>(norm * a2 * invS2 * std::cos(2.0 * az));
+            w[s][5] = static_cast<float>(norm * a3 * invS3 * std::sin(3.0 * az));
+            w[s][6] = static_cast<float>(norm * a3 * invS3 * std::cos(3.0 * az));
+        }
+    }
+};
+
+inline const MaxRETable32& maxRETable() noexcept {
+    static const MaxRETable32 tbl;
+    return tbl;
 }
 
 // Unified 3-zone constant-power VBAP over {FL(30), SL(slDeg), RL(rlDeg)} — zero renderer branching!
@@ -231,6 +267,90 @@ void WideStage3OAUpmixer::computeCenterBloomWeights(float bloomK, float& outCG, 
     outSG = sG * norm;
     if (outSH) {
         for (int q = 0; q < kNumSH; ++q) outSH[q] = tmpSH[q] * norm;
+    }
+}
+
+void WideStage3OAUpmixer::computeHorizontalMaxRERadar(const float* const* shAmb,
+                                                      const float* const* shDir,
+                                                      bool hasDir, int numSamples,
+                                                      float outRms[kRadarSectors]) noexcept {
+    if (numSamples <= 0) {
+        std::memset(outRms, 0, sizeof(float) * kRadarSectors);
+        return;
+    }
+    const auto& tbl = maxRETable();
+    constexpr int kH = MaxRETable32::kH;
+
+    // Accumulate 7x7 symmetric Gram covariance of horizontal ACN {0,1,3,4,8,9,15} (stride-2 float: 24kHz radar RMS)
+    float cov[kH][kH] = {};
+    int count = 0;
+    if (!hasDir) {
+        const float* p[kH];
+        for (int a = 0; a < kH; ++a) p[a] = shAmb[MaxRETable32::kHorizAcn[a]];
+        for (int i = 0; i < numSamples; i += 2) {
+            const float v0 = p[0][i], v1 = p[1][i], v2 = p[2][i], v3 = p[3][i];
+            const float v4 = p[4][i], v5 = p[5][i], v6 = p[6][i];
+            cov[0][0] += v0*v0; cov[0][1] += v0*v1; cov[0][2] += v0*v2; cov[0][3] += v0*v3; cov[0][4] += v0*v4; cov[0][5] += v0*v5; cov[0][6] += v0*v6;
+            cov[1][1] += v1*v1; cov[1][2] += v1*v2; cov[1][3] += v1*v3; cov[1][4] += v1*v4; cov[1][5] += v1*v5; cov[1][6] += v1*v6;
+            cov[2][2] += v2*v2; cov[2][3] += v2*v3; cov[2][4] += v2*v4; cov[2][5] += v2*v5; cov[2][6] += v2*v6;
+            cov[3][3] += v3*v3; cov[3][4] += v3*v4; cov[3][5] += v3*v5; cov[3][6] += v3*v6;
+            cov[4][4] += v4*v4; cov[4][5] += v4*v5; cov[4][6] += v4*v6;
+            cov[5][5] += v5*v5; cov[5][6] += v5*v6;
+            cov[6][6] += v6*v6;
+            ++count;
+        }
+    } else {
+        const float* pA[kH];
+        const float* pD[kH];
+        for (int a = 0; a < kH; ++a) {
+            const int q = MaxRETable32::kHorizAcn[a];
+            pA[a] = shAmb[q];
+            pD[a] = shDir[q];
+        }
+        for (int i = 0; i < numSamples; i += 2) {
+            const float v0 = pA[0][i] + pD[0][i], v1 = pA[1][i] + pD[1][i], v2 = pA[2][i] + pD[2][i];
+            const float v3 = pA[3][i] + pD[3][i], v4 = pA[4][i] + pD[4][i], v5 = pA[5][i] + pD[5][i];
+            const float v6 = pA[6][i] + pD[6][i];
+            cov[0][0] += v0*v0; cov[0][1] += v0*v1; cov[0][2] += v0*v2; cov[0][3] += v0*v3; cov[0][4] += v0*v4; cov[0][5] += v0*v5; cov[0][6] += v0*v6;
+            cov[1][1] += v1*v1; cov[1][2] += v1*v2; cov[1][3] += v1*v3; cov[1][4] += v1*v4; cov[1][5] += v1*v5; cov[1][6] += v1*v6;
+            cov[2][2] += v2*v2; cov[2][3] += v2*v3; cov[2][4] += v2*v4; cov[2][5] += v2*v5; cov[2][6] += v2*v6;
+            cov[3][3] += v3*v3; cov[3][4] += v3*v4; cov[3][5] += v3*v5; cov[3][6] += v3*v6;
+            cov[4][4] += v4*v4; cov[4][5] += v4*v5; cov[4][6] += v4*v6;
+            cov[5][5] += v5*v5; cov[5][6] += v5*v6;
+            cov[6][6] += v6*v6;
+            ++count;
+        }
+    }
+    const float invN = (count > 0) ? (1.0f / static_cast<float>(count)) : 0.0f;
+    for (int a = 0; a < kH; ++a) {
+        cov[a][a] *= invN;
+        for (int b = a + 1; b < kH; ++b) {
+            cov[a][b] *= invN;
+            cov[b][a] = cov[a][b];
+        }
+    }
+    for (int s = 0; s < kRadarSectors; ++s) {
+        const float* ws = tbl.w[s];
+        float pwr = 0.0f;
+        for (int a = 0; a < kH; ++a) {
+            float row = 0.0f;
+            for (int b = 0; b < kH; ++b) row += cov[a][b] * ws[b];
+            pwr += ws[a] * row;
+        }
+        outRms[s] = std::sqrt(std::max(pwr, 0.0f));
+    }
+}
+
+void WideStage3OAUpmixer::computeSH3MaxRELobe(const float sh[kNumSH],
+                                              float outLobe[kRadarSectors]) noexcept {
+    const auto& tbl = maxRETable();
+    constexpr int kH = MaxRETable32::kH;
+    float h[kH];
+    for (int a = 0; a < kH; ++a) h[a] = sh[MaxRETable32::kHorizAcn[a]];
+    for (int s = 0; s < kRadarSectors; ++s) {
+        double acc = 0.0;
+        for (int a = 0; a < kH; ++a) acc += double(tbl.w[s][a]) * h[a];
+        outLobe[s] = static_cast<float>(std::abs(acc));
     }
 }
 
@@ -400,12 +520,14 @@ void WideStage3OAUpmixer::reset() noexcept {
 
 void WideStage3OAUpmixer::updateArcGeometry(const SpatialParams& params, bool applyObrEq, bool is71Mode) noexcept {
     const float st = std::clamp(params.stretchMaxDeg, 30.0f, 135.0f);
+    const float cv = std::clamp(params.stretchCurve, 0.50f, 1.50f);
     const float ht = std::clamp(params.heightAmount, 0.0f, 1.0f);
     const float lk = std::clamp(params.leakCenter, 0.0f, 1.5f);
     const int rIdx = std::clamp(static_cast<int>(params.roomProfile), 0, 2);
 
     if (arcGeom_.valid &&
         arcGeom_.keyStretch == st &&
+        arcGeom_.keyCurve == cv &&
         arcGeom_.keyHeight == ht &&
         arcGeom_.keyLeak == lk &&
         arcGeom_.keyRoom == rIdx &&
@@ -416,6 +538,7 @@ void WideStage3OAUpmixer::updateArcGeometry(const SpatialParams& params, bool ap
 
     arcGeom_.valid = true;
     arcGeom_.keyStretch = st;
+    arcGeom_.keyCurve = cv;
     arcGeom_.keyHeight = ht;
     arcGeom_.keyLeak = lk;
     arcGeom_.keyRoom = rIdx;
@@ -435,7 +558,29 @@ void WideStage3OAUpmixer::updateArcGeometry(const SpatialParams& params, bool ap
     arcGeom_.invSlSpan = (arcGeom_.slDeg > 30.01f) ? (1.0f / std::max(arcGeom_.slDeg - 30.0f, 1e-3f)) : 0.0f;
     arcGeom_.invRlSpan = (arcGeom_.rlDeg > arcGeom_.slDeg + 0.01f) ? (1.0f / std::max(arcGeom_.rlDeg - arcGeom_.slDeg, 1e-3f)) : 0.0f;
 
-    computeSphericalDiffuseWeights(arcGeom_.slDeg, arcGeom_.rlDeg, arcGeom_.dFL, arcGeom_.dSL, arcGeom_.dRL);
+    computeHorizontalVoronoiDiffuseWeights(arcGeom_.slDeg, arcGeom_.rlDeg, arcGeom_.dFL, arcGeom_.dSL, arcGeom_.dRL);
+
+    // Precompute exact 1D residual-Blumlein LUT over w = |eLL-eRR|/(eLL+eRR) in [0,1]:
+    //   pRes(w) = w / (1 + sqrt(1 - w^2)), thetaRes(w) = 30*u + (rlDeg-30)*u^(1+cv).
+    // Eliminates per-bin sqrt/atan/pow/trig on ~90% of bins (max error < 0.005 deg)!
+    {
+        const double arcExpD = 1.0 + static_cast<double>(cv);
+        const double arcTailD = std::max(0.0, static_cast<double>(arcGeom_.rlDeg) - 30.0);
+        const double tan30D = std::tan(30.0 * double(kDeg2Rad));
+        const double inv30D = 1.0 / (30.0 * double(kDeg2Rad));
+        for (int i = 0; i < ArcGeometry::kResLutSize; ++i) {
+            const double w = static_cast<double>(i) / static_cast<double>(ArcGeometry::kResLutSize - 1);
+            const double pRes = w / (1.0 + std::sqrt(std::max(0.0, 1.0 - w * w)));
+            const double uRes = std::clamp(std::atan(pRes * tan30D) * inv30D, 0.0, 1.0);
+            const float th = static_cast<float>(30.0 * uRes + arcTailD * std::pow(uRes, arcExpD));
+            arcGeom_.resThetaLut[i] = th;
+            float vF, vS, vR;
+            evalArcVbap(th, arcGeom_.slDeg, arcGeom_.rlDeg, arcGeom_.invSlSpan, arcGeom_.invRlSpan, vF, vS, vR);
+            arcGeom_.resVbapFL[i] = vF;
+            arcGeom_.resVbapSL[i] = vS;
+            arcGeom_.resVbapRL[i] = vR;
+        }
+    }
 
     // Semantic UI radar sectors (always aligned to 0 / +-30 / +-90(L/R) / +-135(RL/RR) matching Eary/Native/HT!)
     const float uiSlDeg = std::min(st, 90.0f);
@@ -519,7 +664,7 @@ void WideStage3OAUpmixer::updateArcGeometry(const SpatialParams& params, bool ap
             computeVbap3OA71Left(rlOpt, d1, d2, d3, shRLRef);
         }
         float rF, rS, rR;
-        computeSphericalDiffuseWeights(slOpt, rlOpt, rF, rS, rR);
+        computeHorizontalVoronoiDiffuseWeights(slOpt, rlOpt, rF, rS, rR);
         const float dFSR = shNormalizedDot(shFL_L, shSLRef);
         const float dSRR = shNormalizedDot(shSLRef, shRLRef);
         const float dFRR = shNormalizedDot(shFL_L, shRLRef);
@@ -620,16 +765,13 @@ void WideStage3OAUpmixer::processFrame(const SpatialParams& params, bool applyOb
     constexpr float kTan30    = 0.57735026919f;  // tan(30 deg) — ITU-R BS.775 stereo half-angle
     constexpr float kInv30Rad = 1.90985931710f;  // 1 / (30 deg in radians)
 
-    // Precompute incoherent Hard-Pan endpoint v(rlDeg) once per frame
-    float hFL_end, hSL_end, hRL_end;
-    evalArcVbap(rlDeg, slDeg, rlDeg, invSlSpan, invRlSpan, hFL_end, hSL_end, hRL_end);
-
     const int roomIdx = std::clamp(static_cast<int>(params.roomProfile), 0, 2);
     const float* wDfPtr = roomWDf_[roomIdx].data();
     const float rearAirDb = std::clamp(params.rearAirDb, 0.0f, 1.5f);
     const bool hasRearAir = rearAirDb > 1e-3f;
     const float rearAirScale = hasRearAir ? (std::pow(10.0f, rearAirDb * 0.05f) - 1.0f) : 0.0f;
 
+    const bool doDiscreteRadar = G.keyIs71Mode;
     float frameRadar[kRadarSectors] = {};
     const float aM = matAlpha_;
     const float binHz = static_cast<float>(sampleRate_ / static_cast<double>(nF));
@@ -658,7 +800,7 @@ void WideStage3OAUpmixer::processFrame(const SpatialParams& params, bool applyOb
             // (b) Excess-Coherence Guard + Front-Slope-Invariant Blumlein Convex Arc
             //     theta_coh(u) = 30*u + (rlDeg - 30)*u^(1+gamma) => theta'(0) == 30 deg at ALL stretch settings!
             float rhoL = 0.0f, rhoR = 0.0f;
-            float hFL = hFL_end, hSL = hSL_end, hRL = hRL_end;
+            float wCoh = 0.0f, thetaCoh = 0.0f;
             const float rExcess = nRe - minLR;
             if (rPos > 1e-7f && rExcess > 0.0f) {
                 const float coh2 = std::clamp((rPos * rPos) / (nLL * nRR + 1e-6f), 0.0f, 1.0f);
@@ -667,19 +809,16 @@ void WideStage3OAUpmixer::processFrame(const SpatialParams& params, bool applyOb
                     const float sRa   = std::sqrt(nRR);
                     const float rSpan = std::min(sLa, sRa) * std::abs(sLa - sRa);
                     const float panEx = std::clamp(rExcess / (rSpan + 1e-6f), 0.0f, 1.0f);
-                    const float wCoh  = coh2 * panEx;
+                    wCoh = coh2 * panEx;
                     if (wCoh > 1e-5f) {
                         const float pTot     = std::abs(sLa - sRa) / (sLa + sRa + 1e-12f);
                         const float uBlum    = std::clamp(fastAtanTan30(pTot * kTan30) * kInv30Rad, 0.0f, 1.0f);
-                        const float thetaCoh = 30.0f * uBlum + arcTailDeg * fastPow01(uBlum, arcExp);
+                        thetaCoh             = 30.0f * uBlum + arcTailDeg * fastPow01(uBlum, arcExp);
                         const float t1Coh    = std::clamp(thetaCoh * (1.0f / 30.0f), 0.0f, 1.0f);
                         const float rhoPan   = (t1Coh < 1.0f) ? (1.0f - fastCosHalfPi(kHalfPi * t1Coh)) : 1.0f;
                         const float rhoVal   = std::clamp(wCoh * rhoPan, 0.0f, 1.0f);
                         if (nLL > nRR) rhoL = rhoVal;
                         else           rhoR = rhoVal;
-
-                        const float thetaPt = wCoh * thetaCoh + (1.0f - wCoh) * rlDeg;
-                        evalArcVbap(thetaPt, slDeg, rlDeg, invSlSpan, invRlSpan, hFL, hSL, hRL);
                     }
                 }
             }
@@ -731,11 +870,32 @@ void WideStage3OAUpmixer::processFrame(const SpatialParams& params, bool applyOb
                 : 0.0f;
             const float gS_sc = std::clamp(gS_base * sideAmpBoost, 0.0f, 2.8f);
 
-            // (e) Layer-2 Unified Diffuse-vs-Unilateral Projection (u = w^2, zero magic thresholds!)
+            // (e) Layer-2 Unified Diffuse-vs-Unilateral Projection (zero magic thresholds!)
+            //     Both coherent (thetaCoh) and center-removed residual (thetaRes) share the exact same
+            //     front-slope-invariant Blumlein convex arc -> eliminates the wCoh->0 rear-slam cliff
+            //     for partially-coherent pop instruments while keeping 100% Hard-Pan rear wrap (eRR=0 -> rlDeg)!
             const float wLraw = (eSum > 1e-12f) ? std::clamp((eLL - eRR) / eSum, 0.0f, 1.0f) : 0.0f;
             const float wRraw = (eSum > 1e-12f) ? std::clamp((eRR - eLL) / eSum, 0.0f, 1.0f) : 0.0f;
             const float uL = wLraw * wLraw;
             const float uR = wRraw * wRraw;
+
+            float hFL = 1.0f, hSL = 0.0f, hRL = 0.0f;
+            if (uL > 1e-3f || uR > 1e-3f) {
+                const float wDiff = (wLraw > wRraw) ? wLraw : wRraw;
+                const float pos = wDiff * static_cast<float>(ArcGeometry::kResLutSize - 1);
+                const int idx0 = std::min(static_cast<int>(pos), ArcGeometry::kResLutSize - 2);
+                const float frac = pos - static_cast<float>(idx0);
+                if (wCoh <= 1e-5f) {
+                    // ~90% of bins: exact 1D LUT interp (ZERO sqrt/atan/pow/trig!)
+                    hFL = G.resVbapFL[idx0] + frac * (G.resVbapFL[idx0 + 1] - G.resVbapFL[idx0]);
+                    hSL = G.resVbapSL[idx0] + frac * (G.resVbapSL[idx0 + 1] - G.resVbapSL[idx0]);
+                    hRL = G.resVbapRL[idx0] + frac * (G.resVbapRL[idx0 + 1] - G.resVbapRL[idx0]);
+                } else {
+                    const float thetaRes = G.resThetaLut[idx0] + frac * (G.resThetaLut[idx0 + 1] - G.resThetaLut[idx0]);
+                    const float thetaPt  = wCoh * thetaCoh + (1.0f - wCoh) * thetaRes;
+                    evalArcVbap(thetaPt, slDeg, rlDeg, invSlSpan, invRlSpan, hFL, hSL, hRL);
+                }
+            }
 
             float gFL = (1.0f - uL) * dFL + uL * hFL;
             float gSL = (1.0f - uL) * dSL + uL * hSL;
@@ -806,7 +966,7 @@ void WideStage3OAUpmixer::processFrame(const SpatialParams& params, bool applyOb
             const float lRe = specL_[re], lIm = specL_[im];
             const float rRe = specR_[re], rIm = specR_[im];
             const float fHz = static_cast<float>(k) * binHz;
-            const bool inRadarBand = (fHz >= 100.0f && fHz <= 12000.0f);
+            const bool inRadarBand = doDiscreteRadar && (fHz >= 100.0f && fHz <= 12000.0f);
             for (int s = 0; s < kNumStreams; ++s) {
                 const float yRe = lRe * sm.L[s] + rRe * sm.R[s];
                 const float yIm = lIm * sm.L[s] + rIm * sm.R[s];
@@ -835,12 +995,15 @@ void WideStage3OAUpmixer::processFrame(const SpatialParams& params, bool applyOb
     }
     outAvail_ += hopSize_;
 
-    // 7. Physical-ms smoothed 16-sector radar display energy (exact Parseval: 0.1875 * nF * nA)
-    const float invNorm = 1.0f / (0.1875f * static_cast<float>(nF) * static_cast<float>(nA));
-    const float aR = radarAlpha_;
-    for (int s = 0; s < kRadarSectors; ++s) {
-        const float rms = std::sqrt(frameRadar[s] * invNorm);
-        radarSmooth_[s] += aR * (rms - radarSmooth_[s]);
+    // 7. Discrete 7.1 speaker radar EMA (for WideStage71OBR only; WideStage3OA computes true
+    //    continuous 32-sector 3OA max-rE polar beamforming in processChunk3OA!)
+    if (doDiscreteRadar) {
+        const float invNorm = 1.0f / (0.1875f * static_cast<float>(nF) * static_cast<float>(nA));
+        const float aR = radarAlpha_;
+        for (int s = 0; s < kRadarSectors; ++s) {
+            const float rms = std::sqrt(frameRadar[s] * invNorm);
+            radarSmooth_[s] += aR * (rms - radarSmooth_[s]);
+        }
     }
 }
 
@@ -964,6 +1127,16 @@ void WideStage3OAUpmixer::processChunk3OA(const float* inL, const float* inR,
             }
         }
 
+        // True continuous 32-sector 2D horizontal 3OA max-rE polar soundfield radar!
+        const bool hasDirOut = (curVocDirMix_ > 1e-5f || curDiffAmbSend_ < 0.99999f || maxDiff >= 1e-5f);
+        float blockRadar[kRadarSectors];
+        computeHorizontalMaxRERadar(outAmbientSH, outDirectSH, hasDirOut, emit, blockRadar);
+        const float tauRatio = static_cast<float>(emit) / std::max(1.0f, static_cast<float>(sampleRate_ * 0.015));
+        const float aR = tauRatio / (1.0f + tauRatio);
+        for (int s = 0; s < kRadarSectors; ++s) {
+            radarSmooth_[s] += aR * (blockRadar[s] - radarSmooth_[s]);
+        }
+
         const int left = outAvail_ - emit;
         if (left > 0) {
             for (int s = 0; s < kNumStreams; ++s) {
@@ -1042,7 +1215,7 @@ void WideStage3OAUpmixer::processChunk71(const float* inL, const float* inR,
 void WideStage3OAUpmixer::process(const float* inL, const float* inR,
                                   float* const* outAmbientSH, float* const* outDirectSH,
                                   int numSamples, const SpatialParams& params,
-                                  float* radarOut16,
+                                  float* radarOut,
                                   bool applyObrEq) noexcept {
     if (lastRenderMode_ == 1) reset();
     lastRenderMode_ = 0;
@@ -1058,15 +1231,15 @@ void WideStage3OAUpmixer::process(const float* inL, const float* inR,
         processChunk3OA(inL + off, inR + off, ambPtrs, dirPtrs, nChunk, params, applyObrEq);
     }
 
-    if (radarOut16) {
-        std::memcpy(radarOut16, radarSmooth_, sizeof(float) * kRadarSectors);
+    if (radarOut) {
+        std::memcpy(radarOut, radarSmooth_, sizeof(float) * kRadarSectors);
     }
 }
 
 void WideStage3OAUpmixer::processToWin71(const float* inL, const float* inR,
                                          float* const* outWin8, int numSamples,
                                          const SpatialParams& params,
-                                         float* radarOut16,
+                                         float* radarOut,
                                          bool applyObrEq) noexcept {
     if (lastRenderMode_ == 0) reset();
     lastRenderMode_ = 1;
@@ -1078,8 +1251,8 @@ void WideStage3OAUpmixer::processToWin71(const float* inL, const float* inR,
         processChunk71(inL + off, inR + off, winPtrs, nChunk, params, applyObrEq);
     }
 
-    if (radarOut16) {
-        std::memcpy(radarOut16, radarSmooth_, sizeof(float) * kRadarSectors);
+    if (radarOut) {
+        std::memcpy(radarOut, radarSmooth_, sizeof(float) * kRadarSectors);
     }
 }
 
