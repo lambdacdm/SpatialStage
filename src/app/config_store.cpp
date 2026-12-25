@@ -76,7 +76,7 @@ bool parseSceneField(SceneProfile& s, const std::string& field, const std::strin
     if (field == "roomProfile") { s.roomProfile = static_cast<RoomProfile>(std::clamp(asInt(), 0, 2)); return true; }
     if (field == "latencyMode") { s.latencyMode = static_cast<LatencyMode>(std::clamp(asInt(), 0, 2)); return true; }
     if (field == "stretchMaxDeg") { s.stretchMaxDeg = std::clamp(asFlt(), 30.0f, 135.0f); return true; }
-    if (field == "stretchCurve") { s.stretchCurve = std::clamp(asFlt(), 0.50f, 1.60f); return true; }
+    if (field == "stretchCurve") { s.stretchCurve = std::clamp(asFlt(), 0.40f, 1.50f); return true; }
     if (field == "ambienceAmount") { s.ambienceAmount = std::clamp(asFlt(), 0.0f, 1.5f); return true; }
     if (field == "heightAmount") { s.heightAmount = std::clamp(asFlt(), 0.0f, 1.0f); return true; }
     if (field == "leakCenter") { s.leakCenter = std::clamp(asFlt(), 0.0f, 1.5f); return true; }
@@ -150,12 +150,12 @@ SceneProfile ConfigStore::defaultSceneProfile(bool isGreen, SceneSlot slot) noex
 
     switch (slot) {
         case SceneSlot::Music:
-            // Bit-exact v1.0.0 FP11.3 Music default!
+            // FP11.4 default Music scene (Constant-Power u^1.50 arc + 80 Hz stereo bass bypass)
             s.engineMode = EngineMode::WideStage3OA;
             s.roomProfile = RoomProfile::Ambient;
             s.latencyMode = LatencyMode::MusicBalanced;
             s.stretchMaxDeg = 135.0f;
-            s.stretchCurve = 0.90f;
+            s.stretchCurve = 0.50f;
             s.ambienceAmount = 1.00f;
             s.heightAmount = 0.20f;
             s.leakCenter = 0.00f;
@@ -163,7 +163,7 @@ SceneProfile ConfigStore::defaultSceneProfile(bool isGreen, SceneSlot slot) noex
             s.diffuseAmbientSend = 1.00f;
             s.rearAirDb = 0.00f;
             s.bassBypassEnabled = true;
-            s.bassBypassHz = 100.0f;
+            s.bassBypassHz = 80.0f;
             break;
 
         case SceneSlot::Movie:
@@ -171,7 +171,7 @@ SceneProfile ConfigStore::defaultSceneProfile(bool isGreen, SceneSlot slot) noex
             s.roomProfile = RoomProfile::Ambient;
             s.latencyMode = LatencyMode::VideoLowLatency;
             s.stretchMaxDeg = 90.0f;
-            s.stretchCurve = 0.90f;
+            s.stretchCurve = 0.50f;
             s.ambienceAmount = 0.95f;
             s.heightAmount = 0.25f;
             s.leakCenter = 0.00f;
@@ -179,7 +179,7 @@ SceneProfile ConfigStore::defaultSceneProfile(bool isGreen, SceneSlot slot) noex
             s.diffuseAmbientSend = 0.95f;
             s.rearAirDb = 0.00f;
             s.bassBypassEnabled = true;
-            s.bassBypassHz = 100.0f;
+            s.bassBypassHz = 80.0f;
             break;
 
         case SceneSlot::Game:
@@ -187,7 +187,7 @@ SceneProfile ConfigStore::defaultSceneProfile(bool isGreen, SceneSlot slot) noex
             s.roomProfile = RoomProfile::Direct;
             s.latencyMode = LatencyMode::VideoLowLatency;
             s.stretchMaxDeg = 90.0f;
-            s.stretchCurve = 0.95f;
+            s.stretchCurve = 0.50f;
             s.ambienceAmount = 0.70f;
             s.heightAmount = 0.20f;
             s.leakCenter = 0.00f;
@@ -195,7 +195,7 @@ SceneProfile ConfigStore::defaultSceneProfile(bool isGreen, SceneSlot slot) noex
             s.diffuseAmbientSend = 1.00f;
             s.rearAirDb = 0.00f;
             s.bassBypassEnabled = true;
-            s.bassBypassHz = 100.0f;
+            s.bassBypassHz = 80.0f;
             break;
 
         case SceneSlot::Custom:
@@ -204,7 +204,7 @@ SceneProfile ConfigStore::defaultSceneProfile(bool isGreen, SceneSlot slot) noex
             s.roomProfile = RoomProfile::Ambient;
             s.latencyMode = LatencyMode::MusicBalanced;
             s.stretchMaxDeg = 135.0f;
-            s.stretchCurve = 0.90f;
+            s.stretchCurve = 0.50f;
             s.ambienceAmount = 1.00f;
             s.heightAmount = 0.20f;
             s.leakCenter = 0.00f;
@@ -212,7 +212,7 @@ SceneProfile ConfigStore::defaultSceneProfile(bool isGreen, SceneSlot slot) noex
             s.diffuseAmbientSend = 1.00f;
             s.rearAirDb = 0.00f;
             s.bassBypassEnabled = true;
-            s.bassBypassHz = 100.0f;
+            s.bassBypassHz = 80.0f;
             break;
     }
     return s;
@@ -319,11 +319,15 @@ void ConfigStore::applyPreset(PresetId preset, SpatialParams& p) {
 }
 
 bool ConfigStore::save(const AppConfig& cfg) {
-    std::ofstream f(getConfigPath(), std::ios::trunc);
+    return saveToPath(getConfigPath(), cfg);
+}
+
+bool ConfigStore::saveToPath(const std::wstring& path, const AppConfig& cfg) {
+    std::ofstream f(path, std::ios::trunc);
     if (!f) return false;
     const auto& p = cfg.params;
 
-    f << "dspTuningVersion=9\n";
+    f << "dspTuningVersion=10\n";
     f << "activeBlueScene=" << static_cast<int>(cfg.activeBlueScene) << "\n";
     f << "activeGreenScene=" << static_cast<int>(cfg.activeGreenScene) << "\n";
     f << "spatialEnabled=" << (p.spatialEnabled ? 1 : 0) << "\n";
@@ -366,11 +370,15 @@ bool ConfigStore::save(const AppConfig& cfg) {
 }
 
 bool ConfigStore::load(AppConfig& cfg, bool persistMigration) {
+    return loadFromPath(getConfigPath(), cfg, persistMigration);
+}
+
+bool ConfigStore::loadFromPath(const std::wstring& path, AppConfig& cfg, bool persistMigration) {
     initDefaultScenes(cfg);
     cfg.activeBlueScene = SceneSlot::Music;
     cfg.activeGreenScene = SceneSlot::Game;
 
-    std::ifstream f(getConfigPath());
+    std::ifstream f(path);
     if (!f) {
         applySceneProfile(cfg.params, cfg.blueScenes[static_cast<size_t>(cfg.activeBlueScene)]);
         cfg.launchAtLogin = isLaunchAtLoginEnabled();
@@ -439,7 +447,8 @@ bool ConfigStore::load(AppConfig& cfg, bool persistMigration) {
         }
     }
 
-    // Seamless migration from v<=8 config.ini -> v9 8-slot Blue/Green profiles
+    // Seamless single-pass migration: v<=8 -> v9 (8-slot Blue/Green) -> v10 (FP11.4 Phase C defaults)
+    bool migrated = false;
     if (dspTuningVersion < 9) {
         if (dspTuningVersion < 8) {
             if (dspTuningVersion < 7) {
@@ -472,9 +481,31 @@ bool ConfigStore::load(AppConfig& cfg, bool persistMigration) {
             legacyCustom.eqEnabled = legacyActive.eqEnabled;
             cfg.blueScenes[static_cast<size_t>(SceneSlot::Custom)] = legacyCustom;
         }
-        if (persistMigration) {
-            save(cfg);
+        migrated = true;
+    }
+
+    if (dspTuningVersion < 10) {
+        // Migrate ONLY untouched v9 factory defaults across all 8 Blue/Green slots:
+        //  - stretchCurve: Game old default 0.95 (or v<=5 0.90) -> 0.50; Music/Movie/Custom old default 0.90 -> 0.50
+        //  - bassBypassHz: old default 100.0 -> 80.0
+        auto migrateSlotV10 = [](bool isGreen, SceneSlot slot, SceneProfile& s) {
+            const SceneProfile def = defaultSceneProfile(isGreen, slot);
+            const bool isOldCurve = (slot == SceneSlot::Game)
+                ? (std::abs(s.stretchCurve - 0.95f) < 0.01f || std::abs(s.stretchCurve - 0.90f) < 0.01f)
+                : (std::abs(s.stretchCurve - 0.90f) < 0.01f);
+            if (isOldCurve) s.stretchCurve = def.stretchCurve;
+            if (std::abs(s.bassBypassHz - 100.0f) < 0.5f) s.bassBypassHz = def.bassBypassHz;
+        };
+        for (int i = 0; i < static_cast<int>(SceneSlot::Count); ++i) {
+            const auto slot = static_cast<SceneSlot>(i);
+            migrateSlotV10(false, slot, cfg.blueScenes[static_cast<size_t>(i)]);
+            migrateSlotV10(true,  slot, cfg.greenScenes[static_cast<size_t>(i)]);
         }
+        migrated = true;
+    }
+
+    if (migrated && persistMigration) {
+        saveToPath(path, cfg);
     }
 
     // ALWAYS boot into Blue plane (bridge hasn't detected native 5.1/7.1 yet; tickPeriodic switches

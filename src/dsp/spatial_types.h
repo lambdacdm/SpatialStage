@@ -116,8 +116,8 @@ struct SpatialParams {
 
     // Core macro controls
     float stretchMaxDeg = 135.0f;     // [30.0, 135.0] 90 = lateral movie focus (HRIR ~58-61 deg), 135 = panoramic rear wrap (HRIR ~120 deg)
-    float stretchCurve = 0.90f;       // [0.50, 1.50] Blumlein convex arc exponent gamma (theta(u) = 30*u + (max-30)*u^(1+gamma))
-    float ambienceAmount = 1.0f;      // [0.0, 1.5] scales phase-intact surround arc (100% default)
+    float stretchCurve = 0.50f;       // [0.40, 1.50] Constant-power convex arc exponent gamma (theta(u) = 30*u + (max-30)*u^(1+gamma), 0.50 = u^1.5)
+    float ambienceAmount = 1.0f;      // [0.0, 1.5] scales diffuse surround share (-6..+2 dB)
     float heightAmount = 0.20f;       // [0.0, 1.0] subtle air lift without darkening treble
 
     // Advanced orthogonal controls (WideStage 3OA & 7.1->OBR — aesthetic aligned toward Eary!)
@@ -125,8 +125,8 @@ struct SpatialParams {
     float vocalDirectMix = 0.00f;     // [0.0, 1.0] default 0.00 (100% cohesive room depth like Eary!)
     float diffuseAmbientSend = 1.00f; // [0.0, 1.0] unified room blend (1.0 = full cohesive OBR room)
     float rearAirDb = 0.00f;          // [0.0, 1.5] optional >3.5kHz air boost (0.00 = clean natural treble!)
-    bool bassBypassEnabled = true;    // LR4 100 Hz -> unified room center (0 deg phase lock, warm bass)
-    float bassBypassHz = 100.0f;      // [60.0, 150.0]
+    bool bassBypassEnabled = true;    // LR4 80 Hz -> phase-aligned headphone stereo direct bypass (+ gentle crossfeed guard)
+    float bassBypassHz = 80.0f;       // [60.0, 150.0]
 
     // Exact Eary's Spatial Expander 7.1 native controls (factory defaults!)
     float earyLeakCenter = 0.00f;     // [0.0, 1.5] exact Eary default = 0.00

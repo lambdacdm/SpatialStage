@@ -218,37 +218,148 @@ static void testAllPassDiffuseIsotropyAndFlatness() {
 }
 
 static void testLr4CrossoverAlignment() {
-    std::printf("\n=== Test 5: LR4 100 Hz -> 3OA Direct Crossover Phase-Lock Check ===\n");
-    SpatialEngine eng;
-    eng.prepare(48000);
-    SpatialParams p;
-    p.spatialEnabled = true;
-    p.engineMode = EngineMode::WideStage3OA;
-    p.roomProfile = RoomProfile::Ambient;
-    p.latencyMode = LatencyMode::MusicBalanced;
-    p.bassBypassEnabled = true;
-    p.bassBypassHz = 100.0f;
-    eng.publishParams(p);
+    std::printf("\n=== Test 5: FP11.4 LR4 80 Hz Stereo Bypass (3 Rooms, 96 kHz, Wide r=0, Hard-L Guard & Rev VocMix) ===\n");
+    auto measureMonoCurve = [](int sr, EngineMode em, RoomProfile room, float vocMix, float fcHz,
+                               const float* freqs, int nFreqs, float* outDb) {
+        SpatialEngine eng;
+        eng.prepare(sr);
+        SpatialParams p;
+        p.spatialEnabled = true;
+        p.engineMode = em;
+        p.roomProfile = room;
+        p.latencyMode = LatencyMode::MusicBalanced;
+        p.bassBypassEnabled = true;
+        p.bassBypassHz = fcHz;
+        p.vocalDirectMix = vocMix;
+        eng.publishParams(p);
 
-    const float freqs[] = { 40, 60, 80, 100, 125, 160, 250 };
-    std::vector<float> inL(256), inR(256), outL(256), outR(256);
-    float dbAt[7] = {};
-    for (int fi = 0; fi < 7; ++fi) {
+        const int blocks = (sr > 64000) ? 90 : 50;
+        const int settle = blocks / 2;
+        std::vector<float> inL(256), inR(256), outL(256), outR(256);
+        for (int fi = 0; fi < nFreqs; ++fi) {
+            eng.reset();
+            double eOut = 0.0;
+            for (int b = 0; b < blocks; ++b) {
+                for (int i = 0; i < 256; ++i) {
+                    const float x = 0.25f * std::sin(2.0f * kPi * freqs[fi] * static_cast<float>(b * 256 + i) / static_cast<float>(sr));
+                    inL[static_cast<size_t>(i)] = x;
+                    inR[static_cast<size_t>(i)] = x;
+                }
+                eng.processStereoBlock(inL.data(), inR.data(), outL.data(), outR.data());
+                if (b >= settle) {
+                    for (int i = 0; i < 256; ++i) eOut += double(outL[static_cast<size_t>(i)]) * outL[static_cast<size_t>(i)];
+                }
+            }
+            outDb[fi] = 10.0f * std::log10(static_cast<float>(eOut / ((blocks - settle) * 256.0) + 1e-12));
+        }
+    };
+
+    // 1. 48 kHz 3-room 80 Hz mono crossover smoothness (Ambient, Direct, Reverberant)
+    const float freqs7[] = { 40, 60, 80, 100, 125, 160, 250 };
+    const char* rNames[3] = { "Ambient", "Direct", "Reverberant" };
+    for (int r = 0; r < 3; ++r) {
+        float db[7] = {};
+        measureMonoCurve(48000, EngineMode::WideStage3OA, static_cast<RoomProfile>(r), 0.0f, 80.0f, freqs7, 7, db);
+        if (r == 0) {
+            for (int fi = 0; fi < 7; ++fi) std::printf("     %5.0f Hz -> %.2f dB\n", freqs7[fi], db[fi]);
+        }
+        // Check 80 Hz vs (60, 100) Hz interpolation (avoids Reverberant's intrinsic 160 Hz room dip)
+        const float notch80 = db[2] - 0.5f * (db[1] + db[3]);
+        const float ripple4080 = std::max({db[0], db[1], db[2]}) - std::min({db[0], db[1], db[2]});
+        CHECK(std::abs(notch80) < 0.8f && ripple4080 < 0.8f,
+              "48k %-11s 80Hz mono crossover: notch=%+.2f dB (<0.8), 40..80Hz ripple=%.2f dB (<0.8)",
+              rNames[r], notch80, ripple4080);
+    }
+
+    // 2. Reverberant + vocalDirectMix=1.0 (3OA blends Mid gain -> flat; 71OBR does NOT split -> also flat!)
+    const float f3[3] = { 60.0f, 80.0f, 100.0f };
+    {
+        float db3[3] = {}, db71[3] = {};
+        measureMonoCurve(48000, EngineMode::WideStage3OA, RoomProfile::Reverberant, 1.0f, 80.0f, f3, 3, db3);
+        measureMonoCurve(48000, EngineMode::WideStage71OBR, RoomProfile::Reverberant, 1.0f, 80.0f, f3, 3, db71);
+        const float n3  = db3[1] - 0.5f * (db3[0] + db3[2]);
+        const float n71 = db71[1] - 0.5f * (db71[0] + db71[2]);
+        const float step3  = db3[2] - db3[0];
+        const float step71 = db71[2] - db71[0];
+        CHECK(std::abs(n3) < 0.8f && std::abs(step3) < 0.8f && std::abs(n71) < 0.8f && std::abs(step71) < 0.8f,
+              "Reverberant vocalDirectMix=1.0: 3OA(notch=%+.2f, step=%+.2f), 71OBR(notch=%+.2f, step=%+.2f)",
+              n3, step3, n71, step71);
+    }
+
+    // 3. 96 kHz sample-rate invariance (permanent Red-Team C2-F1 guard: tau_lf = 171 + exact polarity!)
+    {
+        float db96[3] = {};
+        measureMonoCurve(96000, EngineMode::WideStage3OA, RoomProfile::Ambient, 0.0f, 80.0f, f3, 3, db96);
+        const float n96 = db96[1] - 0.5f * (db96[0] + db96[2]);
+        const float s96 = db96[2] - db96[0];
+        CHECK(std::abs(n96) < 0.8f && std::abs(s96) < 0.8f,
+              "96 kHz Ambient 80Hz mono crossover (C2-F1 guard): notch=%+.2f dB, 100-60 step=%+.2f dB",
+              n96, s96);
+    }
+
+    // 4. Wide stereo (r=0) 60 vs 120 Hz continuity & Hard-L 60 Hz bounded ILD (c=0.15 gentle crossfeed guard!)
+    {
+        SpatialEngine eng;
+        eng.prepare(48000);
+        SpatialParams p;
+        p.spatialEnabled = true;
+        p.engineMode = EngineMode::WideStage3OA;
+        p.roomProfile = RoomProfile::Ambient;
+        p.stretchMaxDeg = 135.0f;
+        p.bassBypassEnabled = true;
+        p.bassBypassHz = 80.0f;
+        eng.publishParams(p);
+
+        std::vector<float> inL(256), inR(256), outL(256), outR(256);
+        // Wide uncorrelated bass (sin vs cos 90 deg quadrature -> exact r=0!) at 60 Hz vs 120 Hz
+        auto measureQuadDb = [&](float fHz) {
+            eng.reset();
+            double e = 0.0;
+            for (int b = 0; b < 55; ++b) {
+                for (int i = 0; i < 256; ++i) {
+                    const float ph = 2.0f * kPi * fHz * static_cast<float>(b * 256 + i) / 48000.0f;
+                    inL[static_cast<size_t>(i)] = 0.25f * std::sin(ph);
+                    inR[static_cast<size_t>(i)] = 0.25f * std::cos(ph);
+                }
+                eng.processStereoBlock(inL.data(), inR.data(), outL.data(), outR.data());
+                if (b >= 30) {
+                    for (int i = 0; i < 256; ++i) {
+                        e += 0.5 * (double(outL[static_cast<size_t>(i)]) * outL[static_cast<size_t>(i)] +
+                                    double(outR[static_cast<size_t>(i)]) * outR[static_cast<size_t>(i)]);
+                    }
+                }
+            }
+            return 10.0 * std::log10(e / (25 * 256.0) + 1e-12);
+        };
+        const double wide60  = measureQuadDb(60.0f);
+        const double wide120 = measureQuadDb(120.0f);
+        const double wideStep = wide120 - wide60;
+        CHECK(std::abs(wideStep) < 2.8,
+              "Wide stereo bass (r=0) 60->120 Hz continuity: 60Hz=%.2f, 120Hz=%.2f, step=%+.2f dB (<2.8, old cliff was 5.5)",
+              wide60, wide120, wideStep);
+
+        // Hard-L 60 Hz ILD: bounded by c=0.15 gentle crossfeed guard (no dead opposite ear!)
         eng.reset();
-        double eOut = 0.0;
-        for (int b = 0; b < 45; ++b) {
+        double hlL = 0.0, hlR = 0.0;
+        for (int b = 0; b < 50; ++b) {
             for (int i = 0; i < 256; ++i) {
-                const float x = 0.25f * std::sin(6.283185307f * freqs[fi] * static_cast<float>(b * 256 + i) / 48000.0f);
-                inL[i] = x; inR[i] = x;
+                const float ph = 2.0f * kPi * 60.0f * static_cast<float>(b * 256 + i) / 48000.0f;
+                inL[static_cast<size_t>(i)] = 0.25f * std::sin(ph);
+                inR[static_cast<size_t>(i)] = 0.0f;
             }
             eng.processStereoBlock(inL.data(), inR.data(), outL.data(), outR.data());
-            if (b >= 25) for (int i = 0; i < 256; ++i) eOut += double(outL[i]) * outL[i];
+            if (b >= 25) {
+                for (int i = 0; i < 256; ++i) {
+                    hlL += double(outL[static_cast<size_t>(i)]) * outL[static_cast<size_t>(i)];
+                    hlR += double(outR[static_cast<size_t>(i)]) * outR[static_cast<size_t>(i)];
+                }
+            }
         }
-        dbAt[fi] = 10.0f * std::log10(static_cast<float>(eOut / (20 * 256) + 1e-12));
-        std::printf("     %5.0f Hz -> %.2f dB\n", freqs[fi], dbAt[fi]);
+        const double hlIld60 = 10.0 * std::log10((hlL + 1e-18) / (hlR + 1e-18));
+        CHECK(hlIld60 > 7.0 && hlIld60 < 16.0,
+              "Hard-L 60 Hz bounded ILD (c=0.15 crossfeed guard): %+.2f dB (7..16 dB, zero dead-ear tear)",
+              hlIld60);
     }
-    const float notchAt100 = dbAt[3] - 0.5f * (dbAt[1] + dbAt[5]);
-    CHECK(std::abs(notchAt100) < 2.0f, "Crossover smoothness at 100 Hz vs 60/160 Hz avg = %+.2f dB (|err| < 2.0 dB)", notchAt100);
 }
 
 static void testZeroRtAllocAndCpu() {
@@ -648,7 +759,7 @@ static void testMovieDirectionalAndDualSource() {
               "Phase B Noisy Dual-Source Dialogue Balance (FATAL-1 Guard): 0%%=%+.2f, 70%%=%+.2f, 150%%=%+.2f dB (|err|<0.6)",
               db0, db70, db150);
 
-        // leakCenter = 0.5 & 1.0 LR4 100 Hz crossover continuity for BOTH WideStage3OA and WideStage71OBR
+        // leakCenter = 0.5 & 1.0 LR4 80 Hz crossover continuity for BOTH WideStage3OA and WideStage71OBR
         for (auto em : { EngineMode::WideStage3OA, EngineMode::WideStage71OBR }) {
             const char* emName = (em == EngineMode::WideStage3OA) ? "3OA" : "71OBR";
             for (float lk : { 0.5f, 1.0f }) {
@@ -657,10 +768,10 @@ static void testMovieDirectionalAndDualSource() {
                 lp.engineMode = em;
                 lp.roomProfile = RoomProfile::Ambient;
                 lp.bassBypassEnabled = true;
-                lp.bassBypassHz = 100.0f;
+                lp.bassBypassHz = 80.0f;
                 lp.leakCenter = lk;
                 float fDb[3] = {};
-                const float fs3[3] = { 60.0f, 100.0f, 160.0f };
+                const float fs3[3] = { 60.0f, 80.0f, 100.0f };
                 for (int fi = 0; fi < 3; ++fi) {
                     eng.reset();
                     eng.publishParams(lp);
@@ -677,8 +788,8 @@ static void testMovieDirectionalAndDualSource() {
                     fDb[fi] = 10.0f * std::log10(static_cast<float>(e / (20 * 256) + 1e-12));
                 }
                 const float notch = fDb[1] - 0.5f * (fDb[0] + fDb[2]);
-                CHECK(std::abs(notch) < 2.0f,
-                      "Phase B %s leakCenter=%.1f LR4 100Hz crossover notch = %+.2f dB (|err|<2.0)",
+                CHECK(std::abs(notch) < 1.5f,
+                      "Phase B+C %s leakCenter=%.1f LR4 80Hz crossover notch = %+.2f dB (|err|<1.5)",
                       emName, lk, notch);
             }
         }

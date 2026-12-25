@@ -30,10 +30,8 @@ bool SpatialEngine::prepare(int sampleRate) {
     upmixers_[0].setRoomCalibrations(obrPool_);
     upmixers_[1].setRoomCalibrations(obrPool_);
     upmixers_[2].setRoomCalibrations(obrPool_);
-    WideStage3OAUpmixer::computeCenterBloomSH3(0.00f, subBloomSH_);
-    curSubBloomK_ = 0.00f;
 
-    lr4_.prepare(sampleRate, 100.0f, 16384);
+    lr4_.prepare(sampleRate, 80.0f, 16384);
     eq_.prepare(sampleRate);
     hpCalEq_.prepare(sampleRate);
     leveler_.prepare(sampleRate);
@@ -92,6 +90,7 @@ void SpatialEngine::reset() noexcept {
     smoothLfeGain_ = 1.0f;
     smoothSurroundGain_ = 1.0f;
     smoothNativeVocalBoost_ = 1.0f;
+    bassGainInited_ = false;
     inRmsAcc_ = 0.0f;
     outRmsAcc_ = 0.0f;
 }
@@ -304,6 +303,7 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
         detectedNativeSurround_ != lastNativeSurround_ || nativeLfeToggle || hpCalToggle) {
         if (p.roomProfile != lastRoomProfile_) {
             obrPool_.clearProfileState(p.roomProfile);
+            bassGainInited_ = false;
         }
         if (p.latencyMode != lastLatencyMode_ || p.engineMode != lastEngineMode_ ||
             p.outputTarget != lastOutputTarget_ || detectedNativeSurround_ != lastNativeSurround_) {
@@ -315,6 +315,7 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
             lfeDelayWrite_ = 0;
             directDrainBlocks_ = 0;
             nativeDirectDrainBlocks_ = 0;
+            bassGainInited_ = false;
             hpCalEq_.reset();
             if (p.outputTarget != lastOutputTarget_) {
                 limiter_.reset();
@@ -640,47 +641,53 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
             lr4_.processSplit(workIn_[0].data(), workIn_[1].data(),
                               hiL_.data(), hiR_.data(),
                               loDelL_.data(), loDelR_.data(),
-                              kBlockSize, upm.latencySamples());
+                              kBlockSize, upm.latencySamples() + obrPool_.measuredLowFreqDelay());
             feedL = hiL_.data();
             feedR = hiR_.data();
         }
 
         upm.processToWin71(feedL, feedR, earyWin8Ptrs_.data(), kBlockSize, p, radar16);
 
+        obrPool_.encodeWindowsSurroundTo3OA(earyWin8Ptrs_.data(), 8, false,
+                                            shAmbPtrs_.data(), kBlockSize);
+        obrPool_.decode3OA(p.roomProfile, shAmbPtrs_.data(), wetL_.data(), wetR_.data(), false);
+
         if (p.bassBypassEnabled) {
-            // Re-inject delay-matched LR4 mono sub-bass cleanly onto Center (exact 1/sqrt(2) Parseval lock
-            // with FP11.2 >100 Hz Center, eliminating the +3.01 dB FL+FR mono crossover step).
-            float cG, sG;
-            WideStage3OAUpmixer::computeCenterBloomWeights(p.leakCenter, cG, sG);
-            constexpr float kSubAlign = 0.7071067811865475f;
-            double subSq = 0.0;
+            // FP11.4 Phase C: Phase-aligned <80 Hz stereo headphone bypass with c=0.15 gentle crossfeed guard
+            // (Red-Team C2-M1: 71OBR does NOT split vocalDirectMix/diffuseAmbientSend -> locked strictly to gRoom!).
+            constexpr float kSqrt2 = 1.41421356237309504880f;
+            constexpr float kBassSideScale = 0.70f; // 1 - 2*c for c = 0.15 (DC Hard-L ILD = +15.1 dB, zero dead ear)
+            const float gRoom = obrPool_.roomCal(p.roomProfile).frontalLowFreqGain;
+            const float gMid  = kSqrt2 * gRoom;
+            const float gSide = kSqrt2 * kBassSideScale * gRoom;
+            double eL = 0.0, eR = 0.0, eLR = 0.0;
             for (int i = 0; i < kBlockSize; ++i) {
-                const float subMono = (loDelL_[i] + loDelR_[i]) * kSubAlign;
-                subSq += double(subMono) * subMono;
-                earyWin8_[2][i] += subMono * cG;
-                if (sG > 1e-6f) {
-                    earyWin8_[0][i] += subMono * sG;
-                    earyWin8_[1][i] += subMono * sG;
-                }
+                const float loL = loDelL_[i], loR = loDelR_[i];
+                eL  += double(loL) * loL;
+                eR  += double(loR) * loR;
+                eLR += double(loL) * loR;
+                const float m = 0.5f * (loL + loR);
+                const float s = 0.5f * (loL - loR);
+                wetL_[i] += gMid * m + gSide * s;
+                wetR_[i] += gMid * m - gSide * s;
             }
-            const float subRms = static_cast<float>(std::sqrt(subSq / kBlockSize));
-            radar16[0] = std::hypot(radar16[0], subRms * cG);
-            if (sG > 1e-6f) {
-                radar16[3]  = std::hypot(radar16[3],  subRms * sG);
-                radar16[29] = std::hypot(radar16[29], subRms * sG);
-            }
+            const double invN = 1.0 / static_cast<double>(kBlockSize);
+            eL *= invN; eR *= invN; eLR *= invN;
+            const double pC  = std::clamp(eLR, 0.0, std::min(eL, eR));
+            const float subC = static_cast<float>(std::sqrt(std::max(0.0, 2.0 * pC)));
+            const float subL = static_cast<float>(std::sqrt(std::max(0.0, eL - pC)));
+            const float subR = static_cast<float>(std::sqrt(std::max(0.0, eR - pC)));
+            radar16[0]  = std::hypot(radar16[0],  subC);
+            radar16[3]  = std::hypot(radar16[3],  subL);
+            radar16[29] = std::hypot(radar16[29], subR);
         }
 
         const float ws71TrimG = std::pow(10.0f, modeTrimDb_[static_cast<int>(EngineMode::WideStage71OBR)][rIdx] / 20.0f);
         for (int s = 0; s < kRadarSectors; ++s) radar16[s] *= ws71TrimG;
-
-        obrPool_.encodeWindowsSurroundTo3OA(earyWin8Ptrs_.data(), 8, false,
-                                            shAmbPtrs_.data(), kBlockSize);
-        obrPool_.decode3OA(p.roomProfile, shAmbPtrs_.data(), wetL_.data(), wetR_.data(), false);
         trimDb += modeTrimDb_[static_cast<int>(EngineMode::WideStage71OBR)][rIdx];
     }
     else {
-        // Primary Engine: WideStage3OA v3 (Zero-Subtraction ERB-PCA + Phase-Intact 3D Arc + OBR)
+        // Primary Engine: WideStage3OA (FP11.4 Constant-Power Arc + SN3D Norm + Phase-Aligned Stereo <80 Hz)
         const int lm = std::clamp(static_cast<int>(p.latencyMode), 0, 2);
         auto& upm = upmixers_[lm];
 
@@ -691,46 +698,13 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
             lr4_.processSplit(workIn_[0].data(), workIn_[1].data(),
                               hiL_.data(), hiR_.data(),
                               loDelL_.data(), loDelR_.data(),
-                              kBlockSize, upm.latencySamples());
+                              kBlockSize, upm.latencySamples() + obrPool_.measuredLowFreqDelay());
             feedL = hiL_.data();
             feedR = hiR_.data();
         }
 
         upm.process(feedL, feedR, shAmbPtrs_.data(), shDirPtrs_.data(),
                     kBlockSize, p, radar16);
-
-        if (p.bassBypassEnabled) {
-            const float lk = std::clamp(p.leakCenter, 0.0f, 1.5f);
-            if (std::abs(lk - curSubBloomK_) > 1e-4f) {
-                float cG, sG;
-                WideStage3OAUpmixer::computeCenterBloomWeights(lk, cG, sG, subBloomSH_);
-                curSubBloomK_ = lk;
-            }
-            // Inject STFT-delay-aligned LR4 low-pass cleanly into the SAME unified room (shAmb_):
-            // exact 1/sqrt(2) matches FP11.2 mono Center gain (W_DF == 1.0 at <=100 Hz) with 0.00 dB step!
-            constexpr float kSubAlign = 0.7071067811865475f;
-            double subSq = 0.0;
-            for (int i = 0; i < kBlockSize; ++i) {
-                const float subMono = (loDelL_[i] + loDelR_[i]) * kSubAlign;
-                subSq += double(subMono) * subMono;
-            }
-            const float subRms = static_cast<float>(std::sqrt(subSq / kBlockSize));
-            float subLobe[kRadarSectors];
-            WideStage3OAUpmixer::computeSH3MaxRELobe(subBloomSH_, subLobe);
-            for (int s = 0; s < kRadarSectors; ++s) {
-                radar16[s] = std::hypot(radar16[s], subRms * subLobe[s]);
-            }
-            for (int q = 0; q < 16; ++q) {
-                const float w = subBloomSH_[q] * kSubAlign;
-                if (std::abs(w) < 1e-7f) continue;
-                float* dst = shAmb_[q].data();
-                for (int i = 0; i < kBlockSize; ++i) {
-                    dst[i] += (loDelL_[i] + loDelR_[i]) * w;
-                }
-            }
-        }
-        const float ws3TrimG = std::pow(10.0f, modeTrimDb_[static_cast<int>(EngineMode::WideStage3OA)][rIdx] / 20.0f);
-        for (int s = 0; s < kRadarSectors; ++s) radar16[s] *= ws3TrimG;
 
         if (p.roomProfile == RoomProfile::Direct) {
             // Single Direct decode pass (sum both SH beds into shDir_)
@@ -751,6 +725,55 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
                 }
             }
         }
+
+        if (p.bassBypassEnabled) {
+            // FP11.4 Phase C: Phase-aligned <80 Hz stereo headphone bypass with exact M/S room-split matching
+            // (Red-Team C2-M2: matches both vocalDirectMix on Mid & diffuseAmbientSend on Side, 10 ms smoothed!)
+            // + c = 0.15 gentle crossfeed guard (1 - 2c = 0.70, eliminates dead-ear hard-L tear).
+            constexpr float kSqrt2 = 1.41421356237309504880f;
+            constexpr float kBassSideScale = 0.70f;
+            const float gRoom = obrPool_.roomCal(p.roomProfile).frontalLowFreqGain;
+            const float gDir  = obrPool_.roomCal(RoomProfile::Direct).frontalLowFreqGain;
+            const bool splitRoom = (p.roomProfile != RoomProfile::Direct);
+            const float vocMix   = splitRoom ? std::clamp(p.vocalDirectMix, 0.0f, 1.0f) : 0.0f;
+            const float diffAmb  = splitRoom ? std::clamp(p.diffuseAmbientSend, 0.0f, 1.0f) : 1.0f;
+            const float tgtGMid  = kSqrt2 * ((1.0f - vocMix) * gRoom + vocMix * gDir);
+            const float tgtGSide = kSqrt2 * kBassSideScale * (diffAmb * gRoom + (1.0f - diffAmb) * gDir);
+            if (!bassGainInited_) {
+                smoothBassMidG_  = tgtGMid;
+                smoothBassSideG_ = tgtGSide;
+                bassGainInited_  = true;
+            }
+            const float a = paramSmoothAlpha_;
+            double eL = 0.0, eR = 0.0, eLR = 0.0;
+            for (int i = 0; i < kBlockSize; ++i) {
+                smoothBassMidG_  += a * (tgtGMid  - smoothBassMidG_);
+                smoothBassSideG_ += a * (tgtGSide - smoothBassSideG_);
+                const float loL = loDelL_[i], loR = loDelR_[i];
+                eL  += double(loL) * loL;
+                eR  += double(loR) * loR;
+                eLR += double(loL) * loR;
+                const float m = 0.5f * (loL + loR);
+                const float s = 0.5f * (loL - loR);
+                wetL_[i] += smoothBassMidG_ * m + smoothBassSideG_ * s;
+                wetR_[i] += smoothBassMidG_ * m - smoothBassSideG_ * s;
+            }
+            // MVDR stereo sub-bass radar fusion (zero bleed into sector 5 for Test 8b!)
+            const double invN = 1.0 / static_cast<double>(kBlockSize);
+            eL *= invN; eR *= invN; eLR *= invN;
+            const double pC  = std::clamp(eLR, 0.0, std::min(eL, eR));
+            const float subC = static_cast<float>(std::sqrt(std::max(0.0, 2.0 * pC)));
+            const float subL = static_cast<float>(std::sqrt(std::max(0.0, eL - pC)));
+            const float subR = static_cast<float>(std::sqrt(std::max(0.0, eR - pC)));
+            radar16[0]  = std::hypot(radar16[0],  subC);
+            radar16[1]  = std::hypot(radar16[1],  subC * 0.7f);
+            radar16[31] = std::hypot(radar16[31], subC * 0.7f);
+            radar16[3]  = std::hypot(radar16[3],  subL);
+            radar16[29] = std::hypot(radar16[29], subR);
+        }
+
+        const float ws3TrimG = std::pow(10.0f, modeTrimDb_[static_cast<int>(EngineMode::WideStage3OA)][rIdx] / 20.0f);
+        for (int s = 0; s < kRadarSectors; ++s) radar16[s] *= ws3TrimG;
         trimDb += modeTrimDb_[static_cast<int>(EngineMode::WideStage3OA)][rIdx];
     }
 

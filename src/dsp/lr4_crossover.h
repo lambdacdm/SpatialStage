@@ -7,14 +7,12 @@
 namespace spatial {
 
 // Phase-coherent 4th-order Linkwitz-Riley (LR4) stereo crossover
-// with exact integer sample delay line to align LP4 with STFT algorithmic delay.
-// IMPORTANT (Red-Team verified): In headphone mode, LP4 is injected into OBR's
-// Group 1 (3OA Direct, which has NO 140 Hz HPF and 0.0 deg phase lock with
-// 3OA Ambient!), completely eliminating 100 Hz crossover phase notches and mode
-// gain steps!
+// with exact integer sample delay line to align LP4 with STFT + OBR low-frequency delay.
+// In headphone mode (FP11.4), LP4 is phase-aligned to upm.latencySamples() + obrPool.measuredLowFreqDelay()
+// and summed directly into headphone stereo output with auto-derived frontalLowFreqGain + gentle crossfeed.
 class LR4Crossover {
 public:
-    void prepare(double sampleRate, float cutoffHz, int maxDelaySamples = 8192) {
+    void prepare(double sampleRate, float cutoffHz, int maxDelaySamples = 16384) {
         sampleRate_ = sampleRate;
         maxDelay_ = std::max(64, maxDelaySamples + 16);
         delayBufL_.assign(static_cast<size_t>(maxDelay_), 0.0f);

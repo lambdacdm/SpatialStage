@@ -169,7 +169,9 @@ bool SpatialStageApp::drawSpatialRadar(float width, float height) {
         domeDragAxis_ = hitTestAxis(mousePos);
     }
 
-    if (!active) {
+    if (!active ||
+        (domeDragAxis_ == DomeDragAxis::Width && !canDragWidth) ||
+        (domeDragAxis_ == DomeDragAxis::Ambience && !canDragAmb)) {
         domeDragAxis_ = DomeDragAxis::None;
     } else if (domeDragAxis_ != DomeDragAxis::None && ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
         const float dx = (mousePos.x - c.x) / R;
@@ -200,6 +202,18 @@ bool SpatialStageApp::drawSpatialRadar(float width, float height) {
     const DomeDragAxis focusAxis = (domeDragAxis_ != DomeDragAxis::None) ? domeDragAxis_ : hoverAxis;
     const bool hiWidth = (focusAxis == DomeDragAxis::Width) || hoverReadoutWidth_;
     const bool hiAmb = (focusAxis == DomeDragAxis::Ambience) || hoverReadoutAmb_;
+
+    // Independent per-axis hover dwell timer (decoupled from single-widget ##spatial_dome HoveredIdTimer
+    // and immune to hoverReadoutWidth_/hoverReadoutAmb_ capsule cross-triggering!)
+    if (domeDragAxis_ != DomeDragAxis::None || !hovered || hoverAxis == DomeDragAxis::None) {
+        domeHoverAxis_ = DomeDragAxis::None;
+        domeHoverSec_ = 0.0f;
+    } else if (hoverAxis != domeHoverAxis_) {
+        domeHoverAxis_ = hoverAxis;
+        domeHoverSec_ = 0.0f;
+    } else {
+        domeHoverSec_ += std::clamp(ImGui::GetIO().DeltaTime, 0.001f, 0.05f);
+    }
 
     if (hovered || domeDragAxis_ != DomeDragAxis::None) {
         if (focusAxis == DomeDragAxis::Width) {
@@ -697,11 +711,17 @@ bool SpatialStageApp::drawSpatialRadar(float width, float height) {
     dl->AddText(ImVec2(c.x + kAmbMaxR * R + dp(8.0f), c.y - szR.y * 0.5f), kColTextSecondary, "R");
     ImGui::PopFont();
 
-    // Live numeric readout ONLY while actively dragging the dome
-    if (domeDragAxis_ == DomeDragAxis::Width) {
-        DolbyTooltipFmt(dpiScale_, "%.0f°", config_.params.stretchMaxDeg);
-    } else if (domeDragAxis_ == DomeDragAxis::Ambience) {
-        DolbyTooltipFmt(dpiScale_, "%.0f%%", config_.params.ambienceAmount * 100.0f);
+    // Tooltips: active drag shows label + live value; deliberate handle/ring hover shows exact handle name
+    if (domeDragAxis_ == DomeDragAxis::Width && canDragWidth) {
+        DolbyTooltipFmt(dpiScale_, "声场宽度  %.0f°", config_.params.stretchMaxDeg);
+    } else if (domeDragAxis_ == DomeDragAxis::Ambience && canDragAmb) {
+        DolbyTooltipFmt(dpiScale_, "空间氛围  %.0f%%", config_.params.ambienceAmount * 100.0f);
+    } else if (domeHoverSec_ >= 0.10f) {
+        if (domeHoverAxis_ == DomeDragAxis::Width && canDragWidth) {
+            DolbyTooltip("声场宽度", dpiScale_);
+        } else if (domeHoverAxis_ == DomeDragAxis::Ambience && canDragAmb) {
+            DolbyTooltip("空间氛围", dpiScale_);
+        }
     }
 
     return changed;

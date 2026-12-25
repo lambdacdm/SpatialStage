@@ -223,6 +223,8 @@ private:
 
     // Pure UI interaction state (2.5D acoustic dome & remembered sub-choices)
     DomeDragAxis domeDragAxis_ = DomeDragAxis::None;
+    DomeDragAxis domeHoverAxis_ = DomeDragAxis::None;
+    float domeHoverSec_ = 0.0f;
     bool hoverReadoutWidth_ = false;
     bool hoverReadoutAmb_ = false;
     char widthInputBuf_[16] = "135";

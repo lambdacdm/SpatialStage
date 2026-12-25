@@ -11,7 +11,7 @@ namespace spatial {
 
 class Obr3OAPool;
 
-// Pure-FP11.2 First-Principles Unified 3-Zone Spherical Arc Stereo Upmixer (7-Stream Stationary Basis).
+// Pure-FP11.4 First-Principles Unified 3-Zone Spherical Arc Stereo Upmixer (7-Stream Stationary Basis).
 //
 // Three strictly orthogonal layers (Zero Magic Constants, Zero Inner-Loop Renderer Branching):
 //   Layer 1 (Renderer-Agnostic Signal Decomposition):
@@ -19,9 +19,10 @@ class Obr3OAPool;
 //        exact linear convolution with -100 dB Music / -73 dB Video modulation floor.
 //     2. Asymmetric 24ms/65ms temporal + O(N) Glasberg-Moore 0.45-ERB triangular covariance smoothing.
 //     3. Pure unbiased MVDR center (no redundant gammaC clamp) + Cauchy-Schwarz excess-coherence
-//        guard (panEx) + front-slope-invariant Blumlein convex arc theta(u) = 30*u + (max-30)*u^(1+gamma).
-//     4. Citardauq Löwdin symmetric orthogonalization (eta*) + C^1 CSR>2 center core + asymmetric
-//        coherent cross-term quadratic conservation bS = 2*dCF*gC*|rCEL+ - rCER+|.
+//        guard (panEx) + constant-power pan inversion u_pw=(4/pi)*atan(p_tot) & front-slope-invariant
+//        convex arc theta(u) = 30*u + (max-30)*u^(1+gamma) (default gamma = 0.50 -> u^1.50).
+//     4. Citardauq Löwdin symmetric orthogonalization (eta*) + C^1 CSR>2 center core + SN3D
+//        acoustic-power inner product 1/(2n+1) + decoupled symmetric uMax diffuse ambience control.
 //   Layer 2 (Unified 3-Zone Spherical Arc Projection — identical for 3OA, 7.1->OBR, Home Theater 5.1/7.1):
 //     - Cached ArcGeometry over {FL(30), SL(theta_S), RL(theta_R)}, zero-parameter sin(theta) diffuse
 //       arc density, unified 3-zone constant-power VBAP v(theta_pt), and single w_L^2 unilateral blend.

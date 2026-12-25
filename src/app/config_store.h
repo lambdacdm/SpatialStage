@@ -37,7 +37,7 @@ struct SceneProfile {
     LatencyMode latencyMode = LatencyMode::MusicBalanced;
 
     float stretchMaxDeg = 135.0f;
-    float stretchCurve = 0.90f;
+    float stretchCurve = 0.50f;
     float ambienceAmount = 1.00f;
     float heightAmount = 0.20f;
     float leakCenter = 0.00f;
@@ -45,7 +45,7 @@ struct SceneProfile {
     float diffuseAmbientSend = 1.00f;
     float rearAirDb = 0.00f;
     bool bassBypassEnabled = true;
-    float bassBypassHz = 100.0f;
+    float bassBypassHz = 80.0f;
 
     // Optional local reference A/B fields
     float earyLeakCenter = 0.00f;
@@ -115,6 +115,8 @@ public:
 
     static bool load(AppConfig& cfg, bool persistMigration = true);
     static bool save(const AppConfig& cfg);
+    static bool loadFromPath(const std::wstring& path, AppConfig& cfg, bool persistMigration = true);
+    static bool saveToPath(const std::wstring& path, const AppConfig& cfg);
 
     static bool setLaunchAtLogin(bool enable);
     static bool isLaunchAtLoginEnabled();

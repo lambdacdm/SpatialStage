@@ -163,9 +163,22 @@
 | **A-F3** | `[FATAL]` | `float` 累加盒式滑窗长时运行会积累浮点漂移，破坏正常曲目比特级透明与零过冲 | 全程用 **`int64_t` Q28 整数无除三级盒式和**，`sum3_ == unitySum3_` 永久保证比特级 `1.0f` 零漂移 |
 | **A-M2/M3/M4** | `[MAJOR]` | ① `clearFeedbackTrip()` 跨线程写非原子 `feedbackTripped_`/`feedbackHotCount_` 构成数据竞争 UB；② `bypassAllEffects` 漏更新 `feedbackTripped`/`limiterGrDb`/输出表；③ 缺少 `NaN/Inf` 入口净化 | ① `feedbackTripped_` 与 `clearTripPending_` 改为 `std::atomic<bool>` 由 RT 线程安全复位；② `bypassAllEffects` 补齐状态与测表回写；③ 入口 `std::isfinite` 净化；④ 用 $O(1)$ 循环单调双端队列替代 $O(W)$ 扫描（容量 `nextPow2(W+1)`）并加双时间常数释放（`25ms` 快释放 + `25ms/160ms` 慢宏释放）与 `-0.02 dB` 内部余量 `ceilingTarget_` |
 | **B-F1** | `[FATAL]` | 原 Fix 3 写为非对称 `sAmbL` / `sAmbR`：因 `uL`/`uR` 互斥，当双声源（对白+脚步/吉他）叠 `-3..-6 dB` 混响时，会对中置对白注入高达 **`+5.78 dB`** L/R 偏置（连默认 `Game 70%` 预设都会偏 `+1.83 dB`！）并拉歪非相干立体声平衡 `+1.66 dB` | 改为**对称单标量 `uMax = std::max(uL, uR); sAmb = (1.0f - uMax) * sideAmpBoost + uMax; gS = gN * gS_neu * sideStretchComp * sAmb;`**——实测 7 组双声源+混响全部压回 `-0.03..+0.15 dB`（`0.00 dB` 漂移），非相干平衡 `0.00 dB` 漂移，纯弥散 `-6.00 dB` 与 Hard-L `+0.00 dB` 比特级不变 |
-| **B-M1/M2** | `[MAJOR]` | ① SN3D 修正使 `WideStage3OA` 降 `~1.48 dB` 而 `WideStage71OBR` 降 `~1.03 dB`（差 `0.45 dB`），且 `calibrate_modes.cpp` 仍沿用旧 `modeExtBoost=+1.15` 与作废的 15 点联合门禁；② `modeTrimDb_` 回补与 `150% (+2 dB)` 推高瞬态峰值，必须强依赖 Phase A | ① 仅重标定 `modeTrimDb_[0]` 与 `[3]`（保持 `VirtualStereo20`、`EaryRef`、`nativeRoomCalDb_` 零变动），按 `old - new` 实测差值与真曲响度锁齐 `Dry` 基准；② `calibrate_modes.cpp` 拆分为「`amb=100%` 跨宽度等响（含 `3OA` 与 `71OBR`，`<=0.40 LUFS`）」与「`135°` 跨氛围单调灵敏度」；③ 同步清理 `spatial_engine.cpp:690-692` 冗余死调用与过时注释 |
+| **B-M1/M2** | `[MAJOR]` | ① SN3D 修正使 `WideStage3OA` 降 `~1.48 dB` 而 `WideStage71OBR` 降 `~1.03 dB`（差 `0.45 dB`），且 `calibrate_modes.cpp` 仍沿用旧 `modeExtBoost=+1.15` 与作废的 15 点联合门禁；② `modeTrimDb_` 回补与 `150% (+2 dB)` 推高瞬态峰值，必须强依赖 Phase A | ① 仅重标定 `modeTrimDb_[0]` 与 `[3]`（保持 `VirtualStereo20`、`EaryRef`、`nativeRoomCalDb_` 零变动），按 7 首真实商业母带锁齐 `Dry 0.00 dB` 基准（`3OA: {+0.83,+0.82,-0.79}`，`71OBR: {+0.95,+0.95,-0.68}`）；② `calibrate_modes.cpp` 拆分为跨宽度等响与跨氛围灵敏度；③ 已提交本地基线 `bcd5663` |
 
-### 6.2 验收门禁
+### 6.2 Phase C + 雷达 Hover 独立对抗性红队审计闭环（2026-12-25，执行前已完成吸收）
+
+两路独立红队子代理（声像曲线/配置 v10/雷达 Hover 审计 / `< 80 Hz` 立体声直通与 OBR 60 Hz 标定审计）共捕获 **5 个 `[FATAL]`、8 个 `[MAJOR]`** 隐患，全部已闭环：
+
+| 编号 | 级别 | 发现的问题 | 最终闭环方案 |
+|---|---|---|---|
+| **C1-F1** | `[FATAL]` | `upmixer_widestage_3oa.cpp` 与 `config_store.cpp` 仍钳位 `stretchCurve >= 0.50f`，若 UI 开放 `[0.40, 1.50]` 会导致 `[0.40, 0.50)` 成为死区并在重启时丢失 | 全部 4 处统一对齐 `[0.40f, 1.50f]` |
+| **C1-F2/F3/M3/M5** | `[FATAL]`/`[MAJOR]` | ① `Game` 槽位旧默认是 `0.95f`（其余 3 槽 `0.90f`），只迁 `0.90f` 会漏掉 `Game`；② `v8 -> v10` 直接迁移在 `<9` 分支提前 `save()` 会双写脏盘；③ 单测不能污染用户真实 `config.ini` | ① Phase C 同步上线 `stretchCurve=0.50f`（全 4 槽统一 $u^{3/2}$）与 `bassBypassHz=80.0f` 并升 **`dspTuningVersion = 10`**；② 合并单次 `bool migrated` 写盘；③ `Game` 槽同时识别 `0.95f/0.90f`，其余 3 槽仅迁 `0.90f`，`bassBypassHz` 仅迁 `100.0f`；④ 抽 `loadFromPath()` 供 `audio_bridge_tests` 隔离测试 |
+| **C1-M1/M2** | `[MAJOR]` | ① 均匀 `w` 的 129 点 `arcsin(w)` LUT 因端点导数无穷大，实际角度误差高达 `3.28°`（远超 `<0.005°`）；② 7/9 阶 `fastAtan01` 均达不到 `<1e-5` | ① 改用 $q=\sqrt{1-w}=\sqrt{2\min(e_{LL},e_{RR})/e_{\text{sum}}}$ 解析参数化 $u_{\text{res}}=1-\frac{4}{\pi}\arcsin(q/\sqrt{2})$（误差暴降 250× 至 `0.0128°`）；② 采用端点精确 11 阶奇多项式 `fastAtan01`（`max err 1.88e-6 rad`，`u_pw(1)==1.0f` 精确） |
+| **C1-F4/M4** | `[FATAL]`/`[MAJOR]` | 整个雷达是单个 `InvisibleButton`，若用 `HoveredIdTimer` 会在划过时 0ms 误闪；`hiWidth`/`hiAmb` 还会把底部数字胶囊悬停串扰成重复浮窗；中途中止拖拽会残留 `domeDragAxis_` | 在 `SpatialStageApp` 新增独立每轴悬停计时 `domeHoverAxis_ / domeHoverSec_`（`0.10s` 防误触驻留），严格仅由 `hoverAxis` 驱动 `"声场宽度"` / `"空间氛围"` 提示、拖拽态无缝切换为 `"声场宽度  %.0f°"` / `"空间氛围  %.0f%%"`，并在能力失效时立即清空 `domeDragAxis_` |
+| **C2-F1** | `[FATAL]` | `buildDecoder()` 早于 `measureDirectPeakDelay()` 执行，导致 96k（重采样加 +13 采样，真实 `tau_lf=171` 而非 `158`）下极性相位错位；且 192 kHz 下 `3*256=768` 采样会截断 1024-tap Direct IR | 在 `buildDecoder()` 对完整 `nFrames` 直接算 `60.0 Hz` 单频复 DFT 暂存 `(h0_60_re_, h0_60_im_)`；`measureDirectPeakDelay()` 动态扩展 `nBlocks` 防 192k 截断，待 `measuredLowFreqDelay_` 最终确定后再统一算 `pol * hypot(re, im)` 写入 3 房间 `frontalLowFreqGain` |
+| **C2-M1/M2/M3** | `[MAJOR]` | ① `WideStage71OBR` 不拆分 `vocalDirectMix`/`diffuseAmbientSend`，误混会引入 `-0.97 dB` 误差；② `WideStage3OA` 需同时匹配 `vocalDirectMix`（Mid）与 `diffuseAmbientSend`（Side）并逐采样平滑防拉链声；③ 立体声低频雷达融合不能泄漏进扇区 5（`Test 8b`） | ① 采用精确 M/S 表达 + `c = 0.15` 温和跨耳串音护栏（`1-2c=0.70`，硬极左 DC ILD 有界 `+15.1 dB`、跨 80 Hz 平滑 `14.5→9.8→6.3→2.5 dB`、宽低频比 `c=0.20` 多保 `+0.34 dB`）；② 仅在 `WideStage3OA` 按 `vocalDirectMix`/`diffuseAmbientSend` 逐采样平滑 `smoothBassMidG_`/`smoothBassSideG_`；③ `radar16` 采用无三角函数块级 MVDR 分解（`subC` 入正前、`subL/subR` 入 `FL[3]/FR[29]`，零泄漏进扇区 5） |
+
+### 6.3 验收门禁
 
 每个阶段动工与收尾均按以下纪律执行：
 1. **对抗性红队审查**：

@@ -31,6 +31,7 @@ struct RoomHrirCal {
     static constexpr int kCalBins = 2049;
     float autoSideDeg = 58.0f;
     float autoRearDeg = 120.0f;
+    float frontalLowFreqGain = 0.60f; // pol * |H_0(60 Hz)| matched to measuredLowFreqDelay()
     float wDf[kCalBins];
     float binauralGram[16][16];
 
@@ -109,6 +110,8 @@ private:
     std::unique_ptr<obr::FftManager> fftManager_;
     std::unique_ptr<obr::AmbisonicBinauralDecoder> decoders_[3]; // 0=Ambient, 1=Direct, 2=Reverberant
     RoomHrirCal roomCal_[3];
+    double h0_60_re_[3] = {};
+    double h0_60_im_[3] = {};
 
     // Pre-allocated OBR AudioBuffers (zero heap allocations during RT decode!)
     obr::AudioBuffer shInBuf_;

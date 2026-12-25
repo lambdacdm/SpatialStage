@@ -26,13 +26,14 @@ inline float smoothstep01(float x) noexcept {
 }
 
 // Inline branchless minimax approximations (zero CRT DLL calls on RT audio thread):
-//   - fastAtanTan30: max err 3.0e-6 rad (0.00017 deg) on [0, tan(30 deg)]
+//   - fastAtan01:    endpoint-exact odd deg-11 on [0, 1], max err 1.88e-6 rad, (4/pi)*fastAtan01(1)==1.0f
 //   - fastCosHalfPi: exact cos(0)=1, max err 1.9e-7 on [0, pi/2]
 //   - fastSinHalfPi: exact sin(0)=0, max err 4.7e-6 on [0, pi/2]
-//   - fastPow01:     exact IEEE-754 u^p for u in [0, 1], p in [1.0, 3.0] (<5e-6 err)
-inline float fastAtanTan30(float x) noexcept {
+//   - fastPow01:     exact IEEE-754 u^p for u in [0, 1], p in [1.0, 3.0] (<6.5e-6 err)
+inline float fastAtan01(float x) noexcept {
     const float u = x * x;
-    return x * (0.99999345f + u * (-0.33269889f + u * (0.19005186f - 0.08953697f * u)));
+    return x * (0.99997566f + u * (-0.33258518f + u * (0.19329369f +
+               u * (-0.11578197f + u * (0.05192349f - 0.01142753f * u)))));
 }
 
 inline float fastCosHalfPi(float x) noexcept {
@@ -535,7 +536,7 @@ void WideStage3OAUpmixer::reset() noexcept {
 
 void WideStage3OAUpmixer::updateArcGeometry(const SpatialParams& params, bool applyObrEq, bool is71Mode) noexcept {
     const float st = std::clamp(params.stretchMaxDeg, 30.0f, 135.0f);
-    const float cv = std::clamp(params.stretchCurve, 0.50f, 1.50f);
+    const float cv = std::clamp(params.stretchCurve, 0.40f, 1.50f);
     const float ht = std::clamp(params.heightAmount, 0.0f, 1.0f);
     const float lk = std::clamp(params.leakCenter, 0.0f, 1.5f);
     const int rIdx = std::clamp(static_cast<int>(params.roomProfile), 0, 2);
@@ -575,18 +576,19 @@ void WideStage3OAUpmixer::updateArcGeometry(const SpatialParams& params, bool ap
 
     computeHorizontalVoronoiDiffuseWeights(arcGeom_.slDeg, arcGeom_.rlDeg, arcGeom_.dFL, arcGeom_.dSL, arcGeom_.dRL);
 
-    // Precompute exact 1D residual-Blumlein LUT over w = |eLL-eRR|/(eLL+eRR) in [0,1]:
-    //   pRes(w) = w / (1 + sqrt(1 - w^2)), thetaRes(w) = 30*u + (rlDeg-30)*u^(1+cv).
-    // Eliminates per-bin sqrt/atan/pow/trig on ~90% of bins (max error < 0.005 deg)!
+    // Precompute exact 1D constant-power residual LUT parameterized by analytic q = sqrt(1 - w)
+    // = sqrt(2*min(eLL,eRR)/eSum) in [0, 1]:
+    //   uRes(1 - q^2) = (2/pi)*asin(1 - q^2) = 1 - (4/pi)*asin(q / sqrt(2)) (C^inf on [0, 1]!),
+    //   thetaRes(q) = 30*uRes + (rlDeg - 30)*uRes^(1 + cv).
+    // Eliminates arcsin'(1)=inf endpoint singularity (max error 0.013 deg vs 3.28 deg uniform-w)!
     {
         const double arcExpD = 1.0 + static_cast<double>(cv);
         const double arcTailD = std::max(0.0, static_cast<double>(arcGeom_.rlDeg) - 30.0);
-        const double tan30D = std::tan(30.0 * double(kDeg2Rad));
-        const double inv30D = 1.0 / (30.0 * double(kDeg2Rad));
+        const double invSqrt2 = 1.0 / static_cast<double>(kSqrt2);
+        const double fourOverPi = 4.0 / static_cast<double>(kPi);
         for (int i = 0; i < ArcGeometry::kResLutSize; ++i) {
-            const double w = static_cast<double>(i) / static_cast<double>(ArcGeometry::kResLutSize - 1);
-            const double pRes = w / (1.0 + std::sqrt(std::max(0.0, 1.0 - w * w)));
-            const double uRes = std::clamp(std::atan(pRes * tan30D) * inv30D, 0.0, 1.0);
+            const double q = static_cast<double>(i) / static_cast<double>(ArcGeometry::kResLutSize - 1);
+            const double uRes = std::clamp(1.0 - fourOverPi * std::asin(q * invSqrt2), 0.0, 1.0);
             const float th = static_cast<float>(30.0 * uRes + arcTailD * std::pow(uRes, arcExpD));
             arcGeom_.resThetaLut[i] = th;
             float vF, vS, vR;
@@ -775,11 +777,10 @@ void WideStage3OAUpmixer::processFrame(const SpatialParams& params, bool applyOb
     // 0% -> -6.0 dB (effective diffuse noise attenuation), 100% -> 0.0 dB, 150% -> +2.0 dB (headroom-safe cap)
     const float sideGainDb = (amb <= 1.0f) ? (-6.0f + 6.0f * amb) : (4.0f * (amb - 1.0f));
     const float sideAmpBoost = std::pow(10.0f, sideGainDb * 0.05f);
-    const float arcExp = 1.0f + std::clamp(params.stretchCurve, 0.50f, 1.50f);
+    const float arcExp = 1.0f + std::clamp(params.stretchCurve, 0.40f, 1.50f);
     const float arcTailDeg = std::max(0.0f, rlDeg - 30.0f);
 
-    constexpr float kTan30    = 0.57735026919f;  // tan(30 deg) — ITU-R BS.775 stereo half-angle
-    constexpr float kInv30Rad = 1.90985931710f;  // 1 / (30 deg in radians)
+    constexpr float kFourOverPi = 4.0f / kPi;  // Studio constant-power pan inversion u_pw = (4/pi)*atan(pTot)
 
     const int roomIdx = std::clamp(static_cast<int>(params.roomProfile), 0, 2);
     const float* wDfPtr = roomWDf_[roomIdx].data();
@@ -813,8 +814,8 @@ void WideStage3OAUpmixer::processFrame(const SpatialParams& params, bool applyOb
             const float wL = (pR + kReg) / (pL + pR + 2.0f * kReg);
             const float wR = (pL + kReg) / (pL + pR + 2.0f * kReg);
 
-            // (b) Excess-Coherence Guard + Front-Slope-Invariant Blumlein Convex Arc
-            //     theta_coh(u) = 30*u + (rlDeg - 30)*u^(1+gamma) => theta'(0) == 30 deg at ALL stretch settings!
+            // (b) Excess-Coherence Guard + Constant-Power Pan Inversion & Front-Slope-Invariant Convex Arc
+            //     u_pw = (4/pi)*atan(|sL-sR|/(sL+sR)), theta(u) = 30*u + (rlDeg-30)*u^(1+gamma) => theta'(0) == 30 deg!
             float rhoL = 0.0f, rhoR = 0.0f;
             float wCoh = 0.0f, thetaCoh = 0.0f;
             const float rExcess = nRe - minLR;
@@ -828,8 +829,8 @@ void WideStage3OAUpmixer::processFrame(const SpatialParams& params, bool applyOb
                     wCoh = coh2 * panEx;
                     if (wCoh > 1e-5f) {
                         const float pTot     = std::abs(sLa - sRa) / (sLa + sRa + 1e-12f);
-                        const float uBlum    = std::clamp(fastAtanTan30(pTot * kTan30) * kInv30Rad, 0.0f, 1.0f);
-                        thetaCoh             = 30.0f * uBlum + arcTailDeg * fastPow01(uBlum, arcExp);
+                        const float uPw      = std::clamp(fastAtan01(pTot) * kFourOverPi, 0.0f, 1.0f);
+                        thetaCoh             = 30.0f * uPw + arcTailDeg * fastPow01(uPw, arcExp);
                         const float t1Coh    = std::clamp(thetaCoh * (1.0f / 30.0f), 0.0f, 1.0f);
                         const float rhoPan   = (t1Coh < 1.0f) ? (1.0f - fastCosHalfPi(kHalfPi * t1Coh)) : 1.0f;
                         const float rhoVal   = std::clamp(wCoh * rhoPan, 0.0f, 1.0f);
@@ -897,10 +898,12 @@ void WideStage3OAUpmixer::processFrame(const SpatialParams& params, bool applyOb
 
             float hFL = 1.0f, hSL = 0.0f, hRL = 0.0f;
             if (uL > 1e-3f || uR > 1e-3f) {
-                const float wDiff = (wLraw > wRraw) ? wLraw : wRraw;
-                const float pos = wDiff * static_cast<float>(ArcGeometry::kResLutSize - 1);
-                const int idx0 = std::min(static_cast<int>(pos), ArcGeometry::kResLutSize - 2);
-                const float frac = pos - static_cast<float>(idx0);
+                // Analytic q = sqrt(1 - w) = sqrt(2*min(eLL,eRR)/eSum) avoids arcsin'(1)=inf singularity!
+                const float minE  = (eLL < eRR) ? eLL : eRR;
+                const float qDiff = std::sqrt(std::clamp((2.0f * minE) / eSum, 0.0f, 1.0f));
+                const float pos   = qDiff * static_cast<float>(ArcGeometry::kResLutSize - 1);
+                const int idx0    = std::min(static_cast<int>(pos), ArcGeometry::kResLutSize - 2);
+                const float frac  = pos - static_cast<float>(idx0);
                 if (wCoh <= 1e-5f) {
                     // ~90% of bins: exact 1D LUT interp (ZERO sqrt/atan/pow/trig!)
                     hFL = G.resVbapFL[idx0] + frac * (G.resVbapFL[idx0 + 1] - G.resVbapFL[idx0]);

@@ -52,6 +52,9 @@ bool Obr3OAPool::buildDecoder(int idx, const char* assetPrefix) {
         RoomHrirCal& cal = roomCal_[idx];
         cal.autoSideDeg = 58.0f;
         cal.autoRearDeg = 120.0f;
+        cal.frontalLowFreqGain = 0.60f;
+        h0_60_re_[idx] = 0.60;
+        h0_60_im_[idx] = 0.0;
         for (int i = 0; i < RoomHrirCal::kCalBins; ++i) cal.wDf[i] = 1.0f;
         for (int p = 0; p < kNumSH; ++p)
             for (int q = 0; q < kNumSH; ++q)
@@ -60,6 +63,30 @@ bool Obr3OAPool::buildDecoder(int idx, const char* assetPrefix) {
         const int nCh = static_cast<int>(std::min(shL->num_channels(), shR->num_channels()));
         const int nFrames = static_cast<int>(std::min(shL->num_frames(), shR->num_frames()));
         if (nCh >= kNumSH && nFrames > 0) {
+            // Exact un-truncated single-frequency 60.0 Hz complex DFT of frontal 0-deg binaural IR
+            // across ALL nFrames (polarity resolved after measureDirectPeakDelay() finalizes tau_lf!).
+            {
+                constexpr double kTwoPi = 6.28318530717958647692;
+                constexpr int kFrontalQ[6] = { 0, 3, 6, 8, 13, 15 };
+                const double kFrontalY[6] = {
+                    1.0, 1.0, -0.5, std::sqrt(0.75), -std::sqrt(3.0 / 8.0), std::sqrt(5.0 / 8.0)
+                };
+                const double w60 = kTwoPi * 60.0 / static_cast<double>(sampleRate_);
+                double re60 = 0.0, im60 = 0.0;
+                for (int n = 0; n < nFrames; ++n) {
+                    double ir0 = 0.0;
+                    for (int fi = 0; fi < 6; ++fi) {
+                        const size_t q = static_cast<size_t>(kFrontalQ[fi]);
+                        ir0 += kFrontalY[fi] * 0.5 * (static_cast<double>((*shL)[q][static_cast<size_t>(n)]) +
+                                                      static_cast<double>((*shR)[q][static_cast<size_t>(n)]));
+                    }
+                    const double ang = w60 * static_cast<double>(n);
+                    re60 += ir0 * std::cos(ang);
+                    im60 -= ir0 * std::sin(ang);
+                }
+                h0_60_re_[idx] = re60;
+                h0_60_im_[idx] = im60;
+            }
             int nHrir = 8192;
             while (nHrir < nFrames) nHrir <<= 1;
             const int halfH = nHrir / 2;
@@ -455,9 +482,12 @@ void Obr3OAPool::measureDirectPeakDelay() {
 
     float bestPeak = 0.0f;
     int bestIdx = 104;
+    // Dynamically size capture blocks so 96/192 kHz Direct HRIR (512/1024 taps) is never truncated!
+    const int minDirectSamples = static_cast<int>(std::ceil(256.0 * static_cast<double>(sampleRate_) / 48000.0)) + 64;
+    const int nBlocks = std::max(3, (minDirectSamples + blockSize_ - 1) / blockSize_);
     std::vector<float> directIr;
-    directIr.reserve(static_cast<size_t>(blockSize_ * 3));
-    for (int b = 0; b < 3; ++b) {
+    directIr.reserve(static_cast<size_t>(blockSize_ * nBlocks));
+    for (int b = 0; b < nBlocks; ++b) {
         if (b > 0) shInBuf_.Clear();
         dec->ProcessAudioBuffer(shInBuf_, &binOutBuf_);
         for (int i = 0; i < blockSize_; ++i) {
@@ -475,8 +505,8 @@ void Obr3OAPool::measureDirectPeakDelay() {
     // Measure low-frequency (40..80 Hz) group delay of the Direct frontal binaural IR via exact DFT phase slope:
     //   tau_lf = -arg(H(80 Hz) * conj(H(40 Hz))) / (2*pi * 40 Hz / sr)
     // Sample-rate invariant across 44.1 / 48 / 96 / 192 kHz and automatically matches any custom SH-HRIR!
+    constexpr double kTwoPi = 6.28318530717958647692;
     {
-        constexpr double kTwoPi = 6.28318530717958647692;
         auto evalDft = [&](double freqHz, double& re, double& im) {
             re = 0.0; im = 0.0;
             const double w = kTwoPi * freqHz / static_cast<double>(sampleRate_);
@@ -498,6 +528,22 @@ void Obr3OAPool::measureDirectPeakDelay() {
             measuredLowFreqDelay_ = std::clamp(static_cast<int>(std::lround(gdSamples)), 0, bestIdx + 32);
         } else {
             measuredLowFreqDelay_ = bestIdx;
+        }
+    }
+
+    // Finalize signed frontal 60 Hz gain pol * |H_0(60 Hz)| for all 3 rooms using finalized measuredLowFreqDelay_
+    // (guarantees exact sample-rate-invariant phase lock across 44.1/48/96/192 kHz and any custom HRIR!).
+    for (int r = 0; r < 3; ++r) {
+        const double re = h0_60_re_[r];
+        const double im = h0_60_im_[r];
+        const double mag = std::hypot(re, im);
+        if (mag > 1e-9) {
+            const double ang = kTwoPi * 60.0 * static_cast<double>(measuredLowFreqDelay_) / static_cast<double>(sampleRate_);
+            const double rotRe = re * std::cos(ang) - im * std::sin(ang);
+            const double pol = (rotRe >= 0.0) ? 1.0 : -1.0;
+            roomCal_[r].frontalLowFreqGain = static_cast<float>(pol * mag);
+        } else {
+            roomCal_[r].frontalLowFreqGain = 0.60f;
         }
     }
     dec->ClearSignalState();
