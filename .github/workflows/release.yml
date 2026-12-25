@@ -46,10 +46,9 @@ jobs:
           cmake --version
           ninja --version
           cmake -B build -G Ninja `
-            -DCMAKE_BUILD_TYPE=Release `
-            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 `
-            -DOBR_EMBED_3OA_ONLY=ON `
-            -DSPATIALSTAGE_INTERNAL_AB_BENCH=OFF
+            '-DCMAKE_BUILD_TYPE=Release' `
+            '-DOBR_EMBED_3OA_ONLY=ON' `
+            '-DSPATIALSTAGE_INTERNAL_AB_BENCH=OFF'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build Release Binaries
