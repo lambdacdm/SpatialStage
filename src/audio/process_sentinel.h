@@ -7,6 +7,14 @@
 
 namespace spatial {
 
+enum class AppCategory : int {
+    Unknown = 0,
+    Music = 1,
+    Movie = 2,
+    Game = 3,
+    Voice = 4
+};
+
 struct AudioSessionEntry {
     uint32_t pid = 0;
     std::vector<uint32_t> allPids; // All PIDs belonging to this exeName (multi-process apps)
@@ -17,7 +25,9 @@ struct AudioSessionEntry {
     bool activeStreamOnVirtual = false; // Live ACTIVE audio stream verified on virtual sink
     bool isVoiceExcluded = false;
     bool isKnownGame = false;
+    bool isBrowser = false;
     bool isRoutedToVirtual = false; // Authoritatively populated from GetPersistedDefaultAudioEndpoint
+    AppCategory category = AppCategory::Unknown;
 };
 
 struct KnownGameEntry {
@@ -43,7 +53,9 @@ public:
     ProcessSentinel& operator=(const ProcessSentinel&) = delete;
 
     // Inspect all active Render endpoints & enumerate audio sessions (zero OpenProcess!).
-    std::vector<AudioSessionEntry> enumerateSessions(const std::wstring& virtualSinkId = {}) const;
+    std::vector<AudioSessionEntry> enumerateSessions(
+        const std::wstring& virtualSinkId = {},
+        const std::vector<std::wstring>& userGameProfiles = {}) const;
 
     // Discover installed games from Windows GameConfigStore registry.
     static std::vector<KnownGameEntry> discoverInstalledGames();
@@ -51,8 +63,18 @@ public:
     // Check if exeName matches the Voice Exclusion List (Discord/WeChat/QQ/Teams/Zoom/wemeetapp/OBS).
     static bool isVoiceExcludedExe(const std::wstring& exeName);
 
-    // Check if exeName is a known media player (Spotify/AppleMusic/TIDAL/foobar/CloudMusic/QQMusic/VLC/PotPlayer/mpv).
+    // Separate Music vs Video vs Browser classifiers (plus union isDefaultMediaExe for compatibility).
+    static bool isMusicPlayerExe(const std::wstring& exeName);
+    static bool isVideoPlayerExe(const std::wstring& exeName);
+    static bool isBrowserExe(const std::wstring& exeName);
     static bool isDefaultMediaExe(const std::wstring& exeName);
+
+    // Zero-OpenProcess path heuristic for games from Windows WASAPI SessionIdentifier.
+    static bool isGameSessionPathHint(const std::wstring& sessionId, const std::wstring& exeName);
+
+    // Classify an app using strict precedence: Voice > userGames > Video > Music > Browser > Game > Unknown.
+    static AppCategory classifyApp(const std::wstring& exeName, bool inUserGames,
+                                   bool inGameStore, bool hasGamePathHint);
 
     // Register event-driven IAudioSessionNotification across all active Render endpoints.
     // Callback receives (pid, exeName) when a brand-new audio session appears.

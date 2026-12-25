@@ -35,8 +35,14 @@ bool SpatialEngine::prepare(int sampleRate) {
 
     lr4_.prepare(sampleRate, 100.0f, 16384);
     eq_.prepare(sampleRate);
+    hpCalEq_.prepare(sampleRate);
     leveler_.prepare(sampleRate);
     limiter_.prepare(sampleRate, 8, -1.0f, 1.0f);
+    lfeLpf_.prepare(static_cast<double>(sampleRate), 120.0);
+    // 2nd-order Butterworth 120 Hz passband group delay at fc/2 (60 Hz) = 2.207 ms across all sample rates
+    lfeLpfGdSamples_ = static_cast<int>(std::lround(0.002207 * static_cast<double>(sampleRate)));
+    paramSmoothAlpha_ = 1.0f - std::exp(-1.0f / static_cast<float>(std::max(1.0, static_cast<double>(sampleRate) * 0.010)));
+    WideStage3OAUpmixer::computeHorizontalSH3(0.0f, nativeCenterSH_);
 
 #ifdef SPATIALSTAGE_INTERNAL_AB_BENCH
     earyRef_.prepare(sampleRate, (sampleRate > 64000) ? 2048 : 1024, kBlockSize);
@@ -63,8 +69,12 @@ void SpatialEngine::reset() noexcept {
     for (auto& u : upmixers_) u.reset();
     lr4_.reset();
     eq_.reset();
+    hpCalEq_.reset();
     leveler_.reset();
     limiter_.reset();
+    lfeLpf_.reset();
+    lfeDelayRing_.fill(0.0f);
+    lfeDelayWrite_ = 0;
 #ifdef SPATIALSTAGE_INTERNAL_AB_BENCH
     earyRef_.reset();
 #endif
@@ -73,10 +83,15 @@ void SpatialEngine::reset() noexcept {
     dryRingWrite_ = 0;
     detectedNativeSurround_ = false;
     detectedIs51_ = false;
+    seen71SideCh_ = false;
     surroundActiveBlocks_ = 0;
     surroundSilentBlocks_ = 0;
     transitionFadeSamples_ = 0;
     directDrainBlocks_ = 0;
+    nativeDirectDrainBlocks_ = 0;
+    smoothLfeGain_ = 1.0f;
+    smoothSurroundGain_ = 1.0f;
+    smoothNativeVocalBoost_ = 1.0f;
     inRmsAcc_ = 0.0f;
     outRmsAcc_ = 0.0f;
 }
@@ -121,10 +136,36 @@ int SpatialEngine::currentAlgoLatencySamples() const noexcept {
     }
 }
 
+void SpatialEngine::downmixSurroundBS775(const float* const* ch, int numCh,
+                                         float* outL, float* outR, int numSamples) noexcept {
+    // Branchless ITU-R BS.775 5.1/7.1 -> 2.0 downmix (unused ch 6/7 are zeroed for 6ch inputs):
+    //   L = FL + 0.7071*C + 0.7071*ch4 + 0.7071*ch6 + 0.5*LFE
+    //   R = FR + 0.7071*C + 0.7071*ch5 + 0.7071*ch7 + 0.5*LFE
+    constexpr float kInvSqrt2 = 0.7071067811865475f;
+    constexpr float kLfeMix   = 0.5f;
+    const float* fl  = ch[0];
+    const float* fr  = ch[1];
+    const float* c   = (numCh > 2) ? ch[2] : nullptr;
+    const float* lfe = (numCh > 3) ? ch[3] : nullptr;
+    const float* rl  = (numCh > 4) ? ch[4] : nullptr;
+    const float* rr  = (numCh > 5) ? ch[5] : nullptr;
+    const float* sl  = (numCh > 6) ? ch[6] : nullptr;
+    const float* sr  = (numCh > 7) ? ch[7] : nullptr;
+    for (int i = 0; i < numSamples; ++i) {
+        const float cTerm   = c   ? (c[i]   * kInvSqrt2) : 0.0f;
+        const float lfeTerm = lfe ? (lfe[i] * kLfeMix)   : 0.0f;
+        const float surL    = (rl ? rl[i] : 0.0f) + (sl ? sl[i] : 0.0f);
+        const float surR    = (rr ? rr[i] : 0.0f) + (sr ? sr[i] : 0.0f);
+        outL[i] = fl[i] + cTerm + surL * kInvSqrt2 + lfeTerm;
+        outR[i] = fr[i] + cTerm + surR * kInvSqrt2 + lfeTerm;
+    }
+}
+
 void SpatialEngine::updateInputDetector(const float* const* inCh, int numInCh, const SpatialParams& p) noexcept {
     if (numInCh < 6 || p.inputOverride == InputOverride::ForceStereoUpmix) {
         detectedNativeSurround_ = false;
         detectedIs51_ = false;
+        seen71SideCh_ = false;
         surroundActiveBlocks_ = 0;
         surroundSilentBlocks_ = 0;
         return;
@@ -132,6 +173,7 @@ void SpatialEngine::updateInputDetector(const float* const* inCh, int numInCh, c
     if (p.inputOverride == InputOverride::ForceNativeSurround) {
         detectedNativeSurround_ = true;
         detectedIs51_ = (numInCh == 6);
+        if (numInCh >= 8) seen71SideCh_ = true;
         return;
     }
 
@@ -155,10 +197,15 @@ void SpatialEngine::updateInputDetector(const float* const* inCh, int numInCh, c
 
     if (meanSq > kActivePowerThresh) {
         surroundSilentBlocks_ = 0;
+        if (numInCh >= 8 && sumSLSR > kActivePowerThresh * kBlockSize) {
+            seen71SideCh_ = true;
+        }
         if (++surroundActiveBlocks_ >= blocksFor150ms) {
             detectedNativeSurround_ = true;
-            // Detect 5.1-in-7.1 cleanly: if ch 6,7 (SL/SR) are silent while ch 4,5 (RL/RR) carry surround
-            detectedIs51_ = (numInCh == 6) || (sumRLRR > kActivePowerThresh * kBlockSize && sumSLSR < kActivePowerThresh * 0.01 * kBlockSize);
+            // Sticky 7.1 side-channel latch: once ch 6/7 (SL/SR) have carried signal, never flap to 5.1 on brief silence!
+            detectedIs51_ = (numInCh == 6) ||
+                            (!seen71SideCh_ && sumRLRR > kActivePowerThresh * kBlockSize &&
+                             sumSLSR < kActivePowerThresh * 0.01 * kBlockSize);
         }
     } else {
         surroundActiveBlocks_ = 0;
@@ -166,6 +213,7 @@ void SpatialEngine::updateInputDetector(const float* const* inCh, int numInCh, c
             if (++surroundSilentBlocks_ >= blocksFor20s) {
                 detectedNativeSurround_ = false;
                 detectedIs51_ = false;
+                seen71SideCh_ = false;
                 surroundSilentBlocks_ = 0;
             }
         }
@@ -203,11 +251,13 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
     const int nIn = std::clamp(numInCh, 1, kMaxCh);
     const int nOut = std::clamp(numOutCh, 1, kMaxCh);
 
-    // 1. Copy inputs to local scratch & meter input peak/RMS
-    float pkInL = 0.0f, pkInR = 0.0f;
-    double sqIn = 0.0;
+    // 1. Copy inputs to local scratch & track raw pre-mix peak across all input channels
+    float inputMaxPeak = 0.0f;
     for (int c = 0; c < nIn; ++c) {
         std::memcpy(workIn_[c].data(), inCh[c], sizeof(float) * kBlockSize);
+        for (int i = 0; i < kBlockSize; ++i) {
+            inputMaxPeak = std::max(inputMaxPeak, std::abs(workIn_[c][i]));
+        }
     }
     if (nIn == 1) {
         std::memcpy(workIn_[1].data(), inCh[0], sizeof(float) * kBlockSize);
@@ -215,23 +265,43 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
     for (int c = std::max(nIn, 2); c < kMaxCh; ++c) {
         std::memset(workIn_[c].data(), 0, sizeof(float) * kBlockSize);
     }
-    for (int i = 0; i < kBlockSize; ++i) {
-        const float l = workIn_[0][i];
-        const float r = workIn_[1][i];
-        pkInL = std::max(pkInL, std::abs(l));
-        pkInR = std::max(pkInR, std::abs(r));
-        sqIn += 0.5 * (static_cast<double>(l) * l + static_cast<double>(r) * r);
-    }
-    inRmsAcc_ = 0.85f * inRmsAcc_ + 0.15f * static_cast<float>(sqIn / kBlockSize);
 
-    // 2. Sticky 2.0 vs 5.1/7.1 input detection
+    // 2. Sticky 2.0 vs 5.1/7.1 input detection (run BEFORE input metering so C/Surround/LFE-only audio registers!)
     updateInputDetector(workInPtrs_.data(), nIn, p);
     meters_.activeNativeSurround.store(detectedNativeSurround_ ? 1 : 0, std::memory_order_relaxed);
 
-    // Detect discrete mode/latency/room/target transitions -> clean fade-in & clear stale tails (0 alloc!)
+    float pkInL = 0.0f, pkInR = 0.0f;
+    double sqIn = 0.0;
+    if (detectedNativeSurround_) {
+        downmixSurroundBS775(workInPtrs_.data(), nIn, preObrDryL_.data(), preObrDryR_.data(), kBlockSize);
+        for (int i = 0; i < kBlockSize; ++i) {
+            const float l = preObrDryL_[i];
+            const float r = preObrDryR_[i];
+            pkInL = std::max(pkInL, std::abs(l));
+            pkInR = std::max(pkInR, std::abs(r));
+            sqIn += 0.5 * (static_cast<double>(l) * l + static_cast<double>(r) * r);
+        }
+    } else {
+        for (int i = 0; i < kBlockSize; ++i) {
+            const float l = workIn_[0][i];
+            const float r = workIn_[1][i];
+            pkInL = std::max(pkInL, std::abs(l));
+            pkInR = std::max(pkInR, std::abs(r));
+            sqIn += 0.5 * (static_cast<double>(l) * l + static_cast<double>(r) * r);
+        }
+    }
+    inRmsAcc_ = 0.85f * inRmsAcc_ + 0.15f * static_cast<float>(sqIn / kBlockSize);
+
+    const bool homeTheaterOut = (p.outputTarget != OutputTarget::Headphones && nOut >= 6);
+
+    // Detect discrete mode/latency/room/target/LFE-bypass/hpCalEq transitions -> clean fade-in & clear stale tails (0 alloc!)
+    const bool nativeLfeToggle = detectedNativeSurround_ && !homeTheaterOut &&
+                                 (p.nativeLfeDryBypass != lastNativeLfeDryBypass_);
+    const bool hpCalToggle = !homeTheaterOut && !p.bypassAllEffects &&
+                             (p.hpCalEqEnabled != lastHpCalEqEnabled_);
     if (p.engineMode != lastEngineMode_ || p.latencyMode != lastLatencyMode_ ||
         p.roomProfile != lastRoomProfile_ || p.outputTarget != lastOutputTarget_ ||
-        detectedNativeSurround_ != lastNativeSurround_) {
+        detectedNativeSurround_ != lastNativeSurround_ || nativeLfeToggle || hpCalToggle) {
         if (p.roomProfile != lastRoomProfile_) {
             obrPool_.clearProfileState(p.roomProfile);
         }
@@ -240,7 +310,18 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
             const int lm = std::clamp(static_cast<int>(p.latencyMode), 0, 2);
             upmixers_[lm].reset();
             lr4_.reset();
+            lfeLpf_.reset();
+            lfeDelayRing_.fill(0.0f);
+            lfeDelayWrite_ = 0;
             directDrainBlocks_ = 0;
+            nativeDirectDrainBlocks_ = 0;
+            hpCalEq_.reset();
+        } else if (nativeLfeToggle) {
+            lfeLpf_.reset();
+            lfeDelayRing_.fill(0.0f);
+            lfeDelayWrite_ = 0;
+        } else if (hpCalToggle) {
+            hpCalEq_.reset();
         }
         transitionFadeSamples_ = transitionFadeTotal_;
         lastEngineMode_ = p.engineMode;
@@ -248,18 +329,29 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
         lastRoomProfile_ = p.roomProfile;
         lastOutputTarget_ = p.outputTarget;
         lastNativeSurround_ = detectedNativeSurround_;
+        lastNativeLfeDryBypass_ = p.nativeLfeDryBypass;
+        lastHpCalEqEnabled_ = p.hpCalEqEnabled;
     }
 
-    // Hard Bypass (skips EQ + Spatial + Leveler, keeps only hidden safety limiter)
+    // Hard Bypass (skips EQ + Spatial + Leveler + hpCalEq, keeps only hidden safety limiter)
     if (p.bypassAllEffects) {
-        for (int c = 0; c < nOut; ++c) {
-            if (c < std::max(nIn, 2)) {
-                std::memcpy(outCh[c], workIn_[c].data(), sizeof(float) * kBlockSize);
-            } else {
-                std::memset(outCh[c], 0, sizeof(float) * kBlockSize);
+        if (detectedNativeSurround_ && nOut == 2 && nIn >= 6) {
+            downmixSurroundBS775(workInPtrs_.data(), nIn, outCh[0], outCh[1], kBlockSize);
+        } else {
+            for (int c = 0; c < nOut; ++c) {
+                if (c < std::max(nIn, 2)) {
+                    std::memcpy(outCh[c], workIn_[c].data(), sizeof(float) * kBlockSize);
+                } else {
+                    std::memset(outCh[c], 0, sizeof(float) * kBlockSize);
+                }
             }
         }
-        limiter_.process(outCh, nOut, kBlockSize, true);
+        const bool allowFeedbackTrip = !detectedNativeSurround_ || (inputMaxPeak > 0.966f);
+        limiter_.process(outCh, nOut, kBlockSize, allowFeedbackTrip);
+        meters_.inPeakL.store(pkInL, std::memory_order_relaxed);
+        meters_.inPeakR.store(pkInR, std::memory_order_relaxed);
+        meters_.inRmsDb.store(10.0f * std::log10(std::max(inRmsAcc_, 1e-10f)), std::memory_order_relaxed);
+        meters_.hpCalAutoPreampDb.store(0.0f, std::memory_order_relaxed);
         meters_.algoLatencySamples.store(limiter_.latencySamples(), std::memory_order_relaxed);
         return;
     }
@@ -269,12 +361,16 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
     meters_.eqAutoPreampDb.store(eqPreampDb, std::memory_order_relaxed);
     eq_.process(workInPtrs_.data(), detectedNativeSurround_ ? nIn : 2, kBlockSize);
 
-    // Save pre-OBR dry stereo for (a) Volume Leveler silence sidechain gate and (b) delay-matched Bypass
-    std::memcpy(preObrDryL_.data(), workIn_[0].data(), sizeof(float) * kBlockSize);
-    std::memcpy(preObrDryR_.data(), workIn_[1].data(), sizeof(float) * kBlockSize);
+    // Save pre-OBR dry stereo for (a) Volume Leveler silence sidechain gate and (b) delay-matched Win+Alt+V Bypass.
+    // For native 5.1/7.1 inputs, perform ITU-R BS.775 downmix so C/SL/SR/RL/RR/LFE are NEVER dropped on Bypass!
+    if (detectedNativeSurround_) {
+        downmixSurroundBS775(workInPtrs_.data(), nIn, preObrDryL_.data(), preObrDryR_.data(), kBlockSize);
+    } else {
+        std::memcpy(preObrDryL_.data(), workIn_[0].data(), sizeof(float) * kBlockSize);
+        std::memcpy(preObrDryR_.data(), workIn_[1].data(), sizeof(float) * kBlockSize);
+    }
 
     // Compute exact active spatializer latency for delay-matched A/B bypass
-    const bool homeTheaterOut = (p.outputTarget != OutputTarget::Headphones && nOut >= 6);
     const int obrPeak = homeTheaterOut ? 0 : obrPool_.measuredDirectPeakDelay();
     int upmixLatency = 0;
     if (!detectedNativeSurround_) {
@@ -366,6 +462,7 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
         meters_.inRmsDb.store(10.0f * std::log10(std::max(inRmsAcc_, 1e-10f)), std::memory_order_relaxed);
         meters_.outRmsDb.store(10.0f * std::log10(std::max(outRmsAcc_, 1e-10f)), std::memory_order_relaxed);
         meters_.limiterGrDb.store(limiter_.lastGainReductionDb(), std::memory_order_relaxed);
+        meters_.hpCalAutoPreampDb.store(0.0f, std::memory_order_relaxed);
         meters_.feedbackTripped.store(limiter_.isFeedbackTripped() ? 1 : 0, std::memory_order_relaxed);
         meters_.algoLatencySamples.store(spatialTotalDelay + limiter_.latencySamples(), std::memory_order_relaxed);
         for (int s = 0; s < kRadarSectors; ++s) {
@@ -380,19 +477,101 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
     const int rIdx = std::clamp(static_cast<int>(p.roomProfile), 0, 2);
 
     if (detectedNativeSurround_) {
-        // Native 5.1 / 7.1 game/movie path (ZERO STFT upmix latency!)
-        obrPool_.encodeWindowsSurroundTo3OA(workInPtrs_.data(), nIn, detectedIs51_,
-                                            shAmbPtrs_.data(), kBlockSize);
-        obrPool_.decode3OA(p.roomProfile, shAmbPtrs_.data(), wetL_.data(), wetR_.data(), false);
-        trimDb += nativeSurroundTrimDb_[rIdx];
+        // Native 5.1 / 7.1 game/movie headphone path (ZERO STFT upmix latency!)
+        // Reuse pre-allocated earyWin8_ scratch (never used in native surround) for trimmed channel copies.
+        const float targetSurGain = std::pow(10.0f, std::clamp(p.nativeSurroundTrimDb, -3.0f, 6.0f) / 20.0f);
+        const float targetLfeGain = std::pow(10.0f, std::clamp(p.nativeLfeGainDb, -6.0f, 6.0f) / 20.0f);
+        const float vocMix = std::clamp(p.vocalDirectMix, 0.0f, 1.0f);
+        const float targetVocBoost = std::pow(10.0f, (vocMix * 3.5f) / 20.0f);
+        const bool splitDirectCenter = (p.roomProfile != RoomProfile::Direct && vocMix > 1e-4f);
 
-        // Light up radar sectors for native 5.1/7.1 channels
+        std::memcpy(earyWin8_[0].data(), workIn_[0].data(), sizeof(float) * kBlockSize);
+        std::memcpy(earyWin8_[1].data(), workIn_[1].data(), sizeof(float) * kBlockSize);
+        for (int c = 2; c < 8; ++c) {
+            std::memset(earyWin8_[c].data(), 0, sizeof(float) * kBlockSize);
+        }
+
+        // Compute pre-split Center RMS for accurate radar metering
+        double centerSq = 0.0;
+        const float dirCenterCal = splitDirectCenter
+            ? std::pow(10.0f, (nativeRoomCalDb_[static_cast<int>(RoomProfile::Direct)] - nativeRoomCalDb_[rIdx]) / 20.0f)
+            : 1.0f;
+        if (splitDirectCenter) {
+            for (int q = 0; q < 16; ++q) std::memset(shDir_[q].data(), 0, sizeof(float) * kBlockSize);
+        }
+
+        const int lfeCompDelay = std::clamp(obrPool_.measuredLowFreqDelay() - lfeLpfGdSamples_, 0, kLfeDelayMax - 1);
+        const float roomCalInv = std::pow(10.0f, -nativeRoomCalDb_[rIdx] / 20.0f);
+        constexpr float kInvSqrt2 = 0.7071067811865475f;
+
+        // Per-sample 10 ms smoothed surround trim, center dialogue clarity, and LFE gain (zero zipper noise!)
+        float dryLfeBuf[kBlockSize];
+        for (int i = 0; i < kBlockSize; ++i) {
+            smoothSurroundGain_ += paramSmoothAlpha_ * (targetSurGain - smoothSurroundGain_);
+            smoothLfeGain_ += paramSmoothAlpha_ * (targetLfeGain - smoothLfeGain_);
+            smoothNativeVocalBoost_ += paramSmoothAlpha_ * (targetVocBoost - smoothNativeVocalBoost_);
+
+            const float cBoosted = workIn_[2][i] * smoothNativeVocalBoost_;
+            centerSq += static_cast<double>(cBoosted) * cBoosted;
+            if (splitDirectCenter) {
+                earyWin8_[2][i] = cBoosted * (1.0f - vocMix);
+                const float cDir = cBoosted * vocMix * dirCenterCal;
+                for (int q = 0; q < 16; ++q) {
+                    if (std::abs(nativeCenterSH_[q]) > 1e-7f) {
+                        shDir_[q][i] = cDir * nativeCenterSH_[q];
+                    }
+                }
+            } else {
+                earyWin8_[2][i] = cBoosted;
+            }
+
+            if (p.nativeLfeDryBypass) {
+                const float lfeFilt = lfeLpf_.tick(workIn_[3][i]);
+                lfeDelayRing_[static_cast<size_t>(lfeDelayWrite_)] = lfeFilt;
+                int rPos = lfeDelayWrite_ - lfeCompDelay;
+                if (rPos < 0) rPos += kLfeDelayMax;
+                dryLfeBuf[i] = lfeDelayRing_[static_cast<size_t>(rPos)] * (kInvSqrt2 * smoothLfeGain_ * roomCalInv);
+                if (++lfeDelayWrite_ >= kLfeDelayMax) lfeDelayWrite_ = 0;
+            } else {
+                earyWin8_[3][i] = workIn_[3][i] * smoothLfeGain_;
+                dryLfeBuf[i] = 0.0f;
+            }
+
+            for (int c = 4; c < nIn; ++c) {
+                earyWin8_[c][i] = workIn_[c][i] * smoothSurroundGain_;
+            }
+        }
+
+        obrPool_.encodeWindowsSurroundTo3OA(earyWin8Ptrs_.data(), nIn, detectedIs51_,
+                                            shAmbPtrs_.data(), kBlockSize, p.nativeLfeDryBypass);
+        obrPool_.decode3OA(p.roomProfile, shAmbPtrs_.data(), wetL_.data(), wetR_.data(), false);
+
+        if (splitDirectCenter) {
+            nativeDirectDrainBlocks_ = 3;
+            obrPool_.decode3OA(RoomProfile::Direct, shDirPtrs_.data(), wetL_.data(), wetR_.data(), true);
+        } else if (nativeDirectDrainBlocks_ > 0) {
+            for (int q = 0; q < 16; ++q) std::memset(shDir_[q].data(), 0, sizeof(float) * kBlockSize);
+            obrPool_.decode3OA(RoomProfile::Direct, shDirPtrs_.data(), wetL_.data(), wetR_.data(), true);
+            if (--nativeDirectDrainBlocks_ == 0) {
+                obrPool_.clearProfileState(RoomProfile::Direct);
+            }
+        }
+
+        if (p.nativeLfeDryBypass) {
+            for (int i = 0; i < kBlockSize; ++i) {
+                wetL_[i] += dryLfeBuf[i];
+                wetR_[i] += dryLfeBuf[i];
+            }
+        }
+        trimDb += nativeRoomCalDb_[rIdx];
+
+        // Light up radar sectors for post-trim native 5.1/7.1 channels
         auto chRms = [&](int c) -> float {
             double e = 0.0;
-            for (int i = 0; i < kBlockSize; ++i) e += double(workIn_[c][i]) * workIn_[c][i];
+            for (int i = 0; i < kBlockSize; ++i) e += double(earyWin8_[c][i]) * earyWin8_[c][i];
             return static_cast<float>(std::sqrt(e / kBlockSize));
         };
-        radar16[0]  = chRms(2); // C (0°)
+        radar16[0]  = static_cast<float>(std::sqrt(centerSq / kBlockSize)); // C (0°)
         radar16[3]  = chRms(0); // FL (+30° ≈ +33.75°)
         radar16[29] = chRms(1); // FR (-30° ≈ -33.75°)
         radar16[8]  = chRms(detectedIs51_ ? 4 : 6); // SL (+90°)
@@ -599,8 +778,16 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
     leveler_.process(oL, oR, delayedDryL_.data(), delayedDryR_.data(), kBlockSize, p.levelerStrength);
     meters_.levelerGainDb.store(leveler_.lastGainDb(), std::memory_order_relaxed);
 
-    // 6. Hidden 2 ms Lookahead 4x True-Peak Safety Limiter (-1.0 dBTP) + 50 ms Feedback Breaker
-    limiter_.process(outCh, std::min(nOut, 2), kBlockSize, true);
+    // 5b. Dedicated Post-Binaural 2ch Headphone Hardware Calibration EQ (AutoEq slot, default OFF, bypassed in HT)
+    const float hpCalPreampDb = hpCalEq_.updateFromHpCalParams(p);
+    meters_.hpCalAutoPreampDb.store(hpCalPreampDb, std::memory_order_relaxed);
+    hpCalEq_.process(outCh, std::min(nOut, 2), kBlockSize);
+
+    // 6. Hidden Lookahead 4x True-Peak Safety Limiter (-1.0 dBTP) + 50 ms Feedback Breaker
+    // For native 5.1/7.1, only arm feedback breaker when a raw input channel itself rails > -0.3 dBFS
+    // (prevents hot 8ch BS.775 downmix / +6 dB LFE explosions from tripping permanent feedback mute!).
+    const bool allowFeedbackTrip = !detectedNativeSurround_ || (inputMaxPeak > 0.966f);
+    limiter_.process(outCh, std::min(nOut, 2), kBlockSize, allowFeedbackTrip);
 
     // 7. Update atomic UI meters
     float pkOutL = 0.0f, pkOutR = 0.0f;

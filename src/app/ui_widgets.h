@@ -66,9 +66,9 @@ bool DolbyHSlider(const char* id, float width, float* v, float vMin, float vMax,
 bool DolbySegmented(const char* id, const char* const* labels, int count, int* selected,
                     float totalWidth, float height, float s);
 
-// Virtual listening room icon card (top vector icon + title + optional subtle badge)
+// Virtual listening room card (supports classic icon card or compact text-only card)
 bool DolbyRoomCard(const char* id, VectorIcon icon, const char* title, const char* badge,
-                   bool selected, float width, float height, float s);
+                   bool selected, float width, float height, float s, bool showIcon = true);
 
 // Sleek glass option card for 2x2 grids (e.g., Advanced core engine selection)
 bool DolbyGridOptionCard(const char* id, const char* title, const char* subtitle,

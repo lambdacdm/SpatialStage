@@ -101,3 +101,9 @@ Discord / WeChat (Excluded) ──▶ [SMSL USB AUDIO 直出]                   
 | **Phase 2**<br>实时听 Spotify MVP（带全套安全护栏） | 最小可运行的 `SpatialStage.exe` + `spatial_watchdog.exe`（2 线程 WASAPI + `AUTOCONVERTPCM` 48k + 16-tap Sinc 漂移同步 + 静默保活 + 全部安全护栏 + 精简 ImGui 调参窗 + `Win+Alt+V` 热键与基础提示 + 3 节点音频体检条） | 暂不做精装玻璃 OSD、360° 雷达、EQ、Leveler、游戏哨兵、家庭影院 | 1) 戴 HD 490 Pro 实听 Spotify 30 分钟：零爆音、零回声、零漂移；<br>2) `Win+Alt+V` 等响度切 Bypass（自动检测 `QuickDolby` 热键冲突）；<br>3) 任务管理器强杀 `SpatialStage.exe` → 看门狗毫秒级自动还原 Spotify 路由；<br>4) 用户确认最终默认预设听感曲线。 |
 | **Phase 3**<br>Dolby Access + Virtuoso 精装 UI + 原生 7.1 游戏自动化 | 完整精装 UI（主界面 ≤10 控件：场景预设 + 统一开关 + APL Virtuoso 360° 实时雷达 + 拉伸/氛围双核心滑块 + 可折叠 Volume Leveler [带前置干声侧链门限，默认 OFF] + 可折叠 10 段图形 EQ / EAPO `.txt` 导入 [带合并曲线与 Auto-Preamp，默认 OFF] + ≤8 旋钮高级抽屉）+ DirectComposition 仿 Win11 HDR `Win+Alt+V` OSD（MPO/VRR 安全 + FSE 自动抑制）+ 预注册游戏档案 + 零 `OpenProcess` 哨兵 + ≥20 s 粘性原生 7.1 直通 + 休眠唤醒恢复 | 暂不做头追（留 v1.1） | 1) 预注册 7.1 游戏启动即进原生 7.1 低延迟模式，过场/停顿无抖动；<br>2) Discord/微信同时发声保持原声直出；<br>3) `Win+Alt+V` 弹窗不切出游戏、不毁 VRR；<br>4) 拔插/开关 SMSL 声卡优雅暂停并自动恢复。 |
 | **Phase 4**<br>家庭影院 5.1/7.1 + 新用户引导 + 发布收尾 | 顶栏「耳机 / 家庭影院」切换（2ch DAC 自动禁用）+ 5.1/7.1 音箱后端 + 8ch WAV 离线通道验证 + `VB-Cable` 3 步首次引导（含安装前默认设备快照/还原 + `mmsys.cpl` 7.1/48k 向导）+ 托盘/开机自启 + `THIRD_PARTY_LICENSES.txt` + 4 小时漂移拷机测试 | 头追 & AI Band-SCNet 留 v1.1 | 8ch WAV 通道序与 LFE 验证通过；4 小时拷机零泄漏/漂移；全流程文档齐备。 |
+
+---
+
+## 4. 后续版本演进索引（不改动上述 v1.0 历史基线）
+- **2.0 音乐/电影上混算法重构（FP11.2 / FP11.3）**：见 [requirements_and_fp11_2_plan.md](./requirements_and_fp11_2_plan.md) 与 [atmos_matrix_and_flfr_research.md](./atmos_matrix_and_flfr_research.md)。
+- **v1.1 原生 7.1 游戏全面超越 HeSuVi + 个人化渲染（耳机 AutoEq 减 HD 650 / 离散 14ch & `.sofa` / 游戏低延迟桥接 / OpenTrack 头追）**：见 [v1_1_game71_and_personalization_plan.md](./v1_1_game71_and_personalization_plan.md)。

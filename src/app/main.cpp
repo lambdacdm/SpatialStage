@@ -38,6 +38,7 @@ ID3D11RenderTargetView* g_mainRenderTargetView = nullptr;
 UINT                    g_resizeWidth = 0;
 UINT                    g_resizeHeight = 0;
 bool                    g_windowVisible = true;
+bool                    g_needKeyboardResync = false;
 float                   g_currentDpiScale = 1.0f;
 spatial::SpatialStageApp* g_app = nullptr;
 
@@ -122,6 +123,19 @@ LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
         }
 
+        case WM_SETFOCUS:
+        case WM_KILLFOCUS:
+        case WM_CANCELMODE:
+        case WM_EXITMENULOOP:
+            g_needKeyboardResync = true;
+            break;
+
+        case WM_ACTIVATE:
+            if (LOWORD(wParam) == WA_INACTIVE || LOWORD(wParam) == WA_ACTIVE || LOWORD(wParam) == WA_CLICKACTIVE) {
+                g_needKeyboardResync = true;
+            }
+            break;
+
         case WM_SIZE:
             if (wParam == SIZE_MINIMIZED) {
                 g_windowVisible = false;
@@ -189,26 +203,31 @@ LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 }  // namespace
 
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
-    HANDLE hSingleMutex = CreateMutexW(nullptr, TRUE, L"Local\\SpatialStage_SingleInstance");
-    if (GetLastError() == ERROR_ALREADY_EXISTS) {
-        if (HWND existing = FindWindowW(kMainWindowClass, nullptr)) {
-            PostMessageW(existing, WM_SHOW_EXISTING, 0, 0);
+    const bool cliMinimized = (lpCmdLine && wcsstr(lpCmdLine, L"--minimized") != nullptr);
+    const bool cliSmokeTest = (lpCmdLine && wcsstr(lpCmdLine, L"--smoke-test") != nullptr);
+    int cliStartPage = 0;
+    if (lpCmdLine) {
+        if (const wchar_t* p = wcsstr(lpCmdLine, L"--page=")) {
+            cliStartPage = std::clamp(_wtoi(p + 7), 0, static_cast<int>(spatial::AppPage::Count) - 1);
         }
-        if (hSingleMutex) CloseHandle(hSingleMutex);
-        return 0;
+    }
+
+    HANDLE hSingleMutex = nullptr;
+    if (!cliSmokeTest) {
+        hSingleMutex = CreateMutexW(nullptr, TRUE, L"Local\\SpatialStage_SingleInstance");
+        if (GetLastError() == ERROR_ALREADY_EXISTS) {
+            if (HWND existing = FindWindowW(kMainWindowClass, nullptr)) {
+                PostMessageW(existing, WM_SHOW_EXISTING, 0, 0);
+            }
+            if (hSingleMutex) CloseHandle(hSingleMutex);
+            return 0;
+        }
     }
 
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     // CRITICAL: Win32 GUI + Shell_NotifyIconW + TrackPopupMenu + ShellExecuteW MUST use STA!
     // (Using MTA on the GUI/Tray thread causes cross-apartment deadlocks with Windows explorer.exe taskbar!)
     RoInitialize(RO_INIT_SINGLETHREADED);
-
-    const bool cliMinimized = (lpCmdLine && wcsstr(lpCmdLine, L"--minimized") != nullptr);
-    const bool cliSmokeTest = (lpCmdLine && wcsstr(lpCmdLine, L"--smoke-test") != nullptr);
-    int cliStartPage = 0;
-    if (lpCmdLine) {
-        if (const wchar_t* p = wcsstr(lpCmdLine, L"--page=")) cliStartPage = std::clamp(_wtoi(p + 7), 0, 3);
-    }
 
     HICON appIcon = spatial::TrayAndHotkey::createAppIcon(true);
     WNDCLASSEXW wc{};
@@ -236,7 +255,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
                                 initW, initH, nullptr, nullptr, hInstance, nullptr);
     if (!hwnd) {
         RoUninitialize();
-        CloseHandle(hSingleMutex);
+        if (hSingleMutex) CloseHandle(hSingleMutex);
         return 1;
     }
 
@@ -250,7 +269,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
         CleanupDeviceD3D();
         DestroyWindow(hwnd);
         RoUninitialize();
-        CloseHandle(hSingleMutex);
+        if (hSingleMutex) CloseHandle(hSingleMutex);
         return 1;
     }
 
@@ -349,6 +368,43 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
 
         ImGui_ImplDX11_NewFrame();
         ImGui_ImplWin32_NewFrame();
+
+        // Guard against OS-swallowed WM_KEYUP (e.g. Alt+Tab / Win+Tab / elevated overlays leaving
+        // ImGuiKey_Tab or ImGuiMod_* stuck down -> 20 Hz InputText ping-pong!).
+        {
+            const bool isFg = (GetForegroundWindow() == hwnd);
+            auto physDown = [isFg](int vk) noexcept -> bool {
+                return isFg && ((GetAsyncKeyState(vk) & 0x8000) != 0);
+            };
+            auto releaseIfStuck = [&](ImGuiKey key, int vk) {
+                if ((g_needKeyboardResync || ImGui::IsKeyDown(key)) && !physDown(vk)) {
+                    io.AddKeyEvent(key, false);
+                }
+            };
+            releaseIfStuck(ImGuiKey_Tab, VK_TAB);
+            releaseIfStuck(ImGuiKey_LeftAlt, VK_LMENU);
+            releaseIfStuck(ImGuiKey_RightAlt, VK_RMENU);
+            releaseIfStuck(ImGuiKey_LeftCtrl, VK_LCONTROL);
+            releaseIfStuck(ImGuiKey_RightCtrl, VK_RCONTROL);
+            releaseIfStuck(ImGuiKey_LeftShift, VK_LSHIFT);
+            releaseIfStuck(ImGuiKey_RightShift, VK_RSHIFT);
+            releaseIfStuck(ImGuiKey_LeftSuper, VK_LWIN);
+            releaseIfStuck(ImGuiKey_RightSuper, VK_RWIN);
+            // Dear ImGui 1.93+: io.KeyAlt/KeyCtrl/KeyShift/KeySuper come exclusively from ImGuiMod_*!
+            if ((g_needKeyboardResync || io.KeyAlt)   && !physDown(VK_MENU))                     io.AddKeyEvent(ImGuiMod_Alt, false);
+            if ((g_needKeyboardResync || io.KeyCtrl)  && !physDown(VK_CONTROL))                  io.AddKeyEvent(ImGuiMod_Ctrl, false);
+            if ((g_needKeyboardResync || io.KeyShift) && !physDown(VK_SHIFT))                    io.AddKeyEvent(ImGuiMod_Shift, false);
+            if ((g_needKeyboardResync || io.KeySuper) && !physDown(VK_LWIN) && !physDown(VK_RWIN)) io.AddKeyEvent(ImGuiMod_Super, false);
+            if (!isFg) {
+                for (int k = ImGuiKey_NamedKey_BEGIN; k < ImGuiKey_NamedKey_END; ++k) {
+                    const ImGuiKey ik = static_cast<ImGuiKey>(k);
+                    if (ik >= ImGuiKey_MouseLeft && ik <= ImGuiKey_MouseWheelY) continue;
+                    if (ImGui::IsKeyDown(ik)) io.AddKeyEvent(ik, false);
+                }
+            }
+            g_needKeyboardResync = false;
+        }
+
         ImGui::NewFrame();
 
         app.renderUi(io.DisplaySize.x, io.DisplaySize.y);

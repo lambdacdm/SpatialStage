@@ -98,7 +98,8 @@ void TrayAndHotkey::updateTrayTooltip(bool spatialEnabled, const std::wstring& p
     Shell_NotifyIconW(NIM_MODIFY, &nid);
 }
 
-void TrayAndHotkey::showContextMenu(HWND hwnd, bool spatialEnabled, int activePresetIdx,
+void TrayAndHotkey::showContextMenu(HWND hwnd, bool spatialEnabled, int activeSceneIdx,
+                                    bool isGreenMode,
                                     const std::wstring& hotkeyLabel) {
     HMENU menu = CreatePopupMenu();
     if (!menu) return;
@@ -110,15 +111,18 @@ void TrayAndHotkey::showContextMenu(HWND hwnd, bool spatialEnabled, int activePr
     AppendMenuW(menu, MF_STRING | (spatialEnabled ? MF_CHECKED : 0),
                 kTrayCmdToggleSpatial, togTxt.c_str());
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING | MF_DISABLED | MF_GRAYED, 0,
+                isGreenMode ? L"当前信号：原生 5.1/7.1 多声道" : L"当前信号：立体声 2.0 虚拟环绕");
 
-    struct TrayPresetItem { UINT cmd; int id; const wchar_t* label; };
-    const TrayPresetItem presets[3] = {
-        { kTrayCmdPreset0, 0, L"预设：音乐" },
-        { kTrayCmdPreset3, 3, L"预设：电影" },
-        { kTrayCmdPreset4, 4, L"预设：游戏" }
+    struct TraySceneItem { UINT cmd; int id; const wchar_t* label; };
+    const TraySceneItem scenes[4] = {
+        { kTrayCmdScene0, 0, L"场景：音乐" },
+        { kTrayCmdScene1, 1, L"场景：电影" },
+        { kTrayCmdScene2, 2, L"场景：游戏" },
+        { kTrayCmdScene3, 3, L"场景：自定义" }
     };
-    for (const auto& p : presets) {
-        AppendMenuW(menu, MF_STRING | (activePresetIdx == p.id ? MF_CHECKED : 0), p.cmd, p.label);
+    for (const auto& s : scenes) {
+        AppendMenuW(menu, MF_STRING | (activeSceneIdx == s.id ? MF_CHECKED : 0), s.cmd, s.label);
     }
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, kTrayCmdExit, L"退出 SpatialStage（自动还原音频路由）");

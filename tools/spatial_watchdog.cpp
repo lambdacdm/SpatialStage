@@ -30,6 +30,7 @@
 #include <string>
 #include <vector>
 
+#include "audio/policy_config_seh.h"
 #include "audio/watchdog_shm.h"
 
 #pragma comment(lib, "ole32.lib")
@@ -38,12 +39,6 @@
 using Microsoft::WRL::ComPtr;
 using namespace spatial;
 
-static const GUID kIidPolicy21H2 = {
-    0xab3d4648, 0xe242, 0x459f, {0xb0, 0x2f, 0x54, 0x1c, 0x70, 0x30, 0x63, 0x24}
-};
-static const GUID kIidPolicyDownlevel = {
-    0x2a59116d, 0x6c4f, 0x45e0, {0xa7, 0x4f, 0x70, 0x7e, 0x3f, 0xef, 0x92, 0x58}
-};
 struct __declspec(uuid("f8679f50-850a-41cf-9c72-430f290290c8")) IPolicyConfig : public IUnknown {
     virtual HRESULT STDMETHODCALLTYPE GetMixFormat(PCWSTR, WAVEFORMATEX**) = 0;
     virtual HRESULT STDMETHODCALLTYPE GetDeviceFormat(PCWSTR, INT, WAVEFORMATEX**) = 0;
@@ -60,33 +55,6 @@ struct __declspec(uuid("f8679f50-850a-41cf-9c72-430f290290c8")) IPolicyConfig : 
 };
 static const CLSID kClsidPolicyConfigClient = {
     0x870af99c, 0x171d, 0x4f9e, {0xaf, 0x0d, 0xe6, 0x3d, 0xf4, 0x0c, 0x2b, 0xc9}
-};
-
-struct IAudioPolicyConfigFactoryVtbl : public IInspectable {
-    virtual HRESULT STDMETHODCALLTYPE __v06() = 0;
-    virtual HRESULT STDMETHODCALLTYPE __v07() = 0;
-    virtual HRESULT STDMETHODCALLTYPE __v08() = 0;
-    virtual HRESULT STDMETHODCALLTYPE __v09() = 0;
-    virtual HRESULT STDMETHODCALLTYPE __v10() = 0;
-    virtual HRESULT STDMETHODCALLTYPE __v11() = 0;
-    virtual HRESULT STDMETHODCALLTYPE __v12() = 0;
-    virtual HRESULT STDMETHODCALLTYPE __v13() = 0;
-    virtual HRESULT STDMETHODCALLTYPE __v14() = 0;
-    virtual HRESULT STDMETHODCALLTYPE __v15() = 0;
-    virtual HRESULT STDMETHODCALLTYPE __v16() = 0;
-    virtual HRESULT STDMETHODCALLTYPE __v17() = 0;
-    virtual HRESULT STDMETHODCALLTYPE __v18() = 0;
-    virtual HRESULT STDMETHODCALLTYPE __v19() = 0;
-    virtual HRESULT STDMETHODCALLTYPE __v20() = 0;
-    virtual HRESULT STDMETHODCALLTYPE __v21() = 0;
-    virtual HRESULT STDMETHODCALLTYPE __v22() = 0;
-    virtual HRESULT STDMETHODCALLTYPE __v23() = 0;
-    virtual HRESULT STDMETHODCALLTYPE __v24() = 0;
-    virtual HRESULT STDMETHODCALLTYPE SetPersistedDefaultAudioEndpoint(
-        DWORD processId, EDataFlow flow, ERole role, HSTRING deviceId) = 0;
-    virtual HRESULT STDMETHODCALLTYPE GetPersistedDefaultAudioEndpoint(
-        DWORD processId, EDataFlow flow, ERole role, HSTRING* deviceId) = 0;
-    virtual HRESULT STDMETHODCALLTYPE ClearAllPersistedApplicationDefaultEndpoints() = 0;
 };
 
 static bool isVirtualNameW(std::wstring s) {
@@ -259,7 +227,7 @@ static void restoreAllOnCrash(bool restoreGlobal,
         }
     }
 
-    // 2. Restore per-PID persisted routes
+    // 2. Restore per-PID persisted routes (SEH-protected so a broken Windows vtable never blocks registry scrub!)
     if (!entries.empty()) {
         HSTRING className = nullptr;
         const wchar_t* kName = L"Windows.Media.Internal.AudioPolicyConfig";
@@ -267,20 +235,27 @@ static void restoreAllOnCrash(bool restoreGlobal,
             ComPtr<IInspectable> insp;
             if (SUCCEEDED(RoGetActivationFactory(className, IID_PPV_ARGS(&insp))) && insp) {
                 ComPtr<IAudioPolicyConfigFactoryVtbl> factory;
-                if (FAILED(insp->QueryInterface(kIidPolicy21H2, reinterpret_cast<void**>(factory.GetAddressOf())))) {
-                    insp->QueryInterface(kIidPolicyDownlevel, reinterpret_cast<void**>(factory.GetAddressOf()));
+                if (FAILED(insp->QueryInterface(kIidAudioPolicy21H2, reinterpret_cast<void**>(factory.GetAddressOf())))) {
+                    insp->QueryInterface(kIidAudioPolicyDownlevel, reinterpret_cast<void**>(factory.GetAddressOf()));
                 }
                 if (factory) {
+                    bool faulted = false;
                     for (const auto& e : entries) {
-                        if (!e.active) continue;
+                        if (!e.active || faulted) continue;
                         if (e.pid != 0 && processMatchesCreationTime(e.pid, e.creationTimeFileTime)) {
-                            factory->SetPersistedDefaultAudioEndpoint(e.pid, eRender, eConsole, nullptr);
-                            factory->SetPersistedDefaultAudioEndpoint(e.pid, eRender, eMultimedia, nullptr);
+                            if (sehSetPersistedEndpoint(factory.Get(), e.pid, eRender, eConsole, nullptr).faulted ||
+                                sehSetPersistedEndpoint(factory.Get(), e.pid, eRender, eMultimedia, nullptr).faulted) {
+                                faulted = true;
+                                break;
+                            }
                         }
                         if (e.exeName[0] != L'\0') {
                             for (uint32_t lpid : findLivePidsByExe(e.exeName)) {
-                                factory->SetPersistedDefaultAudioEndpoint(lpid, eRender, eConsole, nullptr);
-                                factory->SetPersistedDefaultAudioEndpoint(lpid, eRender, eMultimedia, nullptr);
+                                if (sehSetPersistedEndpoint(factory.Get(), lpid, eRender, eConsole, nullptr).faulted ||
+                                    sehSetPersistedEndpoint(factory.Get(), lpid, eRender, eMultimedia, nullptr).faulted) {
+                                    faulted = true;
+                                    break;
+                                }
                             }
                         }
                     }

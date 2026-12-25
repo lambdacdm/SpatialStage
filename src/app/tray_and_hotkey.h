@@ -12,11 +12,10 @@ static constexpr int kGlobalHotkeyId = 0x5350; // "SP"
 enum TrayMenuCmd : UINT {
     kTrayCmdShowWindow = 1001,
     kTrayCmdToggleSpatial = 1002,
-    kTrayCmdPreset0 = 1010,
-    kTrayCmdPreset1 = 1011,
-    kTrayCmdPreset2 = 1012,
-    kTrayCmdPreset3 = 1013,
-    kTrayCmdPreset4 = 1014,
+    kTrayCmdScene0 = 1010, // Music
+    kTrayCmdScene1 = 1011, // Movie
+    kTrayCmdScene2 = 1012, // Game
+    kTrayCmdScene3 = 1013, // Custom
     kTrayCmdExit = 1099
 };
 
@@ -27,7 +26,8 @@ public:
 
     bool createTray(HWND hwnd);
     void updateTrayTooltip(bool spatialEnabled, const std::wstring& presetName);
-    void showContextMenu(HWND hwnd, bool spatialEnabled, int activePresetIdx,
+    void showContextMenu(HWND hwnd, bool spatialEnabled, int activeSceneIdx,
+                         bool isGreenMode = false,
                          const std::wstring& hotkeyLabel = L"Win+Alt+V");
     void destroyTray();
 

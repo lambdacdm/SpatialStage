@@ -23,7 +23,9 @@ uint64_t fnv1aHash(const void* data, size_t len, uint64_t seed = 146959810393466
 
 void EqBank::prepare(double sampleRate) {
     sampleRate_ = sampleRate;
+    preampAlpha_ = 1.0f - std::exp(-1.0f / static_cast<float>(std::max(1.0, sampleRate_ * 0.010)));
     lastParamHash_ = 0;
+    hashValid_ = false;
     reset();
 }
 
@@ -31,14 +33,14 @@ void EqBank::reset() noexcept {
     for (auto& ch : state_) {
         for (auto& s : ch) s.reset();
     }
-    smoothPreamp_ = autoPreampGain_;
+    smoothPreamp_ = enabled_ ? autoPreampGain_ : 1.0f;
 }
 
 void EqBank::makeSvf(SvfCoeffs& c, int type, float freqHz, float gainDb, float q) const noexcept {
     c.type = type;
     c.freqHz = std::clamp(freqHz, 15.0f, static_cast<float>(sampleRate_ * 0.45));
     c.gainDb = std::clamp(gainDb, -18.0f, 18.0f);
-    c.q = std::clamp(q, 0.25f, 12.0f);
+    c.q = std::clamp(q, 0.25f, 16.0f);
 
     if (std::abs(c.gainDb) < 0.02f) {
         c.active = false;
@@ -131,23 +133,40 @@ void EqBank::computeAutoPreamp() noexcept {
         const float mag = evalMagnitudeDb(static_cast<float>(f));
         if (mag > maxPeakDb) maxPeakDb = mag;
     }
+    // Also evaluate exact center frequency of every active section so narrow high-Q peaks are never missed!
+    for (int s = 0; s < numActive_; ++s) {
+        if (!sections_[static_cast<size_t>(s)].active) continue;
+        const float mag = evalMagnitudeDb(sections_[static_cast<size_t>(s)].freqHz);
+        if (mag > maxPeakDb) maxPeakDb = mag;
+    }
     autoPreampDb_ = -maxPeakDb;
     autoPreampGain_ = std::pow(10.0f, autoPreampDb_ / 20.0f);
 }
 
 float EqBank::updateFromParams(const SpatialParams& params) noexcept {
-    // Quick hash over EQ-relevant fields so unchanged blocks do 0 transcendental work
+    // Field-by-field FNV-1a hash (avoids indeterminate struct padding bytes in PeqBandSpec!)
     uint64_t h = fnv1aHash(&params.eqEnabled, sizeof(params.eqEnabled));
     h = fnv1aHash(&params.useCustomPeq, sizeof(params.useCustomPeq), h);
     h = fnv1aHash(&params.eqStrength, sizeof(params.eqStrength), h);
     h = fnv1aHash(&params.bassShelfDb, sizeof(params.bassShelfDb), h);
     h = fnv1aHash(&params.trebleShelfDb, sizeof(params.trebleShelfDb), h);
     h = fnv1aHash(params.graphicGainsDb, sizeof(params.graphicGainsDb), h);
-    h = fnv1aHash(&params.customPeqCount, sizeof(params.customPeqCount), h);
-    h = fnv1aHash(params.customPeq, sizeof(params.customPeq), h);
+    const int nClamped = std::clamp(params.customPeqCount, 0, kMaxCustomPeqBands);
+    h = fnv1aHash(&nClamped, sizeof(nClamped), h);
+    for (int i = 0; i < nClamped; ++i) {
+        const auto& b = params.customPeq[i];
+        h = fnv1aHash(&b.enabled, sizeof(b.enabled), h);
+        h = fnv1aHash(&b.type, sizeof(b.type), h);
+        h = fnv1aHash(&b.freqHz, sizeof(b.freqHz), h);
+        h = fnv1aHash(&b.gainDb, sizeof(b.gainDb), h);
+        h = fnv1aHash(&b.q, sizeof(b.q), h);
+    }
 
-    if (h == lastParamHash_) return autoPreampDb_;
+    if (hashValid_ && h == lastParamHash_) return autoPreampDb_;
+    const bool wasEnabled = enabled_;
+    const int prevNumActive = numActive_;
     lastParamHash_ = h;
+    hashValid_ = true;
 
     enabled_ = params.eqEnabled;
     numActive_ = 0;
@@ -161,11 +180,10 @@ float EqBank::updateFromParams(const SpatialParams& params) noexcept {
     int idx = 0;
 
     if (params.useCustomPeq) {
-        const int n = std::clamp(params.customPeqCount, 0, kMaxCustomPeqBands);
-        for (int i = 0; i < n && idx < kMaxSections - 2; ++i) {
+        for (int i = 0; i < nClamped && idx < kMaxSections - 2; ++i) {
             const auto& b = params.customPeq[i];
             if (!b.enabled) continue;
-            // High-frequency guardrail (>5 kHz cap Q <= 2.0 on positive boosts unless moderate)
+            // High-frequency guardrail (>5 kHz cap Q <= 2.5 on positive boosts)
             float qUse = b.q;
             float gUse = b.gainDb * strength;
             if (b.freqHz > 5000.0f && gUse > 0.0f && qUse > 2.5f) {
@@ -190,21 +208,94 @@ float EqBank::updateFromParams(const SpatialParams& params) noexcept {
     }
 
     numActive_ = idx;
+    if (!wasEnabled || numActive_ != prevNumActive) {
+        for (auto& ch : state_) {
+            for (auto& s : ch) s.reset();
+        }
+    }
     computeAutoPreamp();
     return autoPreampDb_;
 }
 
+float EqBank::updateFromHpCalParams(const SpatialParams& params) noexcept {
+    const int nClamped = std::clamp(params.hpCalPeqCount, 0, kMaxCustomPeqBands);
+    uint64_t h = fnv1aHash(&params.hpCalEqEnabled, sizeof(params.hpCalEqEnabled));
+    h = fnv1aHash(&params.hpCalEqStrength, sizeof(params.hpCalEqStrength), h);
+    h = fnv1aHash(&params.hpCalPeqPreampDb, sizeof(params.hpCalPeqPreampDb), h);
+    h = fnv1aHash(&nClamped, sizeof(nClamped), h);
+    for (int i = 0; i < nClamped; ++i) {
+        const auto& b = params.hpCalPeq[i];
+        h = fnv1aHash(&b.enabled, sizeof(b.enabled), h);
+        h = fnv1aHash(&b.type, sizeof(b.type), h);
+        h = fnv1aHash(&b.freqHz, sizeof(b.freqHz), h);
+        h = fnv1aHash(&b.gainDb, sizeof(b.gainDb), h);
+        h = fnv1aHash(&b.q, sizeof(b.q), h);
+    }
+
+    if (hashValid_ && h == lastParamHash_) return autoPreampDb_;
+    const bool wasEnabled = enabled_;
+    const int prevNumActive = numActive_;
+    lastParamHash_ = h;
+    hashValid_ = true;
+
+    enabled_ = params.hpCalEqEnabled;
+    numActive_ = 0;
+    if (!enabled_ || nClamped == 0) {
+        enabled_ = false;
+        autoPreampDb_ = 0.0f;
+        autoPreampGain_ = 1.0f;
+        return 0.0f;
+    }
+
+    const float strength = std::clamp(params.hpCalEqStrength, 0.0f, 1.0f);
+    int idx = 0;
+    for (int i = 0; i < nClamped && idx < kMaxSections; ++i) {
+        const auto& b = params.hpCalPeq[i];
+        if (!b.enabled) continue;
+        // Preserve authentic AutoEq Q (up to 16.0 in makeSvf) without clamping HF driver-dip fills!
+        makeSvf(sections_[static_cast<size_t>(idx++)], b.type, b.freqHz, b.gainDb * strength, b.q);
+    }
+
+    numActive_ = idx;
+    if (!wasEnabled || numActive_ != prevNumActive) {
+        for (auto& ch : state_) {
+            for (auto& s : ch) s.reset();
+        }
+    }
+    computeAutoPreamp();
+    if (params.hpCalPeqPreampDb < -0.01f) {
+        const float explicitPreDb = std::min(0.0f, params.hpCalPeqPreampDb * strength);
+        if (explicitPreDb < autoPreampDb_) {
+            autoPreampDb_ = explicitPreDb;
+            autoPreampGain_ = std::pow(10.0f, autoPreampDb_ / 20.0f);
+        }
+    }
+    return autoPreampDb_;
+}
+
 void EqBank::process(float* const* chBufs, int numCh, int numSamples) noexcept {
+    const int nCh = std::min(numCh, 8);
     if (!enabled_ || numActive_ == 0) {
-        smoothPreamp_ = 1.0f;
+        // Bit-exact zero-overhead fast path when already at unity!
+        if (std::abs(smoothPreamp_ - 1.0f) < 1e-6f) {
+            smoothPreamp_ = 1.0f;
+            return;
+        }
+        // Smooth 10 ms release back to unity prevents +6 dB click on disable!
+        for (int i = 0; i < numSamples; ++i) {
+            smoothPreamp_ += preampAlpha_ * (1.0f - smoothPreamp_);
+            for (int ch = 0; ch < nCh; ++ch) {
+                chBufs[ch][i] *= smoothPreamp_;
+            }
+        }
+        if (std::abs(smoothPreamp_ - 1.0f) < 1e-5f) smoothPreamp_ = 1.0f;
         return;
     }
 
-    const int nCh = std::min(numCh, 8);
     const float targetPre = autoPreampGain_;
 
     for (int i = 0; i < numSamples; ++i) {
-        smoothPreamp_ += 0.005f * (targetPre - smoothPreamp_);
+        smoothPreamp_ += preampAlpha_ * (targetPre - smoothPreamp_);
         for (int ch = 0; ch < nCh; ++ch) {
             double v0 = static_cast<double>(chBufs[ch][i]) * static_cast<double>(smoothPreamp_);
             for (int s = 0; s < numActive_; ++s) {

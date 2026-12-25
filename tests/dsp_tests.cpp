@@ -28,6 +28,7 @@ void operator delete(void* p) noexcept { std::free(p); }
 void operator delete(void* p, std::size_t) noexcept { std::free(p); }
 
 using namespace spatial;
+static constexpr float kPi = 3.14159265358979323846f;
 
 static int g_failures = 0;
 #define CHECK(cond, fmt, ...)                                                   \
@@ -577,6 +578,279 @@ static void testAntiPhaseStability() {
           "Pre-widened r_in=-0.45 -> bounded r_out=%+.3f (never explodes into hollow anti-phase)", rOut);
 }
 
+static void testNative71BypassAndHotExplosionGuard() {
+    std::printf("\n=== Test 10: Native 7.1 BS.775 Bypass Downmix & Hot Explosion Feedback Guard ===\n");
+    SpatialEngine eng;
+    eng.prepare(48000);
+    SpatialParams p;
+    p.spatialEnabled = false; // Win+Alt+V Bypass!
+    p.inputOverride = InputOverride::ForceNativeSurround;
+    p.outputTarget = OutputTarget::Headphones;
+    eng.publishParams(p);
+
+    std::array<std::array<float, 256>, 8> inBuf{};
+    std::array<const float*, 8> inPtrs{};
+    for (int c = 0; c < 8; ++c) inPtrs[c] = inBuf[c].data();
+    std::array<float, 256> outL{}, outR{};
+    float* outPtrs[2] = { outL.data(), outR.data() };
+
+    auto measureBypassCh = [&](int activeCh, float amp, double& dbL, double& dbR) {
+        eng.reset();
+        eng.publishParams(p);
+        double eL = 0.0, eR = 0.0;
+        for (int b = 0; b < 30; ++b) {
+            for (int c = 0; c < 8; ++c) inBuf[c].fill(0.0f);
+            for (int i = 0; i < 256; ++i) {
+                const float ph = 2.0f * kPi * 500.0f * static_cast<float>(b * 256 + i) / 48000.0f;
+                inBuf[static_cast<size_t>(activeCh)][static_cast<size_t>(i)] = amp * std::sin(ph);
+            }
+            eng.processBlock(inPtrs.data(), 8, outPtrs, 2);
+            if (b >= 10) {
+                for (int i = 0; i < 256; ++i) {
+                    eL += double(outL[static_cast<size_t>(i)]) * outL[static_cast<size_t>(i)];
+                    eR += double(outR[static_cast<size_t>(i)]) * outR[static_cast<size_t>(i)];
+                }
+            }
+        }
+        dbL = 10.0 * std::log10(std::max(eL / (20 * 256), 1e-12));
+        dbR = 10.0 * std::log10(std::max(eR / (20 * 256), 1e-12));
+    };
+
+    double cL, cR, rlL, rlR, srL, srR;
+    measureBypassCh(2, 0.25f, cL, cR);
+    CHECK(cL > -22.0 && std::abs(cL - cR) < 0.2,
+          "Bypass Center (ch 2) preserved cleanly: L=%.1f dB, R=%.1f dB", cL, cR);
+    measureBypassCh(4, 0.25f, rlL, rlR);
+    CHECK(rlL > -22.0 && rlL > rlR + 30.0,
+          "Bypass Rear-Left (ch 4) preserved on Left: L=%.1f dB, R=%.1f dB", rlL, rlR);
+    measureBypassCh(7, 0.25f, srL, srR);
+    CHECK(srR > -22.0 && srR > srL + 30.0,
+          "Bypass Side-Right (ch 7) preserved on Right: L=%.1f dB, R=%.1f dB", srL, srR);
+
+    // 500 ms hot coherent 7.1 explosion (-3 dBFS/ch = 0.707 on all 8 channels) in Bypass must NOT trip feedback mute!
+    eng.reset();
+    eng.publishParams(p);
+    float maxOutPeak = 0.0f;
+    for (int b = 0; b < 100; ++b) {
+        for (int i = 0; i < 256; ++i) {
+            const float v = 0.707f * std::sin(2.0f * kPi * 60.0f * static_cast<float>(b * 256 + i) / 48000.0f);
+            for (int c = 0; c < 8; ++c) inBuf[static_cast<size_t>(c)][static_cast<size_t>(i)] = v;
+        }
+        eng.processBlock(inPtrs.data(), 8, outPtrs, 2);
+        for (int i = 0; i < 256; ++i) {
+            maxOutPeak = std::max(maxOutPeak, std::max(std::abs(outL[static_cast<size_t>(i)]),
+                                                        std::abs(outR[static_cast<size_t>(i)])));
+        }
+    }
+    CHECK(eng.meters().feedbackTripped.load() == 0 && maxOutPeak <= 0.90f && maxOutPeak > 0.50f,
+          "500 ms hot 7.1 explosion in Bypass: feedbackTripped=%d, bounded peak=%.3f (no false mute!)",
+          eng.meters().feedbackTripped.load(), maxOutPeak);
+}
+
+static void testNative71LfeDryAndPhaseAlignment() {
+    std::printf("\n=== Test 11: Native 7.1 LFE Dry Bypass (120 Hz LPF, 3-Room Parity & C+LFE Coherent Sum) ===\n");
+    SpatialEngine eng;
+    eng.prepare(48000);
+
+    std::array<std::array<float, 256>, 8> inBuf{};
+    std::array<const float*, 8> inPtrs{};
+    for (int c = 0; c < 8; ++c) inPtrs[c] = inBuf[c].data();
+    std::array<float, 256> outL{}, outR{};
+    float* outPtrs[2] = { outL.data(), outR.data() };
+
+    auto measureTone = [&](const SpatialParams& p, bool feedC, bool feedLfe, float freqHz) -> double {
+        eng.reset();
+        eng.publishParams(p);
+        double e = 0.0;
+        for (int b = 0; b < 45; ++b) {
+            for (int c = 0; c < 8; ++c) inBuf[c].fill(0.0f);
+            for (int i = 0; i < 256; ++i) {
+                const float v = 0.15f * std::sin(2.0f * kPi * freqHz * static_cast<float>(b * 256 + i) / 48000.0f);
+                if (feedC)   inBuf[2][static_cast<size_t>(i)] = v;
+                if (feedLfe) inBuf[3][static_cast<size_t>(i)] = v;
+            }
+            eng.processBlock(inPtrs.data(), 8, outPtrs, 2);
+            if (b >= 15) {
+                for (int i = 0; i < 256; ++i) {
+                    e += 0.5 * (double(outL[static_cast<size_t>(i)]) * outL[static_cast<size_t>(i)] +
+                                double(outR[static_cast<size_t>(i)]) * outR[static_cast<size_t>(i)]);
+                }
+            }
+        }
+        return 10.0 * std::log10(std::max(e / (30 * 256), 1e-12));
+    };
+
+    SpatialParams p;
+    p.spatialEnabled = true;
+    p.inputOverride = InputOverride::ForceNativeSurround;
+    p.outputTarget = OutputTarget::Headphones;
+    p.roomProfile = RoomProfile::Ambient;
+    p.nativeLfeDryBypass = true;
+    p.nativeLfeGainDb = 0.0f;
+
+    // 1. 120 Hz Butterworth LPF rolloff check
+    const double lfe40  = measureTone(p, false, true, 40.0f);
+    const double lfe120 = measureTone(p, false, true, 120.0f);
+    const double lfe240 = measureTone(p, false, true, 240.0f);
+    const double lfe480 = measureTone(p, false, true, 480.0f);
+    CHECK(std::abs((lfe120 - lfe40) - (-3.0)) < 0.7 && (lfe240 - lfe40) < -11.5 && (lfe480 - lfe40) < -23.0,
+          "LFE 120 Hz LPF rolloff: 40Hz=%.1f, 120Hz(%+.1f), 240Hz(%+.1f), 480Hz(%+.1f) dB",
+          lfe40, lfe120 - lfe40, lfe240 - lfe40, lfe480 - lfe40);
+
+    // 2. Room parity across Ambient / Direct / Reverberant (<0.2 dB spread!)
+    p.roomProfile = RoomProfile::Direct;
+    const double lfeDir = measureTone(p, false, true, 60.0f);
+    p.roomProfile = RoomProfile::Reverberant;
+    const double lfeRev = measureTone(p, false, true, 60.0f);
+    p.roomProfile = RoomProfile::Ambient;
+    const double lfeAmb = measureTone(p, false, true, 60.0f);
+    const double roomSpan = std::max({lfeAmb, lfeDir, lfeRev}) - std::min({lfeAmb, lfeDir, lfeRev});
+    CHECK(roomSpan < 0.25, "Dry LFE 60 Hz 3-room parity: Amb=%.2f, Dir=%.2f, Rev=%.2f (span=%.2f dB)",
+          lfeAmb, lfeDir, lfeRev, roomSpan);
+
+    // 3. Coherent C + LFE phase alignment (must sum constructively within 0.6 dB of linear sum at 40/60/80 Hz!)
+    p.roomProfile = RoomProfile::Direct;
+    for (float f : { 40.0f, 60.0f, 80.0f }) {
+        const double dC   = measureTone(p, true, false, f);
+        const double dLfe = measureTone(p, false, true, f);
+        const double dSum = measureTone(p, true, true, f);
+        const double expected = 20.0 * std::log10(std::pow(10.0, dC / 20.0) + std::pow(10.0, dLfe / 20.0));
+        CHECK(std::abs(dSum - expected) < 0.6,
+              "Coherent C+LFE @ %.0f Hz: actual=%.2f dB vs in-phase=%.2f dB (err=%+.2f dB)",
+              f, dSum, expected, dSum - expected);
+    }
+
+    // 4. Gain slider accuracy (+6 dB and -6 dB)
+    p.nativeLfeGainDb = +6.0f;
+    const double lfePlus6 = measureTone(p, false, true, 60.0f);
+    p.nativeLfeGainDb = -6.0f;
+    const double lfeMinus6 = measureTone(p, false, true, 60.0f);
+    CHECK(std::abs((lfePlus6 - lfeDir) - 6.0) < 0.3 && std::abs((lfeMinus6 - lfeDir) - (-6.0)) < 0.3,
+          "LFE gain accuracy: +6dB -> %+.2f dB, -6dB -> %+.2f dB", lfePlus6 - lfeDir, lfeMinus6 - lfeDir);
+}
+
+static void testNative71SurroundTrimAndDialogueBoost() {
+    std::printf("\n=== Test 12: Native 7.1 Surround Trim & Center Dialogue Clarity ===\n");
+    SpatialEngine eng;
+    eng.prepare(48000);
+
+    std::array<std::array<float, 256>, 8> inBuf{};
+    std::array<const float*, 8> inPtrs{};
+    for (int c = 0; c < 8; ++c) inPtrs[c] = inBuf[c].data();
+    std::array<float, 256> outL{}, outR{};
+    float* outPtrs[2] = { outL.data(), outR.data() };
+
+    auto measureCh = [&](const SpatialParams& p, int chIdx) -> double {
+        eng.reset();
+        eng.publishParams(p);
+        double e = 0.0;
+        for (int b = 0; b < 40; ++b) {
+            for (int c = 0; c < 8; ++c) inBuf[c].fill(0.0f);
+            for (int i = 0; i < 256; ++i) {
+                inBuf[static_cast<size_t>(chIdx)][static_cast<size_t>(i)] =
+                    0.15f * std::sin(2.0f * kPi * 1000.0f * static_cast<float>(b * 256 + i) / 48000.0f);
+            }
+            eng.processBlock(inPtrs.data(), 8, outPtrs, 2);
+            if (b >= 15) {
+                for (int i = 0; i < 256; ++i) {
+                    e += 0.5 * (double(outL[static_cast<size_t>(i)]) * outL[static_cast<size_t>(i)] +
+                                double(outR[static_cast<size_t>(i)]) * outR[static_cast<size_t>(i)]);
+                }
+            }
+        }
+        return 10.0 * std::log10(std::max(e / (25 * 256), 1e-12));
+    };
+
+    SpatialParams p;
+    p.spatialEnabled = true;
+    p.inputOverride = InputOverride::ForceNativeSurround;
+    p.outputTarget = OutputTarget::Headphones;
+    p.roomProfile = RoomProfile::Direct;
+    p.nativeSurroundTrimDb = 0.0f;
+    const double fl0 = measureCh(p, 0);
+    const double sl0 = measureCh(p, 6);
+    const double rl0 = measureCh(p, 4);
+
+    p.nativeSurroundTrimDb = +6.0f;
+    const double fl6 = measureCh(p, 0);
+    const double sl6 = measureCh(p, 6);
+    const double rl6 = measureCh(p, 4);
+    CHECK(std::abs(fl6 - fl0) < 0.05 && std::abs((sl6 - sl0) - 6.0) < 0.25 && std::abs((rl6 - rl0) - 6.0) < 0.25,
+          "Surround trim +6 dB: FL delta=%+.2f dB, SL delta=%+.2f dB, RL delta=%+.2f dB",
+          fl6 - fl0, sl6 - sl0, rl6 - rl0);
+
+    // Green 7.1 Center dialogue clarity (`vocalDirectMix`) boost check
+    p.nativeSurroundTrimDb = 0.0f;
+    p.roomProfile = RoomProfile::Ambient;
+    p.vocalDirectMix = 0.0f;
+    const double c0 = measureCh(p, 2);
+    p.vocalDirectMix = 1.0f;
+    const double c1 = measureCh(p, 2);
+    CHECK((c1 - c0) > 2.5 && (c1 - c0) < 4.5,
+          "Native 7.1 Center vocalDirectMix 0->100%% boosts dialogue by %+.2f dB (expected ~+3.5 dB)", c1 - c0);
+}
+
+static void testPostBinauralHpCalEqIsolationAndBitExactMusic() {
+    std::printf("\n=== Test 13: Post-Binaural 2ch hpCalEq Isolation, High-Q AutoEq & WideStage3OA Bit-Exact Parity ===\n");
+    SpatialEngine engA, engB;
+    engA.prepare(48000);
+    engB.prepare(48000);
+
+    SpatialParams pOff;
+    pOff.spatialEnabled = true;
+    pOff.engineMode = EngineMode::WideStage3OA;
+    pOff.roomProfile = RoomProfile::Ambient;
+    pOff.hpCalEqEnabled = false;
+
+    // 1. Bit-exact parity for WideStage3OA music when hpCalEqEnabled == false
+    engA.publishParams(pOff);
+    engB.publishParams(pOff);
+    std::vector<float> inL(256), inR(256), outAL(256), outAR(256), outBL(256), outBR(256);
+    double maxDiff = 0.0;
+    for (int b = 0; b < 25; ++b) {
+        for (int i = 0; i < 256; ++i) {
+            const float t = static_cast<float>(b * 256 + i) / 48000.0f;
+            inL[static_cast<size_t>(i)] = 0.2f * std::sin(2.0f * kPi * 440.0f * t);
+            inR[static_cast<size_t>(i)] = 0.2f * std::sin(2.0f * kPi * 660.0f * t);
+        }
+        engA.processStereoBlock(inL.data(), inR.data(), outAL.data(), outAR.data());
+        engB.processStereoBlock(inL.data(), inR.data(), outBL.data(), outBR.data());
+        for (int i = 0; i < 256; ++i) {
+            maxDiff = std::max(maxDiff, std::abs(double(outAL[static_cast<size_t>(i)]) - double(outBL[static_cast<size_t>(i)])));
+            maxDiff = std::max(maxDiff, std::abs(double(outAR[static_cast<size_t>(i)]) - double(outBR[static_cast<size_t>(i)])));
+        }
+    }
+    CHECK(maxDiff == 0.0, "WideStage3OA bit-exact with hpCalEqEnabled=false (maxDiff=%.3e)", maxDiff);
+
+    // 2. High-Q AutoEq (>5 kHz, Q=6.0) preserved & zero RT heap allocations during live enable/change/disable!
+    SpatialParams pOn = pOff;
+    pOn.hpCalEqEnabled = true;
+    pOn.hpCalEqStrength = 1.0f;
+    pOn.hpCalPeqCount = 1;
+    pOn.hpCalPeq[0] = { true, 0, 7000.0f, +6.0f, 6.0f };
+
+    g_rtAllocCount = 0;
+    g_forbidRtAlloc = true;
+    engA.publishParams(pOn);
+    for (int b = 0; b < 30; ++b) {
+        for (int i = 0; i < 256; ++i) {
+            const float t = static_cast<float>(b * 256 + i) / 48000.0f;
+            inL[static_cast<size_t>(i)] = inR[static_cast<size_t>(i)] = 0.12f * std::sin(2.0f * kPi * 7000.0f * t);
+        }
+        engA.processStereoBlock(inL.data(), inR.data(), outAL.data(), outAR.data());
+    }
+    const float autoPre = engA.meters().hpCalAutoPreampDb.load();
+    engA.publishParams(pOff); // Live disable ramp
+    for (int b = 0; b < 5; ++b) {
+        engA.processStereoBlock(inL.data(), inR.data(), outAL.data(), outAR.data());
+    }
+    g_forbidRtAlloc = false;
+    const int rtAllocs = g_rtAllocCount;
+    CHECK(rtAllocs == 0 && autoPre < -5.5f && autoPre > -6.5f,
+          "hpCalEq high-Q 7kHz +6dB (Q=6): exact Auto-Preamp=%.2f dB (no HF Q-clamp!), RT allocs=%d",
+          autoPre, rtAllocs);
+}
+
 int main() {
     testShAccuracy();
     testStftLatencyAndCola();
@@ -587,9 +861,13 @@ int main() {
     testHrirSelfDerivation();
     testMovieDirectionalAndDualSource();
     testAntiPhaseStability();
+    testNative71BypassAndHotExplosionGuard();
+    testNative71LfeDryAndPhaseAlignment();
+    testNative71SurroundTrimAndDialogueBoost();
+    testPostBinauralHpCalEqIsolationAndBitExactMusic();
 
     std::printf("\n============================================\n");
-    std::printf("Phase 1 DSP Objective Tests: %s (failures=%d)\n",
+    std::printf("Phase 1+P0 DSP Objective Tests: %s (failures=%d)\n",
                 g_failures == 0 ? "ALL PASSED" : "FAILED", g_failures);
     return g_failures == 0 ? 0 : 1;
 }

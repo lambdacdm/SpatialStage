@@ -23,6 +23,10 @@ public:
     // Returns computed Auto-Preamp in dB (<= 0.0 dB).
     float updateFromParams(const SpatialParams& params) noexcept;
 
+    // Update coefficients from dedicated post-binaural 2ch Headphone Calibration EQ params.
+    // Preserves narrow high-Q AutoEq filters (>5 kHz) and resets SVF state on enable/count changes.
+    float updateFromHpCalParams(const SpatialParams& params) noexcept;
+
     // Process stereo or multichannel buffers in-place (zero RT allocations).
     void process(float* const* chBufs, int numCh, int numSamples) noexcept;
 
@@ -60,7 +64,9 @@ private:
     float autoPreampGain_ = 1.0f;
     float autoPreampDb_ = 0.0f;
     float smoothPreamp_ = 1.0f;
+    float preampAlpha_ = 0.00208f;
     uint64_t lastParamHash_ = 0;
+    bool hashValid_ = false;
 
     std::array<SvfCoeffs, kMaxSections> sections_{};
     std::array<std::array<SvfState, kMaxSections>, 8> state_{};

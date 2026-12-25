@@ -70,9 +70,13 @@ add_executable(spatial_watchdog WIN32 tools/spatial_watchdog.cpp)
 target_include_directories(spatial_watchdog PRIVATE src)
 target_link_libraries(spatial_watchdog PRIVATE ole32 runtimeobject shell32)
 
-# Phase 2/4 Automated drift resampler, Home Theater 7.1, and SessionSentinel test suite
-add_executable(audio_bridge_tests tests/audio_bridge_tests.cpp)
-target_link_libraries(audio_bridge_tests PRIVATE spatial_audio)
+# Phase 2/4 Automated drift resampler, Home Theater 7.1, SessionSentinel, AppRouter SEH & UpdateChecker test suite
+add_executable(audio_bridge_tests
+    tests/audio_bridge_tests.cpp
+    src/app/update_checker.cpp
+    src/app/config_store.cpp
+)
+target_link_libraries(audio_bridge_tests PRIVATE spatial_audio winhttp)
 
 # Dear ImGui v1.93.2 (Win32 + DX11 backends, dynamic CJK font atlas)
 add_library(imgui_dx11 STATIC
@@ -92,8 +96,15 @@ add_executable(SpatialStage WIN32
     src/app/osd_window.cpp
     src/app/tray_and_hotkey.cpp
     src/app/ui_widgets.cpp
+    src/app/update_checker.cpp
+    src/app/gui_radar.cpp
+    src/app/gui_soundstage_pages.cpp
+    src/app/gui_tools_pages.cpp
     src/app/gui_app.cpp
     src/app/main.cpp
 )
-target_link_libraries(SpatialStage PRIVATE spatial_audio imgui_dx11 gdiplus comdlg32)
+target_compile_definitions(SpatialStage PRIVATE
+    SPATIALSTAGE_VERSION_STR="${PROJECT_VERSION}"
+)
+target_link_libraries(SpatialStage PRIVATE spatial_audio imgui_dx11 gdiplus comdlg32 winhttp)
 add_dependencies(SpatialStage spatial_watchdog)

@@ -483,7 +483,7 @@ bool DolbySegmented(const char* id, const char* const* labels, int count, int* s
 }
 
 bool DolbyRoomCard(const char* id, VectorIcon icon, const char* title, const char* badge,
-                   bool selected, float width, float height, float s) {
+                   bool selected, float width, float height, float s, bool showIcon) {
     ImGui::PushID(id);
     const ImVec2 p0 = ImGui::GetCursorScreenPos();
     const bool clicked = ImGui::InvisibleButton("##rcard", ImVec2(width, height));
@@ -506,30 +506,60 @@ bool DolbyRoomCard(const char* id, VectorIcon icon, const char* title, const cha
                           kColCyan, 1.5f);
     }
 
-    // Optional compact badge in top-right corner (e.g. "推荐")
-    if (badge && *badge) {
-        ImGui::PushFont(nullptr, 15.0f);
-        const ImVec2 bts = ImGui::CalcTextSize(badge);
-        const float bpx = std::round(7.0f * s);
-        const float bpy = std::round(2.0f * s);
-        const float bw = bts.x + 2.0f * bpx;
-        const float bh = bts.y + 2.0f * bpy;
-        const ImVec2 bp0(p1.x - bw - std::round(8.0f * s), p0.y + std::round(7.0f * s));
-        dl->AddRectFilled(bp0, ImVec2(bp0.x + bw, bp0.y + bh),
-                          ApplyStyleAlpha((selected && !dis) ? IM_COL32(38, 216, 246, 52) : IM_COL32(255, 255, 255, 18)), bh * 0.5f);
-        dl->AddText(ImVec2(bp0.x + bpx, bp0.y + bpy),
-                    ApplyStyleAlpha((selected && !dis) ? kColCyanBright : kColTextSecondary), badge);
-        ImGui::PopFont();
+    const ImU32 textCol = ApplyStyleAlpha(selected ? kColTextPrimary : (hov ? kColTextPrimary : kColTextSecondary));
+
+    if (showIcon) {
+        // Optional compact badge in top-right corner (e.g. "推荐")
+        if (badge && *badge) {
+            ImGui::PushFont(nullptr, 15.0f);
+            const ImVec2 bts = ImGui::CalcTextSize(badge);
+            const float bpx = std::round(7.0f * s);
+            const float bpy = std::round(2.0f * s);
+            const float bw = bts.x + 2.0f * bpx;
+            const float bh = bts.y + 2.0f * bpy;
+            const ImVec2 bp0(p1.x - bw - std::round(8.0f * s), p0.y + std::round(7.0f * s));
+            dl->AddRectFilled(bp0, ImVec2(bp0.x + bw, bp0.y + bh),
+                              ApplyStyleAlpha((selected && !dis) ? IM_COL32(38, 216, 246, 52) : IM_COL32(255, 255, 255, 18)), bh * 0.5f);
+            dl->AddText(ImVec2(bp0.x + bpx, bp0.y + bpy),
+                        ApplyStyleAlpha((selected && !dis) ? kColCyanBright : kColTextSecondary), badge);
+            ImGui::PopFont();
+        }
+
+        const float iconR = std::round(17.0f * s);
+        const ImVec2 iconC(p0.x + width * 0.5f, p0.y + height * 0.37f);
+        const ImU32 iconCol = (selected && !dis) ? kColCyanBright : (hov ? kColTextPrimary : kColTextSecondary);
+        DrawVectorIcon(dl, icon, iconC, iconR, ApplyStyleAlpha(iconCol), s);
+
+        const ImVec2 ts = ImGui::CalcTextSize(title);
+        dl->AddText(ImVec2(p0.x + (width - ts.x) * 0.5f, p0.y + height * 0.65f), textCol, title);
+    } else {
+        // Compact text-only card: center title + optional inline compact badge horizontally (zero overlap at 1020dp!)
+        const ImVec2 ts = ImGui::CalcTextSize(title);
+        if (badge && *badge) {
+            ImGui::PushFont(nullptr, 13.5f);
+            const ImVec2 bts = ImGui::CalcTextSize(badge);
+            const float bpx = std::round(6.0f * s);
+            const float bpy = std::round(1.5f * s);
+            const float bw = bts.x + 2.0f * bpx;
+            const float bh = bts.y + 2.0f * bpy;
+            const float gap = std::round(6.0f * s);
+            const float totW = ts.x + gap + bw;
+            const float startX = p0.x + std::max(std::round(6.0f * s), (width - totW) * 0.5f);
+            const float cy = p0.y + height * 0.5f;
+            ImGui::PopFont();
+
+            dl->AddText(ImVec2(startX, cy - ts.y * 0.5f), textCol, title);
+            ImGui::PushFont(nullptr, 13.5f);
+            const ImVec2 bp0(startX + ts.x + gap, cy - bh * 0.5f);
+            dl->AddRectFilled(bp0, ImVec2(bp0.x + bw, bp0.y + bh),
+                              ApplyStyleAlpha((selected && !dis) ? IM_COL32(38, 216, 246, 52) : IM_COL32(255, 255, 255, 18)), bh * 0.5f);
+            dl->AddText(ImVec2(bp0.x + bpx, bp0.y + bpy),
+                        ApplyStyleAlpha((selected && !dis) ? kColCyanBright : kColTextSecondary), badge);
+            ImGui::PopFont();
+        } else {
+            dl->AddText(ImVec2(p0.x + (width - ts.x) * 0.5f, p0.y + (height - ts.y) * 0.5f), textCol, title);
+        }
     }
-
-    const float iconR = std::round(17.0f * s);
-    const ImVec2 iconC(p0.x + width * 0.5f, p0.y + height * 0.37f);
-    const ImU32 iconCol = (selected && !dis) ? kColCyanBright : (hov ? kColTextPrimary : kColTextSecondary);
-    DrawVectorIcon(dl, icon, iconC, iconR, ApplyStyleAlpha(iconCol), s);
-
-    const ImVec2 ts = ImGui::CalcTextSize(title);
-    dl->AddText(ImVec2(p0.x + (width - ts.x) * 0.5f, p0.y + height * 0.65f),
-                ApplyStyleAlpha(selected ? kColTextPrimary : (hov ? kColTextPrimary : kColTextSecondary)), title);
 
     ImGui::PopID();
     return clicked;
@@ -670,10 +700,14 @@ bool DolbyNumberCapsule(const char* id, const char* label, const char* unit,
 
     // Draw background BEFORE InputText so text & caret appear cleanly on top!
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    static std::unordered_map<ImGuiID, bool> activeMap;
+    struct CapActiveState { bool active = false; int lastFrame = -10; };
+    static std::unordered_map<ImGuiID, CapActiveState> activeMap;
+    const int curFrame = ImGui::GetFrameCount();
     const bool capHov = ImGui::IsMouseHoveringRect(p0, p1);
     const ImGuiID inputId = ImGui::GetID("##num_in");
-    const bool wasActive = activeMap[inputId];
+    const auto prevSt = activeMap[inputId];
+    // Auto-expire if capsule was hidden for >=1 frame (e.g., Blue -> Green switch or scene reset!)
+    const bool wasActive = prevSt.active && (prevSt.lastFrame == curFrame - 1);
     const bool boxHov = ImGui::IsMouseHoveringRect(boxP0, boxP1);
 
     const ImU32 capBg = (wasActive || capHov) ? IM_COL32(22, 34, 52, 225) : kColGlassBg;
@@ -709,7 +743,7 @@ bool DolbyNumberCapsule(const char* id, const char* label, const char* unit,
     }
     const bool enterPressed = ImGui::InputText("##num_in", buf, bufSize, flags);
     const bool isActive = ImGui::IsItemActive();
-    activeMap[inputId] = isActive;
+    activeMap[inputId] = { isActive, curFrame };
     const bool deactivatedAfterEdit = ImGui::IsItemDeactivatedAfterEdit();
 
     ImGui::PopStyleVar();
@@ -823,27 +857,29 @@ bool DolbySidebarItem(const char* id, VectorIcon icon, const char* label, bool s
     ImGui::PushID(id);
     const ImVec2 p0 = ImGui::GetCursorScreenPos();
     const bool clicked = ImGui::InvisibleButton("##sb", ImVec2(width, height));
-    const bool hov = ImGui::IsItemHovered();
+    const bool dis = IsDisabledStyle();
+    const bool hov = !dis && ImGui::IsItemHovered();
 
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 p1(p0.x + width, p0.y + height);
     if (selected) {
-        dl->AddRectFilled(p0, p1, kColCyanSoft, std::round(6.0f * s));
-        dl->AddRectFilled(p0, ImVec2(p0.x + std::round(3.5f * s), p1.y), kColCyan, 1.5f);
+        dl->AddRectFilled(p0, p1, ApplyStyleAlpha(kColCyanSoft), std::round(6.0f * s));
+        dl->AddRectFilled(p0, ImVec2(p0.x + std::round(3.5f * s), p1.y), ApplyStyleAlpha(kColCyan), 1.5f);
     } else if (hov) {
-        dl->AddRectFilled(p0, p1, IM_COL32(255, 255, 255, 14), std::round(6.0f * s));
+        dl->AddRectFilled(p0, p1, ApplyStyleAlpha(IM_COL32(255, 255, 255, 14)), std::round(6.0f * s));
     }
 
     const float cy = p0.y + height * 0.5f;
     if (selected) {
-        DrawVectorIcon(dl, VectorIcon::Check, ImVec2(p0.x + std::round(15.0f * s), cy), 5.6f * s, kColCyan, s);
+        DrawVectorIcon(dl, VectorIcon::Check, ImVec2(p0.x + std::round(15.0f * s), cy), 5.6f * s,
+                       ApplyStyleAlpha(kColCyan), s);
     }
-    const ImU32 iconCol = selected ? kColCyanBright : (hov ? kColTextPrimary : kColTextSecondary);
+    const ImU32 iconCol = ApplyStyleAlpha(selected ? kColCyanBright : (hov ? kColTextPrimary : kColTextSecondary));
     DrawVectorIcon(dl, icon, ImVec2(p0.x + std::round(36.0f * s), cy), 8.6f * s, iconCol, s);
 
     const ImVec2 ts = ImGui::CalcTextSize(label);
     dl->AddText(ImVec2(p0.x + std::round(56.0f * s), cy - ts.y * 0.5f),
-                selected ? kColTextPrimary : (hov ? kColTextPrimary : kColTextSecondary), label);
+                ApplyStyleAlpha(selected ? kColTextPrimary : (hov ? kColTextPrimary : kColTextSecondary)), label);
 
     ImGui::PopID();
     return clicked;
@@ -854,16 +890,17 @@ bool DolbyNavTab(const char* label, bool active, float height, float s) {
     const float w = ts.x + std::round(20.0f * s);
     const ImVec2 p0 = ImGui::GetCursorScreenPos();
     const bool clicked = ImGui::InvisibleButton(label, ImVec2(w, height));
-    const bool hov = ImGui::IsItemHovered();
+    const bool dis = IsDisabledStyle();
+    const bool hov = !dis && ImGui::IsItemHovered();
 
     ImDrawList* dl = ImGui::GetWindowDrawList();
     dl->AddText(ImVec2(p0.x + (w - ts.x) * 0.5f, p0.y + (height - ts.y) * 0.5f - std::round(1.0f * s)),
-                active ? kColTextPrimary : (hov ? kColTextPrimary : kColTextSecondary), label);
+                ApplyStyleAlpha(active ? kColTextPrimary : (hov ? kColTextPrimary : kColTextSecondary)), label);
     if (active) {
         const float lineY = p0.y + height - std::round(3.0f * s);
         dl->AddRectFilled(ImVec2(p0.x + std::round(6.0f * s), lineY - std::round(1.5f * s)),
                           ImVec2(p0.x + w - std::round(6.0f * s), lineY + std::round(1.5f * s)),
-                          kColCyan, 1.5f);
+                          ApplyStyleAlpha(kColCyan), 1.5f);
     }
     return clicked;
 }

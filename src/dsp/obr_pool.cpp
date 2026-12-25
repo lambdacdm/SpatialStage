@@ -455,11 +455,15 @@ void Obr3OAPool::measureDirectPeakDelay() {
 
     float bestPeak = 0.0f;
     int bestIdx = 104;
+    std::vector<float> directIr;
+    directIr.reserve(static_cast<size_t>(blockSize_ * 3));
     for (int b = 0; b < 3; ++b) {
         if (b > 0) shInBuf_.Clear();
         dec->ProcessAudioBuffer(shInBuf_, &binOutBuf_);
         for (int i = 0; i < blockSize_; ++i) {
-            const float v = std::abs(binOutBuf_[0][static_cast<size_t>(i)]);
+            const float sample = binOutBuf_[0][static_cast<size_t>(i)];
+            directIr.push_back(sample);
+            const float v = std::abs(sample);
             if (v > bestPeak) {
                 bestPeak = v;
                 bestIdx = b * blockSize_ + i;
@@ -467,6 +471,35 @@ void Obr3OAPool::measureDirectPeakDelay() {
         }
     }
     measuredPeakDelay_ = bestIdx;
+
+    // Measure low-frequency (40..80 Hz) group delay of the Direct frontal binaural IR via exact DFT phase slope:
+    //   tau_lf = -arg(H(80 Hz) * conj(H(40 Hz))) / (2*pi * 40 Hz / sr)
+    // Sample-rate invariant across 44.1 / 48 / 96 / 192 kHz and automatically matches any custom SH-HRIR!
+    {
+        constexpr double kTwoPi = 6.28318530717958647692;
+        auto evalDft = [&](double freqHz, double& re, double& im) {
+            re = 0.0; im = 0.0;
+            const double w = kTwoPi * freqHz / static_cast<double>(sampleRate_);
+            for (size_t n = 0; n < directIr.size(); ++n) {
+                const double ang = w * static_cast<double>(n);
+                re += static_cast<double>(directIr[n]) * std::cos(ang);
+                im -= static_cast<double>(directIr[n]) * std::sin(ang);
+            }
+        };
+        double r40, i40, r80, i80;
+        evalDft(40.0, r40, i40);
+        evalDft(80.0, r80, i80);
+        const double xRe = r80 * r40 + i80 * i40;
+        const double xIm = i80 * r40 - r80 * i40;
+        if ((xRe * xRe + xIm * xIm) > 1e-18) {
+            double dPhi = -std::atan2(xIm, xRe);
+            if (dPhi < 0.0) dPhi += kTwoPi;
+            const double gdSamples = dPhi / (kTwoPi * 40.0 / static_cast<double>(sampleRate_));
+            measuredLowFreqDelay_ = std::clamp(static_cast<int>(std::lround(gdSamples)), 0, bestIdx + 32);
+        } else {
+            measuredLowFreqDelay_ = bestIdx;
+        }
+    }
     dec->ClearSignalState();
 }
 
@@ -525,12 +558,13 @@ void Obr3OAPool::encodeStereoTo3OA(const float* inL, const float* inR,
 
 void Obr3OAPool::encodeWindowsSurroundTo3OA(const float* const* winCh, int numCh,
                                             bool is51Layout, float* const* outSH16,
-                                            int numSamples) const noexcept {
+                                            int numSamples, bool skipLfe) const noexcept {
     for (int q = 0; q < kNumSH; ++q) {
         std::memset(outSH16[q], 0, sizeof(float) * static_cast<size_t>(numSamples));
     }
     const int nUse = is51Layout ? std::min(numCh, 6) : std::min(numCh, 8);
     for (int c = 0; c < nUse; ++c) {
+        if (skipLfe && c == 3) continue;
         if (!winCh[c]) continue;
         const float* src = winCh[c];
         const float* row = is51Layout ? sur51Mat_[c] : sur71Mat_[c];

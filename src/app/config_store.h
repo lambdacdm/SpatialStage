@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -8,21 +9,70 @@
 
 namespace spatial {
 
+enum class SceneSlot : int {
+    Music = 0,
+    Movie = 1,
+    Game = 2,
+    Custom = 3,
+    Count = 4
+};
+
+// Legacy enum preserved only for v<=8 config.ini migration & tests
 enum class PresetId : int {
-    MusicWideStage = 0,  // Default: 90 deg sweet spot, Ambient, MusicBalanced, EQ/Leveler OFF
-    MusicConcertHall = 1,// Conservative 45 deg, MusicHighRes, richer ambience
-    MusicFull360 = 2,    // 135 deg Eary-style wraparound + 1.0 dB rear air
-    MovieLowLatency = 3, // Asymmetric 2.67 ms STFT, strong vocal Direct, Light Leveler
-    Game71Precision = 4, // Native 7.1 ready / crisp Direct/Ambient low-latency
+    MusicWideStage = 0,
+    MusicConcertHall = 1,
+    MusicFull360 = 2,
+    MovieLowLatency = 3,
+    Game71Precision = 4,
     Custom = 5,
     Count = 6
 };
 
+// Per-scene remembered parameters (8 parallel slots: 4 Blue 2.0 + 4 Green 5.1/7.1).
+// Global hardware/tool parameters (outputTarget, inputOverride, userTrimDb, EQ curves,
+// hpCalEq, hotkeys, devices, apps) remain global across all scenes.
+struct SceneProfile {
+    EngineMode engineMode = EngineMode::WideStage3OA;
+    RoomProfile roomProfile = RoomProfile::Ambient;
+    LatencyMode latencyMode = LatencyMode::MusicBalanced;
+
+    float stretchMaxDeg = 135.0f;
+    float stretchCurve = 0.90f;
+    float ambienceAmount = 1.00f;
+    float heightAmount = 0.20f;
+    float leakCenter = 0.00f;
+    float vocalDirectMix = 0.00f;
+    float diffuseAmbientSend = 1.00f;
+    float rearAirDb = 0.00f;
+    bool bassBypassEnabled = true;
+    float bassBypassHz = 100.0f;
+
+    // Optional local reference A/B fields
+    float earyLeakCenter = 0.00f;
+    float earyCrosstalk = 0.10f;
+    float earyRearBias = 0.50f;
+    float earyLfeCutoffHz = 80.0f;
+    float earyLfeLevelDb = 0.0f;
+
+    // Native 5.1/7.1 (Green) headphone controls
+    bool nativeLfeDryBypass = true;
+    float nativeLfeGainDb = 0.0f;
+    float nativeSurroundTrimDb = 0.0f;
+
+    // Per-scene remembered tool toggles (user-requested!)
+    LevelerStrength levelerStrength = LevelerStrength::Off;
+    bool eqEnabled = false;
+};
+
 struct AppConfig {
-    PresetId activePreset = PresetId::MusicWideStage;
+    // Active scene per signal plane (Blue = 2.0 stereo upmix, Green = native 5.1/7.1)
+    SceneSlot activeBlueScene = SceneSlot::Music;
+    SceneSlot activeGreenScene = SceneSlot::Game;
+    std::array<SceneProfile, static_cast<size_t>(SceneSlot::Count)> blueScenes{};
+    std::array<SceneProfile, static_cast<size_t>(SceneSlot::Count)> greenScenes{};
+
+    // Live active DSP params (always synced from active plane's SceneProfile + global fields)
     SpatialParams params{};
-    SpatialParams customParams{};
-    bool hasCustomParams = false;
 
     // Saved endpoint preferences (hot-plug lock!)
     std::wstring preferredVirtualSinkId;
@@ -52,11 +102,18 @@ public:
     static std::wstring getConfigDir();
     static std::wstring getConfigPath();
 
-    static void applyPreset(PresetId preset, SpatialParams& params);
-    static void copySoundstagePresetFields(SpatialParams& dst, const SpatialParams& src) noexcept;
-    static const char* presetDisplayName(PresetId preset);
+    static SceneProfile defaultSceneProfile(bool isGreen, SceneSlot slot) noexcept;
+    static void initDefaultScenes(AppConfig& cfg) noexcept;
+    static void applySceneProfile(SpatialParams& dst, const SceneProfile& src) noexcept;
+    static void captureSceneProfile(SceneProfile& dst, const SpatialParams& src) noexcept;
+    static bool isSceneAtDefault(bool isGreen, SceneSlot slot, const SceneProfile& cur) noexcept;
+    static const char* sceneDisplayName(SceneSlot slot) noexcept;
+    static SceneSlot legacyPresetToScene(PresetId preset) noexcept;
 
-    static bool load(AppConfig& cfg);
+    // Legacy compatibility helper (maps PresetId -> SceneProfile)
+    static void applyPreset(PresetId preset, SpatialParams& params);
+
+    static bool load(AppConfig& cfg, bool persistMigration = true);
     static bool save(const AppConfig& cfg);
 
     static bool setLaunchAtLogin(bool enable);

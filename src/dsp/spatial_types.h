@@ -154,6 +154,18 @@ struct SpatialParams {
     float binauralLoudnessOffsetDb = 0.0f; // Fine calibration offset for blind A/B
     bool lfeTrimMinus10Db = false;    // Home Theater HDMI AVR -10 dB LFE calibration trim
     bool bypassAllEffects = false;    // True hard bypass (skips EQ + Leveler + Spatial)
+
+    // Native 5.1/7.1 headphone controls (strictly inactive on 2.0 stereo upmix!)
+    bool nativeLfeDryBypass = true;   // Bypass room BRIR tail on LFE (120 Hz LPF + aligned dry direct sum)
+    float nativeLfeGainDb = 0.0f;     // [-6.0, +6.0] dB native LFE sub-bass level
+    float nativeSurroundTrimDb = 0.0f;// [-3.0, +6.0] dB native side/rear surround (SL/SR/RL/RR) trim
+
+    // Dedicated post-binaural 2ch Headphone Hardware Calibration EQ (for AutoEq, default OFF; bypassed in Home Theater)
+    bool hpCalEqEnabled = false;
+    float hpCalEqStrength = 1.0f;     // [0.0, 1.0] linear dB scaling
+    int hpCalPeqCount = 0;
+    float hpCalPeqPreampDb = 0.0f;
+    PeqBandSpec hpCalPeq[kMaxCustomPeqBands] = {};
 };
 
 static constexpr int kRadarSectors = 32;  // 32 angular sectors around 360 deg (11.25 deg/sector, 0 = front, CCW)
@@ -168,6 +180,7 @@ struct SpatialMeters {
     std::atomic<float> levelerGainDb{0.0f};
     std::atomic<float> limiterGrDb{0.0f};
     std::atomic<float> eqAutoPreampDb{0.0f};
+    std::atomic<float> hpCalAutoPreampDb{0.0f};
     std::atomic<float> dspCpuPct{0.0f};
     std::atomic<int> activeNativeSurround{0};  // 0 = Stereo Upmix, 1 = Native 5.1/7.1
     std::atomic<int> feedbackTripped{0};

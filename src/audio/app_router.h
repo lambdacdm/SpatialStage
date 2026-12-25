@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <mutex>
 #include <string>
@@ -36,7 +37,9 @@ public:
     // Cleanly restore all active non-persistent routes, signal watchdog clean exit, and release COM.
     void shutdown();
 
-    bool isPolicyFactoryReady() const noexcept { return factoryReady_; }
+    bool isPolicyFactoryReady() const noexcept { return factoryReady_.load(std::memory_order_acquire); }
+    bool isPolicyDegraded() const noexcept { return policyDegraded_.load(std::memory_order_acquire); }
+    std::string policyDegradedReason() const;
 
     // Route a running PID (sets BOTH eConsole and eMultimedia -> handles Spotify/games cleanly).
     bool routeProcess(uint32_t pid, const std::wstring& exeName,
@@ -93,6 +96,12 @@ public:
     static bool setPersistedEndpointRaw(uint32_t pid, const std::wstring* swdRenderIdOrNull);
     static bool getPersistedEndpointRaw(uint32_t pid, std::wstring& outSwdId);
 
+    // Pure read-only COM + SEH self-probe (zero WAL / watchdog / registry side effects).
+    static bool probePolicyInterface(int32_t* outHr = nullptr,
+                                     bool* outFaulted = nullptr,
+                                     uint32_t* outExceptionCode = nullptr,
+                                     std::string* outReason = nullptr);
+
 private:
     struct ExeRouteRecord {
         std::wstring exeName;
@@ -108,7 +117,9 @@ private:
     static std::wstring getWalPath();
 
     mutable std::mutex mu_;
-    bool factoryReady_ = false;
+    std::atomic<bool> factoryReady_{false};
+    std::atomic<bool> policyDegraded_{false};
+    std::string policyDegradedReason_;
     std::vector<std::wstring> knownVirtualSinkIds_;
     std::vector<RoutedProcessInfo> routed_;
     std::vector<ExeRouteRecord> routedExeHistory_;

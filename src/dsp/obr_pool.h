@@ -57,6 +57,7 @@ public:
     int sampleRate() const noexcept { return sampleRate_; }
     int blockSize() const noexcept { return blockSize_; }
     int measuredDirectPeakDelay() const noexcept { return measuredPeakDelay_; }
+    int measuredLowFreqDelay() const noexcept { return measuredLowFreqDelay_; }
     const RoomHrirCal& roomCal(RoomProfile profile) const noexcept {
         const int idx = std::clamp(static_cast<int>(profile), 0, 2);
         return roomCal_[idx];
@@ -78,9 +79,10 @@ public:
 
     // Encode Windows 7.1 (L, R, C, LFE, RL, RR, SL, SR) into 16-ch 3OA with exact IAMF angles!
     // If `is51Layout=true`, maps ch4/5 to ±110 deg (5.1 surround) and ignores ch6/7.
+    // If `skipLfe=true`, skips channel 3 (LFE) so dry LFE can bypass room BRIR cleanly.
     void encodeWindowsSurroundTo3OA(const float* const* winCh, int numCh,
                                     bool is51Layout, float* const* outSH16,
-                                    int numSamples) const noexcept;
+                                    int numSamples, bool skipLfe = false) const noexcept;
 
     // Helper: inject mono sub-bass (LR4_LP) into ACN 0 (W) of an existing 16-ch 3OA buffer.
     static void injectMonoSubToW(const float* lpL, const float* lpR,
@@ -102,6 +104,7 @@ private:
     int sampleRate_ = 48000;
     int blockSize_ = 256;
     int measuredPeakDelay_ = 104;
+    int measuredLowFreqDelay_ = 79;
 
     std::unique_ptr<obr::FftManager> fftManager_;
     std::unique_ptr<obr::AmbisonicBinauralDecoder> decoders_[3]; // 0=Ambient, 1=Direct, 2=Reverberant

@@ -133,3 +133,15 @@
 
 ### 6.3 本轮科研准则
 - **先科研、后工程**：本轮不改 C++ 生产代码，先把理论边界、OBR 三房间物理图谱、用户 7 首真实音频统计特征、电影方向/双源并发/反相耐受/低延迟混叠、以及多种第一性原理范式的完整仿真对照彻底研究清楚，沉淀为永久研究档案（`docs/first_principles_research.md`）。
+
+---
+
+## 7. v1.1 游戏原生 7.1 场景共识与个人化渲染决策摘要（2026-12-25 归档）
+
+> 完整竞品基线（SpatialStage vs HeSuVi vs Dolby Access）、当前源码审计、数学护栏、反模式清单与 P0–P3 分阶段规划见专项文档：[v1_1_game71_and_personalization_plan.md](./v1_1_game71_and_personalization_plan.md)。
+
+- **核心目标与隔离红线**：在 **100% 不改动、不退化既有音乐引擎（`WideStage3OA` FP11.3）** 的前提下，于「纯 7.1 PCM 游戏 + 纯 2.0 Hi-Fi USB DAC」场景全面超越 HeSuVi（尊重 Dolby Access 在微软 NDA 原生 Spatial Audio 对象/高度层上的系统边界）。
+- **耳机硬件优化**：采用 **同源测量台 `AutoEq(HP) - AutoEq(HD 650)`** 映射模式（自动消去 Harman 目标与双房间染色），严格配套 4 条护栏（严禁跨库、入耳式另走 DF/JM-1、`< 80–100 Hz` 不模仿 HD 650 滚降、`> 4.5–5 kHz` 低 Q 重拟合保护定位谷）；拆为渲染后末级 2ch 硬件校准 EQ（默认关闭，导入 Impulcifer 自测 BRIR 时自动提示防重 EQ）；离线压缩索引 + 提示后联网同步。
+- **耳廓个性化优化**：在 Layer 3 新增零分配 `Discrete71Convolver`（PFFFT 共享 FDL），支持 **HeSuVi/Impulcifer 14ch `.wav`** 与 **`libmysofa` `.sofa`** 导入（严禁打包商用抓录 HRIR）；面向普通用户默认稳守 OBR KU100，仅提供 3–4 套等响/音色对齐的开源耳模支持**游戏内带视觉真值热切**。
+- **原生 7.1 专项与头追**：补齐原生 7.1 Bypass 7.1→2.0 下混修复、LFE 独立干声直通、BRIR 尾长裁剪、侧/后环绕微调、游戏低延迟桥接档（目标 `~16–22 ms`）与分游戏自动预设；头追采用轻量 **OpenTrack UDP (`4242`) → 现成零分配 `obr::AmbisonicRotator`**（配套 One-Euro 防抖 + 遮挡冻结/慢归零/慢归中，默认关闭）。
+- **明确否决项（Anti-Goals）**：否决强制 60 秒抽象 AB 听音淘汰向导（盲猜易负优化）、否决 PC 普通 2D 摄像头拍耳朵生成 HRTF（缺深度且误差大）、否决盲套满血 Harman AutoEq 与打包商用抓录 HRIR。

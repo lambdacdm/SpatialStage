@@ -15,6 +15,7 @@
 #include <fstream>
 
 #include "audio/audio_device.h"
+#include "audio/policy_config_seh.h"
 #include "audio/watchdog_shm.h"
 
 using Microsoft::WRL::ComPtr;
@@ -23,44 +24,11 @@ namespace spatial {
 
 namespace {
 
-static const GUID kIidPolicy21H2 = {
-    0xab3d4648, 0xe242, 0x459f, {0xb0, 0x2f, 0x54, 0x1c, 0x70, 0x30, 0x63, 0x24}
-};
-static const GUID kIidPolicyDownlevel = {
-    0x2a59116d, 0x6c4f, 0x45e0, {0xa7, 0x4f, 0x70, 0x7e, 0x3f, 0xef, 0x92, 0x58}
-};
-
-struct IAudioPolicyConfigFactoryVtbl : public IInspectable {
-    virtual HRESULT STDMETHODCALLTYPE __v06() = 0;
-    virtual HRESULT STDMETHODCALLTYPE __v07() = 0;
-    virtual HRESULT STDMETHODCALLTYPE __v08() = 0;
-    virtual HRESULT STDMETHODCALLTYPE __v09() = 0;
-    virtual HRESULT STDMETHODCALLTYPE __v10() = 0;
-    virtual HRESULT STDMETHODCALLTYPE __v11() = 0;
-    virtual HRESULT STDMETHODCALLTYPE __v12() = 0;
-    virtual HRESULT STDMETHODCALLTYPE __v13() = 0;
-    virtual HRESULT STDMETHODCALLTYPE __v14() = 0;
-    virtual HRESULT STDMETHODCALLTYPE __v15() = 0;
-    virtual HRESULT STDMETHODCALLTYPE __v16() = 0;
-    virtual HRESULT STDMETHODCALLTYPE __v17() = 0;
-    virtual HRESULT STDMETHODCALLTYPE __v18() = 0;
-    virtual HRESULT STDMETHODCALLTYPE __v19() = 0;
-    virtual HRESULT STDMETHODCALLTYPE __v20() = 0;
-    virtual HRESULT STDMETHODCALLTYPE __v21() = 0;
-    virtual HRESULT STDMETHODCALLTYPE __v22() = 0;
-    virtual HRESULT STDMETHODCALLTYPE __v23() = 0;
-    virtual HRESULT STDMETHODCALLTYPE __v24() = 0;
-    // Slot 25
-    virtual HRESULT STDMETHODCALLTYPE SetPersistedDefaultAudioEndpoint(
-        DWORD processId, EDataFlow flow, ERole role, HSTRING deviceId) = 0;
-    // Slot 26
-    virtual HRESULT STDMETHODCALLTYPE GetPersistedDefaultAudioEndpoint(
-        DWORD processId, EDataFlow flow, ERole role, HSTRING* deviceId) = 0;
-    // Slot 27
-    virtual HRESULT STDMETHODCALLTYPE ClearAllPersistedApplicationDefaultEndpoints() = 0;
-};
+std::atomic<bool> s_policyFaulted{false};
 
 bool acquirePolicyFactory(ComPtr<IAudioPolicyConfigFactoryVtbl>& out) {
+    if (s_policyFaulted.load(std::memory_order_acquire)) return false;
+
     HSTRING className = nullptr;
     const wchar_t* kName = L"Windows.Media.Internal.AudioPolicyConfig";
     if (FAILED(WindowsCreateString(kName, static_cast<UINT32>(wcslen(kName)), &className))) {
@@ -71,10 +39,10 @@ bool acquirePolicyFactory(ComPtr<IAudioPolicyConfigFactoryVtbl>& out) {
     WindowsDeleteString(className);
     if (FAILED(hr) || !insp) return false;
 
-    if (SUCCEEDED(insp->QueryInterface(kIidPolicy21H2, reinterpret_cast<void**>(out.GetAddressOf())))) {
+    if (SUCCEEDED(insp->QueryInterface(kIidAudioPolicy21H2, reinterpret_cast<void**>(out.GetAddressOf())))) {
         return true;
     }
-    if (SUCCEEDED(insp->QueryInterface(kIidPolicyDownlevel, reinterpret_cast<void**>(out.GetAddressOf())))) {
+    if (SUCCEEDED(insp->QueryInterface(kIidAudioPolicyDownlevel, reinterpret_cast<void**>(out.GetAddressOf())))) {
         return true;
     }
     return false;
@@ -89,6 +57,11 @@ std::wstring toLowerW(std::wstring s) {
 
 AppRouter::~AppRouter() {
     shutdown();
+}
+
+std::string AppRouter::policyDegradedReason() const {
+    std::lock_guard<std::mutex> lk(mu_);
+    return policyDegradedReason_;
 }
 
 std::wstring AppRouter::formatSwdRenderId(const std::wstring& mmDeviceId) {
@@ -108,6 +81,7 @@ std::wstring AppRouter::extractEndpointGuid(const std::wstring& mmDeviceId) {
 }
 
 bool AppRouter::setPersistedEndpointRaw(uint32_t pid, const std::wstring* swdRenderIdOrNull) {
+    if (s_policyFaulted.load(std::memory_order_acquire)) return false;
     ComPtr<IAudioPolicyConfigFactoryVtbl> factory;
     if (!acquirePolicyFactory(factory)) return false;
 
@@ -119,26 +93,33 @@ bool AppRouter::setPersistedEndpointRaw(uint32_t pid, const std::wstring* swdRen
         }
     }
 
-    const HRESULT hr1 = factory->SetPersistedDefaultAudioEndpoint(pid, eRender, eConsole, hDev);
-    const HRESULT hr2 = factory->SetPersistedDefaultAudioEndpoint(pid, eRender, eMultimedia, hDev);
+    const PolicySehResult r1 = sehSetPersistedEndpoint(factory.Get(), pid, eRender, eConsole, hDev);
+    PolicySehResult r2{};
+    if (!r1.faulted) {
+        r2 = sehSetPersistedEndpoint(factory.Get(), pid, eRender, eMultimedia, hDev);
+    }
     if (hDev) WindowsDeleteString(hDev);
-    return SUCCEEDED(hr1) && SUCCEEDED(hr2);
+    if (r1.faulted || r2.faulted) {
+        s_policyFaulted.store(true, std::memory_order_release);
+        return false;
+    }
+    return SUCCEEDED(r1.hr) && SUCCEEDED(r2.hr);
 }
 
 bool AppRouter::getPersistedEndpointRaw(uint32_t pid, std::wstring& outSwdId) {
     outSwdId.clear();
+    if (s_policyFaulted.load(std::memory_order_acquire)) return false;
     ComPtr<IAudioPolicyConfigFactoryVtbl> factory;
     if (!acquirePolicyFactory(factory)) return false;
 
-    HSTRING hDev = nullptr;
-    const HRESULT hr = factory->GetPersistedDefaultAudioEndpoint(pid, eRender, eConsole, &hDev);
-    if (FAILED(hr)) return false;
-    if (hDev) {
-        UINT32 len = 0;
-        const wchar_t* raw = WindowsGetStringRawBuffer(hDev, &len);
-        if (raw && len > 0) outSwdId.assign(raw, len);
-        WindowsDeleteString(hDev);
+    wchar_t buf[512] = {};
+    const PolicySehResult r = sehGetPersistedEndpoint(factory.Get(), pid, eRender, eMultimedia, buf, 512);
+    if (r.faulted) {
+        s_policyFaulted.store(true, std::memory_order_release);
+        return false;
     }
+    if (FAILED(r.hr)) return false;
+    if (buf[0] != L'\0') outSwdId.assign(buf);
     return true;
 }
 
@@ -491,6 +472,52 @@ bool AppRouter::unrouteProcessGroup(const std::vector<uint32_t>& pids, const std
     return any;
 }
 
+bool AppRouter::probePolicyInterface(int32_t* outHr,
+                                     bool* outFaulted,
+                                     uint32_t* outExceptionCode,
+                                     std::string* outReason) {
+    if (outHr) *outHr = E_FAIL;
+    if (outFaulted) *outFaulted = false;
+    if (outExceptionCode) *outExceptionCode = 0;
+    if (outReason) outReason->clear();
+
+    ComPtr<IAudioPolicyConfigFactoryVtbl> factory;
+    if (!acquirePolicyFactory(factory)) {
+        if (outHr) *outHr = REGDB_E_CLASSNOTREG;
+        if (outReason) {
+            *outReason = "当前系统未暴露单应用音频策略接口，请使用「全局接管」（通话/DAW 直通保护暂不可用）。";
+        }
+        return false;
+    }
+
+    wchar_t probeBuf[512] = {};
+    // Read-only vtable probe on own PID. On Win11 24H2/26100, a process that has not yet opened an
+    // IAudioClient legitimately receives E_INVALIDARG (0x80070057) from audiosrv, while a process with
+    // an audio session receives S_OK or ERROR_NOT_FOUND. Any vtable shift triggers SEH fault -> degraded!
+    const PolicySehResult probe = sehGetPersistedEndpoint(
+        factory.Get(), GetCurrentProcessId(), eRender, eMultimedia, probeBuf, 512);
+    if (outHr) *outHr = static_cast<int32_t>(probe.hr);
+    if (outFaulted) *outFaulted = probe.faulted;
+    if (outExceptionCode) *outExceptionCode = static_cast<uint32_t>(probe.exceptionCode);
+
+    if (probe.faulted) {
+        s_policyFaulted.store(true, std::memory_order_release);
+        if (outReason) {
+            *outReason = "检测到 Windows 音频策略接口变更，已安全降级：请使用「全局接管」（通话/DAW 直通保护暂不可用）。";
+        }
+        return false;
+    }
+    if (SUCCEEDED(probe.hr) ||
+        probe.hr == HRESULT_FROM_WIN32(ERROR_NOT_FOUND) ||
+        probe.hr == E_INVALIDARG) {
+        return true;
+    }
+    if (outReason) {
+        *outReason = "单应用音频策略自检返回异常，已安全降级至「全局接管」模式。";
+    }
+    return false;
+}
+
 bool AppRouter::initialize(const std::vector<std::wstring>& knownVirtualSinkIds) {
     {
         std::lock_guard<std::mutex> lk(mu_);
@@ -509,9 +536,15 @@ bool AppRouter::initialize(const std::vector<std::wstring>& knownVirtualSinkIds)
         std::filesystem::remove(walPath, ec);
     }
 
-    // 2. Verify IAudioPolicyConfigFactory COM availability
-    ComPtr<IAudioPolicyConfigFactoryVtbl> factory;
-    factoryReady_ = acquirePolicyFactory(factory);
+    // 2. Verify IAudioPolicyConfigFactory COM availability + SEH read-only self-probe
+    std::string reason;
+    const bool ready = probePolicyInterface(nullptr, nullptr, nullptr, &reason);
+    factoryReady_.store(ready, std::memory_order_release);
+    policyDegraded_.store(!ready, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        policyDegradedReason_ = reason;
+    }
 
     // 3. Create Shared Memory & Launch Out-of-Process Watchdog
     const DWORD selfPid = GetCurrentProcessId();
@@ -534,7 +567,7 @@ bool AppRouter::initialize(const std::vector<std::wstring>& knownVirtualSinkIds)
             CloseHandle(hMap);
         }
     }
-    return factoryReady_;
+    return ready;
 }
 
 void AppRouter::shutdown() {
@@ -559,11 +592,18 @@ void AppRouter::shutdown() {
 
 bool AppRouter::routeProcess(uint32_t pid, const std::wstring& exeName,
                              const std::wstring& sinkEndpointId, bool persistAcrossExit) {
-    if (!factoryReady_ || pid == 0 || pid == GetCurrentProcessId() || sinkEndpointId.empty()) {
+    if (!factoryReady_.load(std::memory_order_acquire) || s_policyFaulted.load(std::memory_order_acquire) ||
+        pid == 0 || pid == GetCurrentProcessId() || sinkEndpointId.empty()) {
         return false;
     }
     const std::wstring swd = formatSwdRenderId(sinkEndpointId);
     if (!setPersistedEndpointRaw(pid, &swd)) {
+        if (s_policyFaulted.load(std::memory_order_acquire)) {
+            factoryReady_.store(false, std::memory_order_release);
+            policyDegraded_.store(true, std::memory_order_release);
+            std::lock_guard<std::mutex> lk(mu_);
+            policyDegradedReason_ = "单应用路由调用触发安全熔断，已降级：请使用「全局接管」（通话/DAW 直通保护暂不可用）。";
+        }
         return false;
     }
 
@@ -610,7 +650,12 @@ bool AppRouter::routeProcess(uint32_t pid, const std::wstring& exeName,
 
 bool AppRouter::unrouteProcess(uint32_t pid) {
     if (pid == 0) return false;
-    const bool ok = setPersistedEndpointRaw(pid, nullptr);
+    const bool comAvailable = factoryReady_.load(std::memory_order_acquire) && !s_policyFaulted.load(std::memory_order_acquire);
+    const bool ok = comAvailable ? setPersistedEndpointRaw(pid, nullptr) : false;
+    if (s_policyFaulted.load(std::memory_order_acquire)) {
+        factoryReady_.store(false, std::memory_order_release);
+        policyDegraded_.store(true, std::memory_order_release);
+    }
 
     std::wstring matchedExe;
     std::vector<std::wstring> sinksCopy;
@@ -706,6 +751,9 @@ void AppRouter::rerouteAllTo(const std::wstring& newSinkEndpointId) {
 }
 
 bool AppRouter::isProcessRoutedTo(uint32_t pid, const std::wstring& sinkEndpointId) const {
+    if (!factoryReady_.load(std::memory_order_acquire) || s_policyFaulted.load(std::memory_order_acquire)) {
+        return false;
+    }
     std::wstring current;
     if (!getPersistedEndpointRaw(pid, current) || current.empty()) return false;
     const std::wstring targetGuid = extractEndpointGuid(sinkEndpointId);

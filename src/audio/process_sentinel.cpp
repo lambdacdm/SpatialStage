@@ -82,19 +82,98 @@ bool ProcessSentinel::isVoiceExcludedExe(const std::wstring& exeName) {
     return false;
 }
 
-bool ProcessSentinel::isDefaultMediaExe(const std::wstring& exeName) {
-    static constexpr const wchar_t* kMedia[] = {
-        L"spotify.exe", L"microsoft.media.player.exe", L"applemusic.exe",
+bool ProcessSentinel::isMusicPlayerExe(const std::wstring& exeName) {
+    static constexpr const wchar_t* kMusic[] = {
+        L"spotify.exe", L"applemusic.exe", L"itunes.exe",
         L"tidal.exe", L"qobuz.exe", L"foobar2000.exe", L"musicbee.exe",
         L"aimp.exe", L"cloudmusic.exe", L"qqmusic.exe", L"kugou.exe",
-        L"potplayermini64.exe", L"potplayermini.exe", L"vlc.exe", L"mpv.exe",
-        L"mpc-hc64.exe", L"mpc-be64.exe"
+        L"kuwomusic.exe", L"kwmusic.exe", L"sodamusic.exe", L"qishuimusic.exe",
+        L"lx-music-desktop.exe", L"yesplaymusic.exe", L"roon.exe",
+        L"hqplayerdesktop.exe", L"audirvana.exe", L"music.ui.exe",
+        L"microsoft.media.player.exe"
     };
     const std::wstring low = toLowerW(exeName);
-    for (const wchar_t* m : kMedia) {
+    for (const wchar_t* m : kMusic) {
         if (low == m) return true;
     }
     return false;
+}
+
+bool ProcessSentinel::isVideoPlayerExe(const std::wstring& exeName) {
+    static constexpr const wchar_t* kVideo[] = {
+        L"potplayermini64.exe", L"potplayermini.exe", L"potplayer64.exe", L"potplayer.exe",
+        L"vlc.exe", L"mpv.exe", L"mpvnet.exe",
+        L"mpc-hc64.exe", L"mpc-hc.exe", L"mpc-be64.exe", L"mpc-be.exe",
+        L"kodi.exe", L"plex.exe", L"plexhtpc.exe", L"jellyfinmediaplayer.exe",
+        L"bilibili.exe", L"qqlive.exe", L"qyclient.exe", L"qyplayer.exe", L"iqiyiplayer.exe",
+        L"youkumediacenter.exe", L"netflix.exe", L"appletv.exe", L"video.ui.exe",
+        L"powerdvd.exe", L"kmplayer.exe", L"kmplayer64.exe", L"iina.exe", L"dandanplay.exe"
+    };
+    const std::wstring low = toLowerW(exeName);
+    for (const wchar_t* v : kVideo) {
+        if (low == v) return true;
+    }
+    return false;
+}
+
+bool ProcessSentinel::isBrowserExe(const std::wstring& exeName) {
+    static constexpr const wchar_t* kBrowsers[] = {
+        L"chrome.exe", L"msedge.exe", L"firefox.exe", L"brave.exe",
+        L"opera.exe", L"vivaldi.exe", L"arc.exe", L"zen.exe",
+        L"msedgewebview2.exe"
+    };
+    const std::wstring low = toLowerW(exeName);
+    for (const wchar_t* b : kBrowsers) {
+        if (low == b) return true;
+    }
+    return false;
+}
+
+bool ProcessSentinel::isDefaultMediaExe(const std::wstring& exeName) {
+    return isMusicPlayerExe(exeName) || isVideoPlayerExe(exeName);
+}
+
+bool ProcessSentinel::isGameSessionPathHint(const std::wstring& sessionId, const std::wstring& exeName) {
+    const std::wstring lowExe = toLowerW(exeName);
+    if (lowExe.empty() || isVoiceExcludedExe(lowExe) || isMusicPlayerExe(lowExe) ||
+        isVideoPlayerExe(lowExe) || isBrowserExe(lowExe)) {
+        return false;
+    }
+    // Exclude common launchers / wallpaper utilities that live under Steam/Epic folders
+    static constexpr const wchar_t* kNonGameHelpers[] = {
+        L"steam.exe", L"steamwebhelper.exe", L"epicgameslauncher.exe",
+        L"epicwebhelper.exe", L"wallpaper32.exe", L"wallpaper64.exe",
+        L"riotclientservices.exe", L"riotclientux.exe", L"eadesktop.exe",
+        L"upc.exe", L"galaxyclient.exe", L"battle.net.exe", L"losslessscaling.exe"
+    };
+    for (const wchar_t* h : kNonGameHelpers) {
+        if (lowExe == h) return false;
+    }
+    if (lowExe.find(L"-win64-shipping.exe") != std::wstring::npos ||
+        lowExe.find(L"-win32-shipping.exe") != std::wstring::npos) {
+        return true;
+    }
+    const std::wstring lowSid = toLowerW(sessionId);
+    static constexpr const wchar_t* kGameDirs[] = {
+        L"\\steamapps\\common\\", L"\\epic games\\", L"\\riot games\\",
+        L"\\xboxgames\\", L"\\gog galaxy\\games\\", L"\\ubisoft game launcher\\games\\",
+        L"\\ea games\\", L"\\hoyogame\\", L"\\mihoyo\\", L"\\blizzard\\"
+    };
+    for (const wchar_t* d : kGameDirs) {
+        if (lowSid.find(d) != std::wstring::npos) return true;
+    }
+    return false;
+}
+
+AppCategory ProcessSentinel::classifyApp(const std::wstring& exeName, bool inUserGames,
+                                         bool inGameStore, bool hasGamePathHint) {
+    if (isVoiceExcludedExe(exeName)) return AppCategory::Voice;
+    if (inUserGames) return AppCategory::Game;
+    if (isVideoPlayerExe(exeName)) return AppCategory::Movie;
+    if (isMusicPlayerExe(exeName)) return AppCategory::Music;
+    if (isBrowserExe(exeName)) return AppCategory::Unknown;
+    if (inGameStore || hasGamePathHint) return AppCategory::Game;
+    return AppCategory::Unknown;
 }
 
 std::vector<KnownGameEntry> ProcessSentinel::discoverInstalledGames() {
@@ -123,7 +202,9 @@ std::vector<KnownGameEntry> ProcessSentinel::discoverInstalledGames() {
             std::wstring fullPath(pathBuf);
             std::wstring exe = basenameOf(fullPath);
             std::wstring low = toLowerW(exe);
-            if (!exe.empty() && !isVoiceExcludedExe(exe) && !seen[low]) {
+            // Filter out browsers/media players accidentally registered in GameConfigStore via Win+G!
+            if (!exe.empty() && !isVoiceExcludedExe(exe) && !isBrowserExe(exe) &&
+                !isMusicPlayerExe(exe) && !isVideoPlayerExe(exe) && !seen[low]) {
                 seen[low] = true;
                 KnownGameEntry e;
                 e.exeName = exe;
@@ -140,7 +221,9 @@ std::vector<KnownGameEntry> ProcessSentinel::discoverInstalledGames() {
     return games;
 }
 
-std::vector<AudioSessionEntry> ProcessSentinel::enumerateSessions(const std::wstring& virtualSinkId) const {
+std::vector<AudioSessionEntry> ProcessSentinel::enumerateSessions(
+    const std::wstring& virtualSinkId,
+    const std::vector<std::wstring>& userGameProfiles) const {
     std::vector<AudioSessionEntry> out;
     const DWORD selfPid = GetCurrentProcessId();
     auto pidMap = snapshotPidToExeMap();
@@ -148,6 +231,8 @@ std::vector<AudioSessionEntry> ProcessSentinel::enumerateSessions(const std::wst
     auto knownGames = discoverInstalledGames();
     std::unordered_map<std::wstring, bool> gameSet;
     for (const auto& g : knownGames) gameSet[toLowerW(g.exeName)] = true;
+    std::unordered_map<std::wstring, bool> userGameSet;
+    for (const auto& g : userGameProfiles) userGameSet[toLowerW(g)] = true;
 
     ComPtr<IMMDeviceEnumerator> enumerator;
     if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&enumerator)))) {
@@ -197,9 +282,11 @@ std::vector<AudioSessionEntry> ProcessSentinel::enumerateSessions(const std::wst
             if (st == AudioSessionStateExpired) continue;
 
             std::wstring exeName;
+            std::wstring rawSessionId;
             LPWSTR sid = nullptr;
             if (SUCCEEDED(ctrl2->GetSessionIdentifier(&sid)) && sid) {
-                exeName = extractExeFromSessionId(sid);
+                rawSessionId = sid;
+                exeName = extractExeFromSessionId(rawSessionId);
                 CoTaskMemFree(sid);
             }
             if (exeName.empty()) {
@@ -227,6 +314,7 @@ std::vector<AudioSessionEntry> ProcessSentinel::enumerateSessions(const std::wst
             // Record whether an ACTIVE stream is currently hitting virtualSinkId (for live diagnostic badge);
             // `isRoutedToVirtual` is authoritatively populated by AppRouter::isProcessRoutedTo()!
             const bool activeOnVirtual = isActive && (!virtualSinkId.empty() && devId == virtualSinkId);
+            const bool pathGameHint = isGameSessionPathHint(rawSessionId, exeName);
 
             auto existing = seenExeIndex.find(lowExe);
             if (existing != seenExeIndex.end()) {
@@ -242,10 +330,19 @@ std::vector<AudioSessionEntry> ProcessSentinel::enumerateSessions(const std::wst
                 }
                 if (activeOnVirtual) {
                     e.activeStreamOnVirtual = true;
+                    e.pid = pid;
                     e.endpointId = devId;
+                }
+                if (pathGameHint && e.category == AppCategory::Unknown) {
+                    e.isKnownGame = true;
+                    e.category = AppCategory::Game;
                 }
                 continue;
             }
+
+            const bool inUserGames = userGameSet.count(lowExe) > 0;
+            const bool inGameStore = gameSet.count(lowExe) > 0;
+            const AppCategory cat = classifyApp(exeName, inUserGames, inGameStore, pathGameHint);
 
             AudioSessionEntry entry;
             entry.pid = pid;
@@ -255,8 +352,10 @@ std::vector<AudioSessionEntry> ProcessSentinel::enumerateSessions(const std::wst
             entry.endpointId = devId;
             entry.isActive = isActive;
             entry.activeStreamOnVirtual = activeOnVirtual;
-            entry.isVoiceExcluded = isVoiceExcludedExe(exeName);
-            entry.isKnownGame = gameSet.count(lowExe) > 0;
+            entry.isVoiceExcluded = (cat == AppCategory::Voice);
+            entry.isBrowser = isBrowserExe(exeName);
+            entry.isKnownGame = (cat == AppCategory::Game);
+            entry.category = cat;
             entry.isRoutedToVirtual = false; // Authoritatively filled by AppRouter::isProcessRoutedTo()!
             seenExeIndex[lowExe] = out.size();
             out.push_back(std::move(entry));

@@ -54,9 +54,39 @@ public:
     void clearFeedbackTrip() noexcept { limiter_.clearFeedbackTrip(); meters_.feedbackTripped.store(0, std::memory_order_relaxed); }
 
 private:
+    struct BiquadLpf {
+        double b0 = 1.0, b1 = 0.0, b2 = 0.0, a1 = 0.0, a2 = 0.0;
+        double z1 = 0.0, z2 = 0.0;
+
+        void prepare(double sampleRate, double cutoffHz) noexcept {
+            constexpr double kPi = 3.14159265358979323846;
+            const double fc = std::clamp(cutoffHz, 20.0, sampleRate * 0.45);
+            const double k = std::tan(kPi * fc / sampleRate);
+            const double k2 = k * k;
+            const double sqrt2K = 1.41421356237309504880 * k;
+            const double norm = 1.0 / (1.0 + sqrt2K + k2);
+            b0 = k2 * norm;
+            b1 = 2.0 * b0;
+            b2 = b0;
+            a1 = 2.0 * (k2 - 1.0) * norm;
+            a2 = (1.0 - sqrt2K + k2) * norm;
+            reset();
+        }
+        void reset() noexcept { z1 = z2 = 0.0; }
+        inline float tick(float x) noexcept {
+            const double in = static_cast<double>(x);
+            const double y = b0 * in + z1;
+            z1 = b1 * in - a1 * y + z2;
+            z2 = b2 * in - a2 * y;
+            return static_cast<float>(y);
+        }
+    };
+
     void updateInputDetector(const float* const* inCh, int numInCh, const SpatialParams& p) noexcept;
     void writeDryDelay(const float* inL, const float* inR,
                        float* delL, float* delR, int delaySamples) noexcept;
+    static void downmixSurroundBS775(const float* const* ch, int numCh,
+                                     float* outL, float* outR, int numSamples) noexcept;
 
     int sampleRate_ = 48000;
     TripleBuffer<SpatialParams> paramsBuf_;
@@ -68,8 +98,10 @@ private:
     WideStage3OAUpmixer upmixers_[3]; // 0=VideoLowLatency, 1=MusicBalanced, 2=MusicHighRes
     LR4Crossover lr4_;
     EqBank eq_;
+    EqBank hpCalEq_;                  // Dedicated post-binaural 2ch Headphone Calibration EQ (AutoEq)
     VolumeLeveler leveler_;
     TruePeakSafetyLimiter limiter_;
+    BiquadLpf lfeLpf_;                // Zero-alloc 2nd-order Butterworth 120 Hz LPF for native dry LFE
 
 #ifdef SPATIALSTAGE_INTERNAL_AB_BENCH
     EaryRefUpmixer earyRef_;
@@ -87,11 +119,12 @@ private:
         { -3.27f, -3.17f, -4.76f }, // 2: EaryRef (100% faithful Eary 7.1 -> OBR, exact 0.0 dB real-music match!)
         {  0.50f,  0.63f, -1.10f }, // 3: WideStage71OBR Pure-FP11 Löwdin Orthogonal Full-Arc (7-stream -> 7.1 -> OBR)
     };
-    float nativeSurroundTrimDb_[3] = { 1.62f, 1.64f, -0.46f };
+    float nativeRoomCalDb_[3] = { 1.62f, 1.64f, -0.46f };
 
     // Sticky 2.0 vs 5.1/7.1 detector state
     bool detectedNativeSurround_ = false;
     bool detectedIs51_ = false;
+    bool seen71SideCh_ = false;
     int surroundActiveBlocks_ = 0;
     int surroundSilentBlocks_ = 0;
 
@@ -104,7 +137,21 @@ private:
     LatencyMode lastLatencyMode_ = LatencyMode::MusicBalanced;
     OutputTarget lastOutputTarget_ = OutputTarget::Headphones;
     bool lastNativeSurround_ = false;
+    bool lastNativeLfeDryBypass_ = true;
+    bool lastHpCalEqEnabled_ = false;
     int directDrainBlocks_ = 0;
+    int nativeDirectDrainBlocks_ = 0;
+
+    // Sample-rate-invariant 10 ms smoothing for native 5.1/7.1 controls
+    float paramSmoothAlpha_ = 0.00208f;
+    float smoothLfeGain_ = 1.0f;
+    float smoothSurroundGain_ = 1.0f;
+    float smoothNativeVocalBoost_ = 1.0f;
+    int lfeLpfGdSamples_ = 106;
+    static constexpr int kLfeDelayMax = 1024;
+    std::array<float, kLfeDelayMax> lfeDelayRing_{};
+    int lfeDelayWrite_ = 0;
+    float nativeCenterSH_[16] = {};
 
     // Pre-allocated RT scratch buffers (ZERO heap allocations in processBlock!)
     float curSubBloomK_ = -1.0f;

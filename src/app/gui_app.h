@@ -17,6 +17,7 @@
 #include "app/config_store.h"
 #include "app/osd_window.h"
 #include "app/tray_and_hotkey.h"
+#include "app/update_checker.h"
 #include "audio/app_router.h"
 #include "audio/audio_device.h"
 #include "audio/process_sentinel.h"
@@ -27,10 +28,12 @@
 namespace spatial {
 
 enum class AppPage : int {
-    Soundstage = 0, // 空间声场 (Hero APL Radar + Dolby Controls)
+    Soundstage = 0, // 空间声场 (Hero APL Radar + 4-Scene Blue/Green Controls)
     Equalizer = 1,  // 均衡器 (Dolby 10-band thin vertical ◎ sliders + Curve)
-    AppsGlobal = 2, // 应用与全局 (One-Click Global Mode + Per-App + Game 7.1)
-    Advanced = 3    // 高级调音 & 音频链路诊断 (8 DSP controls + Audio Doctor)
+    AppsGlobal = 2, // 应用 (One-Click Global Mode + Per-App + Game 7.1)
+    Advanced = 3,   // 高级调音 (DSP fine-tuning + Audio Doctor)
+    Settings = 4,   // 设置 (General, Hotkeys, 3-step Beginner Guide, Version & Update)
+    Count = 5
 };
 
 // Continuous EMA + 2.5 Hz (400 ms) text latch + deadband -> ZERO telemetry ghosting!
@@ -111,6 +114,8 @@ struct UiAudioSnapshot {
     bool audioInitialized = false;
     bool probingDevices = false;
     bool preInstallSnapValid = false;
+    bool routerPolicyDegraded = false;
+    std::string routerPolicyReason;
     std::string statusToastMsg;
 };
 
@@ -132,7 +137,8 @@ public:
     void tickPeriodic(bool windowVisible = true);
 
     void toggleSpatialEnabled(bool showOsd = true);
-    void selectPreset(PresetId preset, bool showOsd = true);
+    void selectScene(SceneSlot slot, bool isManual = true, bool showOsd = true);
+    void resetCurrentSceneToDefault();
     void requestGlobalSpatialMode(bool enable, bool showOsd = true);
 
     void onDeviceEvent(const std::wstring& deviceId, int eventType);
@@ -148,10 +154,29 @@ public:
     void setActivePage(AppPage page) noexcept { activePage_ = page; }
 
 private:
+    static std::wstring toLowerW(std::wstring s);
+    static bool containsW(const std::vector<std::wstring>& vec, const std::wstring& exe);
+    static void toggleInWList(std::vector<std::wstring>& vec, const std::wstring& exe, bool enable);
+    static std::string appVersionString();
+
     float dp(float v) const noexcept { return std::round(v * dpiScale_); }
+    SceneSlot activeSceneSlot() const noexcept {
+        return uiIsGreenMode_ ? config_.activeGreenScene : config_.activeBlueScene;
+    }
+    SceneProfile& activeSceneProfileMut() noexcept {
+        return uiIsGreenMode_ ? config_.greenScenes[static_cast<size_t>(config_.activeGreenScene)]
+                              : config_.blueScenes[static_cast<size_t>(config_.activeBlueScene)];
+    }
+    const SceneProfile& activeSceneProfile() const noexcept {
+        return uiIsGreenMode_ ? config_.greenScenes[static_cast<size_t>(config_.activeGreenScene)]
+                              : config_.blueScenes[static_cast<size_t>(config_.activeBlueScene)];
+    }
+
     void applyTheme();
+    void syncActiveParamsToCurrentScene() noexcept;
     void pushParamsAndSave(bool saveToDisk = false);
-    void markCustomSoundstageEdited();
+    void updateBlueGreenStateMachine();
+    SceneSlot classifyGreenSceneFromSessions(std::wstring* outPrimaryExe = nullptr) const;
     bool openPeqFileDialog();
 
     // Background MTA Control Worker Thread (ALL CoreAudio/WASAPI/WinRT COM lives strictly here!)
@@ -170,18 +195,18 @@ private:
     bool workerSetGlobalSpatialMode(bool enable, bool showOsd);
     void workerShutdownAudio();
 
-    // Dolby Access x APL Virtuoso Views (100% non-blocking, reads `uiSnap_` only!)
+    // Modular Views (split across gui_app.cpp, gui_radar.cpp, gui_soundstage_pages.cpp, gui_tools_pages.cpp)
     void renderTopHeader();
     void renderOutputModeRibbon();
     void renderSlimBanners();
-    void renderOnboardingCard();
     void renderLeftPresetSidebar(float width, float height);
+    void renderLiveSceneAppStrip(SceneSlot slot, bool isGreen, float width);
     void renderPageSoundstage(float width, float height);
     void renderPageEqualizer(float width, float height);
     void renderPageAppsGlobal(float width, float height);
     void renderPageAdvanced(float width, float height);
+    void renderPageSettings(float width, float height);
     void renderStatusFooter();
-    void renderSettingsPopup();
     void renderDevicePickerModal();
 
     bool drawSpatialRadar(float width, float height);
@@ -202,22 +227,32 @@ private:
     bool hoverReadoutAmb_ = false;
     char widthInputBuf_[16] = "135";
     char ambInputBuf_[16] = "100";
+    int capsuleEpoch_ = 0;
+    int appsSubTab_ = 0;
     EngineMode preferred71Engine_ = EngineMode::WideStage71OBR;
     LevelerStrength preferredLevelerStrength_ = LevelerStrength::Light;
 
-    // GUI-thread owned config & cached snapshot
+    // Blue (2.0) <-> Green (5.1/7.1) parallel state machine (runs in tickPeriodic even when minimized!)
+    bool uiIsGreenMode_ = false;
+    bool greenManualOverride_ = false;
+    std::wstring lastGreenPrimaryExe_;
+    uint64_t greenSnapVersionAtEnter_ = 0;
+    std::chrono::steady_clock::time_point greenReclassifyUntil_{};
+
+    // GUI-thread owned config, cached snapshot & async update checker
     AppConfig config_{};
     UiAudioSnapshot uiSnap_{};
     TelemetryDisplayState telDisp_{};
     OsdWindow osd_;
     TrayAndHotkey trayHotkey_;
+    UpdateChecker updateChecker_;
 
     bool shellDetached_ = false;
     bool shutdownDone_ = false;
     bool hotkeyConflict_ = false;
     bool dismissRouterWarn_ = false;
     bool dismissSysFxWarn_ = false;
-    bool openSettingsModal_ = false;
+    bool dismissPolicyWarn_ = false;
     bool openDeviceModal_ = false;
     bool wantsExit_ = false;
 
@@ -288,6 +323,7 @@ private:
     std::chrono::steady_clock::time_point lastSessionPoll_{};
     std::chrono::steady_clock::time_point lastConfigSave_{};
     bool configDirty_ = false;
+    bool onboardingDownloadClicked_ = false;
 };
 
 }  // namespace spatial

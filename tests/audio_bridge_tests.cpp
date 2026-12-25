@@ -7,11 +7,14 @@
 //  4. Watchdog out-of-process crash recovery smoke test (verifies clean build & self-route guard).
 
 #include <windows.h>
+#include <roapi.h>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <vector>
 
+#include "app/config_store.h"
+#include "app/update_checker.h"
 #include "audio/app_router.h"
 #include "audio/process_sentinel.h"
 #include "audio/ring_buffer.h"
@@ -190,6 +193,96 @@ static void testSessionIdAndVoiceFilter() {
           ProcessSentinel::isVoiceExcludedExe(L"wemeetapp.exe") &&
           !ProcessSentinel::isVoiceExcludedExe(L"Spotify.exe"),
           "Voice Exclusion List blocks Discord/Weixin/wemeetapp while allowing Spotify");
+
+    // Category precedence: Video/Music/Browser beat accidental GameConfigStore flag; Steam path heuristic catches games!
+    CHECK(ProcessSentinel::classifyApp(L"chrome.exe", false, true, false) == AppCategory::Unknown &&
+          ProcessSentinel::classifyApp(L"vlc.exe", false, true, false) == AppCategory::Movie &&
+          ProcessSentinel::classifyApp(L"Spotify.exe", false, true, false) == AppCategory::Music &&
+          ProcessSentinel::classifyApp(L"Cyberpunk2077.exe", false, true, false) == AppCategory::Game &&
+          ProcessSentinel::classifyApp(L"Discord.exe", true, true, true) == AppCategory::Voice,
+          "AppCategory precedence beats accidental GameConfigStore entries on browsers/media/voice");
+
+    const std::wstring gameSid =
+        L"{0.0.0.00000000}.{12345678-1234-1234-1234-1234567890ab}|\\Device\\HarddiskVolume4\\SteamLibrary\\steamapps\\common\\EldenRing\\Game\\eldenring.exe%b{0}";
+    CHECK(ProcessSentinel::isGameSessionPathHint(gameSid, L"eldenring.exe") &&
+          !ProcessSentinel::isGameSessionPathHint(gameSid, L"steamwebhelper.exe") &&
+          ProcessSentinel::isGameSessionPathHint(L"", L"Palworld-Win64-Shipping.exe"),
+          "Zero-OpenProcess game path & UE shipping heuristic works without flagging launchers");
+}
+
+static void testUpdateCheckerParsingAndSemVer() {
+    std::printf("\n=== UpdateChecker SemVer 2.0, Depth-1 JSON & URL Sanitizer ===\n");
+    CHECK(UpdateChecker::compareSemVer("v1.0.0", "v1.1.0") < 0 &&
+          UpdateChecker::compareSemVer("v1.2.0", "v1.10.0") < 0 &&
+          UpdateChecker::compareSemVer("v1.1.0-beta.1", "v1.1.0") < 0 &&
+          UpdateChecker::compareSemVer("v1.1.0-beta.1", "v1.0.0") > 0 &&
+          UpdateChecker::compareSemVer("v1.1.0-beta.2", "v1.1.0-beta.10") < 0 &&
+          UpdateChecker::compareSemVer("1.1.0", "v1.1.0") == 0 &&
+          UpdateChecker::compareSemVer("v2.0.0", "v1.9.9") > 0,
+          "SemVer 2.0 comparison handles v-prefix, multi-digit minor, pre-release, and DevAhead ordering");
+
+    const std::string fakeJson = R"({
+      "author": { "login": "lambdacdm", "html_url": "https://github.com/lambdacdm" },
+      "tag_name": "v1.2.0",
+      "body": "Notes with escaped \"html_url\": \"https://evil.example/x\" inside string",
+      "assets": [ { "uploader": { "html_url": "https://github.com/actions" } } ],
+      "html_url": "https://github.com/lambdacdm/SpatialStage/releases/tag/v1.2.0"
+    })";
+    std::string tag, url;
+    CHECK(UpdateChecker::parseLatestReleaseJson(fakeJson, tag, url) &&
+          tag == "v1.2.0" &&
+          url == "https://github.com/lambdacdm/SpatialStage/releases/tag/v1.2.0",
+          "Depth-1 JSON parser ignores nested author/asset/body html_url (got tag=%s, url=%s)",
+          tag.c_str(), url.c_str());
+
+    CHECK(UpdateChecker::sanitizeReleaseUrl("https://github.com/lambdacdm/SpatialStage/releases/tag/v1.2.0") ==
+              "https://github.com/lambdacdm/SpatialStage/releases/tag/v1.2.0" &&
+          UpdateChecker::sanitizeReleaseUrl("file:///C:/Windows/System32/calc.exe") == UpdateChecker::kLatestReleaseUrl &&
+          UpdateChecker::sanitizeReleaseUrl("https://evil.example/lambdacdm/SpatialStage") == UpdateChecker::kLatestReleaseUrl &&
+          UpdateChecker::sanitizeReleaseUrl("https://github.com/lambdacdm/SpatialStage/../other") == UpdateChecker::kLatestReleaseUrl,
+          "URL sanitizer strictly blocks non-repo schemes, phishing domains, and traversal");
+}
+
+static void testConfigStoreBlueGreenDefaults() {
+    std::printf("\n=== ConfigStore Blue/Green 8-Slot Defaults & Dirty Check ===\n");
+    AppConfig cfg{};
+    ConfigStore::initDefaultScenes(cfg);
+    for (int i = 0; i < 4; ++i) {
+        const auto slot = static_cast<SceneSlot>(i);
+        CHECK(ConfigStore::isSceneAtDefault(false, slot, cfg.blueScenes[static_cast<size_t>(i)]) &&
+              ConfigStore::isSceneAtDefault(true, slot, cfg.greenScenes[static_cast<size_t>(i)]),
+              "Slot %d Blue & Green defaults report clean atDefault=true", i);
+    }
+    // Mutating Green LFE gain must mark Green dirty, while mutating LFE gain on a Blue profile must NOT dirty Blue!
+    auto gGame = cfg.greenScenes[static_cast<size_t>(SceneSlot::Game)];
+    gGame.nativeLfeGainDb = +2.5f;
+    auto bGame = cfg.blueScenes[static_cast<size_t>(SceneSlot::Game)];
+    bGame.nativeLfeGainDb = +2.5f;
+    CHECK(!ConfigStore::isSceneAtDefault(true, SceneSlot::Game, gGame) &&
+          ConfigStore::isSceneAtDefault(false, SceneSlot::Game, bGame),
+          "Plane-aware isSceneAtDefault detects Green LFE change without polluting Blue check");
+    // Mutating Blue stretchMaxDeg must dirty Blue while leaving a Green profile with changed stretchMaxDeg clean!
+    auto bMusic = cfg.blueScenes[static_cast<size_t>(SceneSlot::Music)];
+    bMusic.stretchMaxDeg = 90.0f;
+    auto gMusic = cfg.greenScenes[static_cast<size_t>(SceneSlot::Music)];
+    gMusic.stretchMaxDeg = 90.0f;
+    CHECK(!ConfigStore::isSceneAtDefault(false, SceneSlot::Music, bMusic) &&
+          ConfigStore::isSceneAtDefault(true, SceneSlot::Music, gMusic),
+          "Plane-aware isSceneAtDefault detects Blue stretch change without polluting Green check");
+}
+
+static void testAppRouterSehSelfProbe() {
+    std::printf("\n=== AppRouter SEH Self-Probe Smoke Test ===\n");
+    const HRESULT hrRo = RoInitialize(RO_INIT_MULTITHREADED);
+    int32_t probeHr = 0;
+    bool faulted = false;
+    uint32_t excCode = 0;
+    std::string reason;
+    const bool ready = AppRouter::probePolicyInterface(&probeHr, &faulted, &excCode, &reason);
+    CHECK(ready && !faulted,
+          "AppRouter SEH self-probe succeeded cleanly (ready=%d, hr=0x%08X, faulted=%d, exc=0x%08X)",
+          ready ? 1 : 0, static_cast<unsigned>(probeHr), faulted ? 1 : 0, static_cast<unsigned>(excCode));
+    if (SUCCEEDED(hrRo)) RoUninitialize();
 }
 
 static void testAppRouterRegistryScrub() {
@@ -250,6 +343,9 @@ int main() {
     testHomeTheater71Channels();
     testSessionIdAndVoiceFilter();
     testAppRouterRegistryScrub();
+    testUpdateCheckerParsingAndSemVer();
+    testConfigStoreBlueGreenDefaults();
+    testAppRouterSehSelfProbe();
 
     std::printf("\n============================================\n");
     std::printf("Phase 2/4 Audio Bridge Tests: %s (failures=%d)\n",
