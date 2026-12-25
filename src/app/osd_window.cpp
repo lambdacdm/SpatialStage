@@ -72,11 +72,11 @@ void OsdWindow::showToast(const std::wstring& title, const std::wstring& subtitl
     subtitle_ = subtitle;
     active_ = active;
 
-    // Position on upper-right edge of primary monitor work area (matches Win11 HDR Win+Alt+B toast)
+    // Position on upper-right edge of primary monitor work area
     const UINT dpi = GetDpiForWindow(hwnd_);
     const float scale = static_cast<float>(dpi) / 96.0f;
-    width_ = static_cast<int>(std::round(368.0f * scale));
-    height_ = static_cast<int>(std::round(86.0f * scale));
+    width_ = static_cast<int>(std::round(396.0f * scale));
+    height_ = static_cast<int>(std::round(92.0f * scale));
 
     RECT wa{};
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
@@ -142,7 +142,7 @@ void OsdWindow::renderLayered(BYTE alpha) {
         g.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
         g.Clear(Gdiplus::Color(0, 0, 0, 0));
 
-        const float sc = static_cast<float>(width_) / 368.0f;
+        const float sc = static_cast<float>(width_) / 396.0f;
         const float r = 14.0f * sc;
         const float w = static_cast<float>(width_) - 2.0f;
         const float h = static_cast<float>(height_) - 2.0f;
@@ -155,39 +155,39 @@ void OsdWindow::renderLayered(BYTE alpha) {
         path.CloseFigure();
 
         // Dark frosted obsidian background (Win11 Fluent Dark Acrylic feel)
-        Gdiplus::SolidBrush bgBrush(Gdiplus::Color(232, 22, 26, 35));
+        Gdiplus::SolidBrush bgBrush(Gdiplus::Color(235, 22, 26, 35));
         g.FillPath(&bgBrush, &path);
 
         // Crisp subtle border (accent-tinted when ON)
-        Gdiplus::Color borderCol = active_ ? Gdiplus::Color(210, 56, 189, 248)
+        Gdiplus::Color borderCol = active_ ? Gdiplus::Color(215, 38, 216, 246)
                                            : Gdiplus::Color(150, 110, 120, 138);
         Gdiplus::Pen borderPen(borderCol, 1.5f * sc);
         g.DrawPath(&borderPen, &path);
 
         // Left vertical accent pill bar
-        Gdiplus::SolidBrush pillBrush(active_ ? Gdiplus::Color(255, 56, 189, 248)
+        Gdiplus::SolidBrush pillBrush(active_ ? Gdiplus::Color(255, 38, 216, 246)
                                               : Gdiplus::Color(255, 130, 140, 158));
-        g.FillRectangle(&pillBrush, 14.0f * sc, 20.0f * sc, 4.0f * sc, 44.0f * sc);
+        g.FillRectangle(&pillBrush, 14.0f * sc, 21.0f * sc, 4.0f * sc, 50.0f * sc);
 
         // Vector acoustic ring badge
-        const float cx = 44.0f * sc;
-        const float cy = 43.0f * sc;
-        Gdiplus::Pen ringPen(active_ ? Gdiplus::Color(220, 56, 189, 248) : Gdiplus::Color(160, 130, 140, 158), 1.8f * sc);
-        g.DrawEllipse(&ringPen, cx - 14.0f * sc, cy - 14.0f * sc, 28.0f * sc, 28.0f * sc);
-        Gdiplus::Pen innerPen(active_ ? Gdiplus::Color(150, 34, 197, 94) : Gdiplus::Color(110, 120, 130, 145), 1.4f * sc);
-        g.DrawEllipse(&innerPen, cx - 8.5f * sc, cy - 8.5f * sc, 17.0f * sc, 17.0f * sc);
-        Gdiplus::SolidBrush dotBrush(active_ ? Gdiplus::Color(255, 56, 189, 248) : Gdiplus::Color(200, 140, 150, 165));
-        g.FillEllipse(&dotBrush, cx - 3.5f * sc, cy - 3.5f * sc, 7.0f * sc, 7.0f * sc);
+        const float cx = 46.0f * sc;
+        const float cy = 46.0f * sc;
+        Gdiplus::Pen ringPen(active_ ? Gdiplus::Color(225, 38, 216, 246) : Gdiplus::Color(160, 130, 140, 158), 1.9f * sc);
+        g.DrawEllipse(&ringPen, cx - 15.0f * sc, cy - 15.0f * sc, 30.0f * sc, 30.0f * sc);
+        Gdiplus::Pen innerPen(active_ ? Gdiplus::Color(165, 52, 211, 153) : Gdiplus::Color(110, 120, 130, 145), 1.5f * sc);
+        g.DrawEllipse(&innerPen, cx - 9.0f * sc, cy - 9.0f * sc, 18.0f * sc, 18.0f * sc);
+        Gdiplus::SolidBrush dotBrush(active_ ? Gdiplus::Color(255, 38, 216, 246) : Gdiplus::Color(200, 140, 150, 165));
+        g.FillEllipse(&dotBrush, cx - 3.8f * sc, cy - 3.8f * sc, 7.6f * sc, 7.6f * sc);
 
-        // Text (Microsoft YaHei UI)
+        // Text (Microsoft YaHei UI — crisp readable sizing)
         Gdiplus::FontFamily ff(L"Microsoft YaHei UI");
-        Gdiplus::Font titleFont(&ff, 14.5f * sc, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
-        Gdiplus::Font subFont(&ff, 11.5f * sc, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
-        Gdiplus::SolidBrush titleBrush(Gdiplus::Color(255, 242, 246, 255));
-        Gdiplus::SolidBrush subBrush(Gdiplus::Color(210, 168, 180, 202));
+        Gdiplus::Font titleFont(&ff, 16.0f * sc, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+        Gdiplus::Font subFont(&ff, 13.0f * sc, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+        Gdiplus::SolidBrush titleBrush(Gdiplus::Color(255, 244, 247, 254));
+        Gdiplus::SolidBrush subBrush(Gdiplus::Color(220, 178, 190, 212));
 
-        Gdiplus::RectF titleRect(72.0f * sc, 18.0f * sc, width_ - 84.0f * sc, 24.0f * sc);
-        Gdiplus::RectF subRect(72.0f * sc, 45.0f * sc, width_ - 84.0f * sc, 22.0f * sc);
+        Gdiplus::RectF titleRect(76.0f * sc, 17.0f * sc, width_ - 90.0f * sc, 28.0f * sc);
+        Gdiplus::RectF subRect(76.0f * sc, 49.0f * sc, width_ - 90.0f * sc, 26.0f * sc);
         Gdiplus::StringFormat sf;
         sf.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
         sf.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);

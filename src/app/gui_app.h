@@ -36,6 +36,7 @@ enum class AppPage : int {
 // Continuous EMA + 2.5 Hz (400 ms) text latch + deadband -> ZERO telemetry ghosting!
 struct TelemetryDisplayState {
     float latEma = 0.0f, cpuEma = 0.0f, ppmEma = 0.0f, outDbEma = -60.0f;
+    float outPeakLEma = 0.0f, outPeakREma = 0.0f;
     float radarEma[kRadarSectors] = {};
     bool initialized = false;
 
@@ -61,6 +62,17 @@ struct TelemetryDisplayState {
             const float dbTau = (rawOutDb > outDbEma) ? 0.06f : 0.35f;
             outDbEma += alpha(dbTau) * (rawOutDb - outDbEma);
         }
+
+        // Perceptual dB mapping (-54..0 dBFS -> [0, 1]) for Spatial-OFF stereo L/R bars
+        auto peakToNorm = [](float pk) noexcept {
+            if (pk <= 1e-5f) return 0.0f;
+            const float db = 20.0f * std::log10(pk);
+            return std::clamp((db + 54.0f) / 54.0f, 0.0f, 1.0f);
+        };
+        const float tgtL = peakToNorm(m.outPeakL.load(std::memory_order_relaxed));
+        const float tgtR = peakToNorm(m.outPeakR.load(std::memory_order_relaxed));
+        outPeakLEma += alpha(tgtL > outPeakLEma ? 0.035f : 0.22f) * (tgtL - outPeakLEma);
+        outPeakREma += alpha(tgtR > outPeakREma ? 0.035f : 0.22f) * (tgtR - outPeakREma);
 
         for (int s = 0; s < kRadarSectors; ++s) {
             const float raw = m.radarSector[s].load(std::memory_order_relaxed);
@@ -159,6 +171,7 @@ private:
 
     // Dolby Access x APL Virtuoso Views (100% non-blocking, reads `uiSnap_` only!)
     void renderTopHeader();
+    void renderOutputModeRibbon();
     void renderSlimBanners();
     void renderOnboardingCard();
     void renderLeftPresetSidebar(float width, float height);
@@ -170,8 +183,10 @@ private:
     void renderSettingsPopup();
     void renderDevicePickerModal();
 
-    void drawSpatialRadar(float diameter);
+    bool drawSpatialRadar(float width, float height);
     void drawCombinedEqPlot(float width, float height);
+
+    enum class DomeDragAxis : int { None = 0, Width = 1, Ambience = 2 };
 
     HWND hwnd_ = nullptr;
     HINSTANCE hInst_ = nullptr;
@@ -179,6 +194,15 @@ private:
     UiFonts fonts_{};
     bool smokeTestMode_ = false;
     AppPage activePage_ = AppPage::Soundstage;
+
+    // Pure UI interaction state (2.5D acoustic dome & remembered sub-choices)
+    DomeDragAxis domeDragAxis_ = DomeDragAxis::None;
+    bool hoverReadoutWidth_ = false;
+    bool hoverReadoutAmb_ = false;
+    char widthInputBuf_[16] = "135";
+    char ambInputBuf_[16] = "100";
+    EngineMode preferred71Engine_ = EngineMode::WideStage71OBR;
+    LevelerStrength preferredLevelerStrength_ = LevelerStrength::Light;
 
     // GUI-thread owned config & cached snapshot
     AppConfig config_{};

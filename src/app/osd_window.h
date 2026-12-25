@@ -40,8 +40,8 @@ private:
     std::wstring subtitle_;
     bool active_ = true;
     ULONGLONG showStartTick_ = 0;
-    int width_ = 360;
-    int height_ = 84;
+    int width_ = 396;
+    int height_ = 92;
     bool visible_ = false;
     int lastRenderedAlpha_ = -1;
 };

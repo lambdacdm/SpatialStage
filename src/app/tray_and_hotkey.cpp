@@ -98,27 +98,27 @@ void TrayAndHotkey::updateTrayTooltip(bool spatialEnabled, const std::wstring& p
     Shell_NotifyIconW(NIM_MODIFY, &nid);
 }
 
-void TrayAndHotkey::showContextMenu(HWND hwnd, bool spatialEnabled, int activePresetIdx) {
+void TrayAndHotkey::showContextMenu(HWND hwnd, bool spatialEnabled, int activePresetIdx,
+                                    const std::wstring& hotkeyLabel) {
     HMENU menu = CreatePopupMenu();
     if (!menu) return;
 
     AppendMenuW(menu, MF_STRING, kTrayCmdShowWindow, L"打开 SpatialStage 主界面");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    const std::wstring togTxt = (spatialEnabled ? L"空间环绕声：已开启 (" : L"空间环绕声：已关闭 (") +
+                                hotkeyLabel + L")";
     AppendMenuW(menu, MF_STRING | (spatialEnabled ? MF_CHECKED : 0),
-                kTrayCmdToggleSpatial,
-                spatialEnabled ? L"空间环绕声：已开启 (Win+Alt+V)" : L"空间环绕声：已关闭 (Win+Alt+V)");
+                kTrayCmdToggleSpatial, togTxt.c_str());
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
 
-    const wchar_t* presets[5] = {
-        L"预设：音乐 · 宽银幕 (135°)",
-        L"预设：音乐 · 音乐厅 (45°)",
-        L"预设：全景 360° (135° · 140%)",
-        L"预设：电影 / 视频 (低延迟)",
-        L"预设：游戏 · 7.1 定位"
+    struct TrayPresetItem { UINT cmd; int id; const wchar_t* label; };
+    const TrayPresetItem presets[3] = {
+        { kTrayCmdPreset0, 0, L"预设：音乐" },
+        { kTrayCmdPreset3, 3, L"预设：电影" },
+        { kTrayCmdPreset4, 4, L"预设：游戏" }
     };
-    for (int i = 0; i < 5; ++i) {
-        AppendMenuW(menu, MF_STRING | (activePresetIdx == i ? MF_CHECKED : 0),
-                    kTrayCmdPreset0 + i, presets[i]);
+    for (const auto& p : presets) {
+        AppendMenuW(menu, MF_STRING | (activePresetIdx == p.id ? MF_CHECKED : 0), p.cmd, p.label);
     }
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, kTrayCmdExit, L"退出 SpatialStage（自动还原音频路由）");

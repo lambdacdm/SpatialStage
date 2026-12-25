@@ -27,7 +27,8 @@ public:
 
     bool createTray(HWND hwnd);
     void updateTrayTooltip(bool spatialEnabled, const std::wstring& presetName);
-    void showContextMenu(HWND hwnd, bool spatialEnabled, int activePresetIdx);
+    void showContextMenu(HWND hwnd, bool spatialEnabled, int activePresetIdx,
+                         const std::wstring& hotkeyLabel = L"Win+Alt+V");
     void destroyTray();
 
     // Register global hotkey (default Win+Alt+V). Returns false if occupied by another app (e.g. QuickDolby).

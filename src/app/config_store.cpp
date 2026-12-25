@@ -34,11 +34,11 @@ std::wstring ConfigStore::getConfigPath() {
 
 const char* ConfigStore::presetDisplayName(PresetId preset) {
     switch (preset) {
-        case PresetId::MusicWideStage:   return "音乐 · 宽银幕";
-        case PresetId::MusicConcertHall: return "音乐 · 音乐厅";
-        case PresetId::MusicFull360:     return "全景 360°";
-        case PresetId::MovieLowLatency:  return "电影 / 视频";
-        case PresetId::Game71Precision:  return "游戏 · 7.1";
+        case PresetId::MusicWideStage:   return "音乐";
+        case PresetId::MovieLowLatency:  return "电影";
+        case PresetId::Game71Precision:  return "游戏";
+        case PresetId::MusicConcertHall:
+        case PresetId::MusicFull360:
         case PresetId::Custom:
         default:                         return "自定义";
     }

@@ -105,8 +105,8 @@ LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
         case WM_GETMINMAXINFO: {
             auto* mmi = reinterpret_cast<MINMAXINFO*>(lParam);
-            mmi->ptMinTrackSize.x = static_cast<LONG>(std::round(960.0f * g_currentDpiScale));
-            mmi->ptMinTrackSize.y = static_cast<LONG>(std::round(640.0f * g_currentDpiScale));
+            mmi->ptMinTrackSize.x = static_cast<LONG>(std::round(1020.0f * g_currentDpiScale));
+            mmi->ptMinTrackSize.y = static_cast<LONG>(std::round(670.0f * g_currentDpiScale));
             return 0;
         }
 
@@ -224,8 +224,12 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
 
     const UINT sysDpi = GetDpiForSystem();
     g_currentDpiScale = static_cast<float>(sysDpi) / 96.0f;
-    const int initW = static_cast<int>(std::round(1120.0f * g_currentDpiScale));
-    const int initH = static_cast<int>(std::round(710.0f * g_currentDpiScale));
+    RECT wa{};
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
+    const int waW = std::max(800, static_cast<int>(wa.right - wa.left));
+    const int waH = std::max(600, static_cast<int>(wa.bottom - wa.top));
+    const int initW = std::min(static_cast<int>(std::round(1320.0f * g_currentDpiScale)), waW - 24);
+    const int initH = std::min(static_cast<int>(std::round(840.0f * g_currentDpiScale)), waH - 24);
 
     HWND hwnd = CreateWindowExW(0, kMainWindowClass, L"SpatialStage — 实时空间环绕声",
                                 WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT,
@@ -259,35 +263,35 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
     ImGui_ImplWin32_Init(hwnd);
     ImGui_ImplDX11_Init(g_pd3dDevice, g_pd3dDeviceContext);
 
-    // Load 3 crisp fonts at UNSCALED logical base size (15.0 dp) — FontScaleDpi handles DPI cleanly!
+    // Load 3 crisp fonts at UNSCALED logical base size (21.0 dp) — FontScaleDpi handles DPI cleanly!
     spatial::UiFonts fonts{};
     ImFontConfig fc;
     fc.FontNo = 0;
     if (std::filesystem::exists("C:\\Windows\\Fonts\\msyh.ttc")) {
-        fonts.regular = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\msyh.ttc", 14.5f, &fc);
+        fonts.regular = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\msyh.ttc", 21.0f, &fc);
     } else if (std::filesystem::exists("C:\\Windows\\Fonts\\segoeui.ttf")) {
-        fonts.regular = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf", 14.5f);
+        fonts.regular = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf", 21.0f);
     }
     if (std::filesystem::exists("C:\\Windows\\Fonts\\msyhbd.ttc")) {
-        fonts.bold = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\msyhbd.ttc", 14.5f, &fc);
+        fonts.bold = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\msyhbd.ttc", 21.0f, &fc);
     } else {
         fonts.bold = fonts.regular;
     }
     if (std::filesystem::exists("C:\\Windows\\Fonts\\CascadiaMono.ttf")) {
-        fonts.mono = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\CascadiaMono.ttf", 13.5f);
+        fonts.mono = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\CascadiaMono.ttf", 19.0f);
         if (std::filesystem::exists("C:\\Windows\\Fonts\\msyh.ttc")) {
             ImFontConfig fcMerge;
             fcMerge.FontNo = 0;
             fcMerge.MergeMode = true;
-            io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\msyh.ttc", 13.5f, &fcMerge);
+            io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\msyh.ttc", 19.0f, &fcMerge);
         }
     } else if (std::filesystem::exists("C:\\Windows\\Fonts\\consola.ttf")) {
-        fonts.mono = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\consola.ttf", 13.5f);
+        fonts.mono = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\consola.ttf", 19.0f);
         if (std::filesystem::exists("C:\\Windows\\Fonts\\msyh.ttc")) {
             ImFontConfig fcMerge;
             fcMerge.FontNo = 0;
             fcMerge.MergeMode = true;
-            io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\msyh.ttc", 13.5f, &fcMerge);
+            io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\msyh.ttc", 19.0f, &fcMerge);
         }
     } else {
         fonts.mono = fonts.regular;

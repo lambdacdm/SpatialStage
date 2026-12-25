@@ -14,12 +14,13 @@ constexpr ImU32 kColHairlineMid   = IM_COL32(255, 255, 255, 42);
 constexpr ImU32 kColCyan          = IM_COL32(38, 216, 246, 255);
 constexpr ImU32 kColCyanBright    = IM_COL32(100, 232, 255, 255);
 constexpr ImU32 kColCyanSoft      = IM_COL32(38, 216, 246, 36);
+constexpr ImU32 kColViolet        = IM_COL32(139, 92, 246, 255);
 constexpr ImU32 kColGreen         = IM_COL32(52, 211, 153, 255);
 constexpr ImU32 kColAmber         = IM_COL32(251, 191, 36, 255);
 constexpr ImU32 kColRed           = IM_COL32(248, 113, 113, 255);
 constexpr ImU32 kColTextPrimary   = IM_COL32(244, 247, 254, 255);
-constexpr ImU32 kColTextSecondary = IM_COL32(168, 180, 202, 255);
-constexpr ImU32 kColTextMuted     = IM_COL32(114, 128, 154, 255);
+constexpr ImU32 kColTextSecondary = IM_COL32(178, 190, 212, 255);
+constexpr ImU32 kColTextMuted     = IM_COL32(126, 140, 166, 255);
 
 enum class VectorIcon {
     Logo,
@@ -37,7 +38,10 @@ enum class VectorIcon {
     ChevronRight,
     Shield,
     GlobalGlobe,
-    CloseX
+    CloseX,
+    RoomStudio,
+    RoomAnechoic,
+    RoomHall
 };
 
 // Multi-stop dark twilight-aurora ambient canvas (0 custom shader cost!)
@@ -45,6 +49,9 @@ void DrawAuroraBackground(ImDrawList* dl, ImVec2 p0, ImVec2 size);
 
 // Crisp anti-aliased vector icon (eliminates all missing-glyph `?` / emoji tofu!)
 void DrawVectorIcon(ImDrawList* dl, VectorIcon icon, ImVec2 center, float radius, ImU32 col, float s);
+
+// Exact width helper so right-aligned toggles never clip or shift
+float CalcDolbyToggleWidth(const char* txtOn, const char* txtOff, float s);
 
 // Dolby Access signature capsule pill toggle switch ([● 开] / [○ 关])
 bool DolbyToggle(const char* id, bool* v, const char* txtOn, const char* txtOff, float s);
@@ -59,8 +66,30 @@ bool DolbyHSlider(const char* id, float width, float* v, float vMin, float vMax,
 bool DolbySegmented(const char* id, const char* const* labels, int count, int* selected,
                     float totalWidth, float height, float s);
 
+// Virtual listening room icon card (top vector icon + title + optional subtle badge)
+bool DolbyRoomCard(const char* id, VectorIcon icon, const char* title, const char* badge,
+                   bool selected, float width, float height, float s);
+
+// Sleek glass option card for 2x2 grids (e.g., Advanced core engine selection)
+bool DolbyGridOptionCard(const char* id, const char* title, const char* subtitle,
+                         bool selected, float width, float height, float s);
+
+// Custom styled radio row for modals (replaces raw ImGui RadioButton)
+bool DolbyRadioRow(const char* id, const char* primaryText, const char* tagText,
+                   bool selected, bool dimmed, ImU32 tagCol, float width, float s);
+
+// Editable numeric capsule with obvious recessed input field ("声场宽度 [ 135 ] °")
+// Supports keyboard typing (Enter/unfocus), mouse wheel, right-click reset, and hover highlight feedback.
+bool DolbyNumberCapsule(const char* id, const char* label, const char* unit,
+                        float* val, float vMin, float vMax, float defaultVal, float wheelStep,
+                        char* buf, size_t bufSize, ImU32 accentCol, float s,
+                        bool* outHoveredOrActive = nullptr, float* outWidth = nullptr);
+
 // Clean minimalist outline button (matches Dolby Access "默认" button)
 bool DolbyOutlineButton(const char* label, ImVec2 size, float s, bool highlighted = false);
+
+// Clickable status pill button (e.g. lightweight Global Mode toggle on main page)
+bool DolbyPillButton(const char* id, const char* text, bool active, ImU32 accentCol, float s);
 
 // Dolby Access left sidebar preset item (cyan left rail + checkmark + vector icon + wash)
 bool DolbySidebarItem(const char* id, VectorIcon icon, const char* label, bool selected,
@@ -69,10 +98,10 @@ bool DolbySidebarItem(const char* id, VectorIcon icon, const char* label, bool s
 // Top-bar Dolby underline navigation tab ("空间声场", "均衡器", "应用与全局", "高级调音")
 bool DolbyNavTab(const char* label, bool active, float height, float s);
 
-// Compact rounded status pill badge (e.g. "3OA 立体声上混" or "原生 7.1 直通")
+// Compact rounded status pill badge (e.g. "全景空间声场" or "游戏多声道直通")
 void DrawStatusPill(ImDrawList* dl, ImVec2 pos, const char* text, ImU32 accentCol, float s, float* outWidth = nullptr);
 
-// UTF-8 codepoint-boundary-safe text truncation (guarantees zero footer overflow!)
+// UTF-8 codepoint-boundary-safe text truncation (guarantees zero footer/row overflow!)
 std::string TruncateUtf8ToWidth(const std::string& text, float maxWidth);
 
 }  // namespace spatial::ui
