@@ -2,8 +2,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdarg>
+#include <cstdio>
 #include <cstring>
 #include <unordered_map>
+#include <vector>
 
 namespace spatial::ui {
 
@@ -442,6 +445,7 @@ bool DolbyHSlider(const char* id, float width, float* v, float vMin, float vMax,
 bool DolbySegmented(const char* id, const char* const* labels, int count, int* selected,
                     float totalWidth, float height, float s) {
     ImGui::PushID(id);
+    ImGui::BeginGroup();
     const ImVec2 p0 = ImGui::GetCursorScreenPos();
     const float r = std::round(8.0f * s);
     const bool dis = IsDisabledStyle();
@@ -473,8 +477,7 @@ bool DolbySegmented(const char* id, const char* const* labels, int count, int* s
                     ApplyStyleAlpha(sel ? kColTextPrimary : (hov ? kColTextPrimary : kColTextSecondary)), labels[i]);
         ImGui::PopID();
     }
-    ImGui::SetCursorScreenPos(ImVec2(p0.x, p0.y + height));
-    ImGui::Dummy(ImVec2(0, 0));
+    ImGui::EndGroup();
     ImGui::PopID();
     return changed;
 }
@@ -877,6 +880,161 @@ void DrawStatusPill(ImDrawList* dl, ImVec2 pos, const char* text, ImU32 accentCo
     dl->AddRect(pos, ImVec2(pos.x + w, pos.y + h), bd, h * 0.5f, 0, 1.0f);
     dl->AddText(ImVec2(pos.x + padX, pos.y + padY), accentCol, text);
     if (outWidth) *outWidth = w;
+}
+
+void DolbyTooltip(const char* text, float s, float maxWidth) {
+    if (!text || !*text) return;
+
+    // Smooth ~100ms ease-in animation whenever a tooltip newly appears
+    static float sTipAlpha = 0.0f;
+    static int sLastTipFrame = -10;
+    const int curFrame = ImGui::GetFrameCount();
+    if (curFrame - sLastTipFrame > 1) {
+        sTipAlpha = 0.14f;
+    } else if (curFrame != sLastTipFrame) {
+        sTipAlpha = std::min(1.0f, sTipAlpha + std::clamp(ImGui::GetIO().DeltaTime, 0.001f, 0.05f) * 10.5f);
+    }
+    sLastTipFrame = curFrame;
+
+    // Split text into lines so multi-line tooltips get clear title/body & bullet hierarchy
+    std::vector<std::string> lines;
+    {
+        const char* p = text;
+        while (*p) {
+            const char* nl = std::strchr(p, '\n');
+            if (nl) {
+                lines.emplace_back(p, static_cast<size_t>(nl - p));
+                p = nl + 1;
+            } else {
+                lines.emplace_back(p);
+                break;
+            }
+        }
+    }
+    if (lines.empty()) return;
+
+    const float padX = std::round(12.0f * s);
+    const float padY = std::round(7.0f * s);
+    const float shadowPadX = std::round(9.0f * s);
+    const float shadowPadY = std::round(9.0f * s);
+    const float wrapW = std::round(maxWidth * s);
+
+    ImGui::PushStyleVar(ImGuiStyleVar_Alpha, sTipAlpha);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(padX + shadowPadX, padY + shadowPadY));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(std::round(6.0f * s), std::round(5.0f * s)));
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+
+    if (ImGui::BeginTooltip()) {
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        ImFont* regularFont = (ImGui::GetIO().Fonts && ImGui::GetIO().Fonts->Fonts.Size > 0)
+                                  ? ImGui::GetIO().Fonts->Fonts[0]
+                                  : nullptr;
+        const bool multiLine = (lines.size() > 1);
+        const float groupStartX = ImGui::GetCursorPosX();
+
+        dl->ChannelsSplit(2);
+        dl->ChannelsSetCurrent(1);  // Foreground channel: text & bullets
+
+        ImGui::BeginGroup();
+        for (size_t i = 0; i < lines.size(); ++i) {
+            const std::string& line = lines[i];
+            if (line.empty()) {
+                ImGui::Dummy(ImVec2(0.0f, std::round(2.0f * s)));
+                continue;
+            }
+
+            // Detect UTF-8 bullet prefix "• " (\xE2\x80\xA2 )
+            const bool isBullet = (line.size() >= 4 &&
+                                   static_cast<unsigned char>(line[0]) == 0xE2 &&
+                                   static_cast<unsigned char>(line[1]) == 0x80 &&
+                                   static_cast<unsigned char>(line[2]) == 0xA2 &&
+                                   line[3] == ' ');
+            if (isBullet) {
+                const float indent = std::round(14.0f * s);
+                ImGui::PushFont(regularFont, 15.8f);
+                const float lineH = ImGui::GetTextLineHeight();
+                const ImVec2 dotBase = ImGui::GetCursorScreenPos();
+                dl->AddCircleFilled(ImVec2(dotBase.x + std::round(4.5f * s), dotBase.y + lineH * 0.52f),
+                                    std::round(2.5f * s), ApplyStyleAlpha(kColCyan), 12);
+                ImGui::SetCursorPosX(groupStartX + indent);
+                ImGui::PushTextWrapPos(groupStartX + wrapW);
+                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.84f, 0.90f, 0.97f, 0.98f));
+                ImGui::TextUnformatted(line.c_str() + 4, line.c_str() + line.size());
+                ImGui::PopStyleColor();
+                ImGui::PopTextWrapPos();
+                ImGui::PopFont();
+            } else {
+                const bool isHeader = multiLine && (i == 0);
+                const float fSize = isHeader ? 17.0f : (multiLine ? 15.8f : 16.5f);
+                const ImVec4 tCol = isHeader ? ImVec4(0.97f, 0.98f, 1.00f, 1.00f)
+                                             : (multiLine ? ImVec4(0.75f, 0.82f, 0.92f, 0.98f)
+                                                          : ImVec4(0.93f, 0.96f, 1.00f, 1.00f));
+                ImGui::PushFont(regularFont, fSize);
+                ImGui::SetCursorPosX(groupStartX);
+                ImGui::PushTextWrapPos(groupStartX + wrapW);
+                ImGui::PushStyleColor(ImGuiCol_Text, tCol);
+                ImGui::TextUnformatted(line.c_str(), line.c_str() + line.size());
+                ImGui::PopStyleColor();
+                ImGui::PopTextWrapPos();
+                ImGui::PopFont();
+            }
+        }
+        ImGui::EndGroup();
+
+        // Exact frame-1 measured card bounds (zero 1-frame size glitch!)
+        const ImVec2 cMin = ImGui::GetItemRectMin();
+        const ImVec2 cMax = ImGui::GetItemRectMax();
+        const ImVec2 cardP0(std::floor(cMin.x - padX), std::floor(cMin.y - padY));
+        const ImVec2 cardP1(std::ceil(cMax.x + padX), std::ceil(cMax.y + padY));
+        const float r = std::round(10.0f * s);
+
+        dl->ChannelsSetCurrent(0);  // Background channel: soft elevation shadow + frosted obsidian card
+
+        // 1) Multi-layer soft downward elevation shadow
+        const float shOffY = std::round(2.5f * s);
+        const float shSpr[4] = { 7.5f * s, 5.2f * s, 3.0f * s, 1.4f * s };
+        const ImU32 shAlp[4] = { 12u, 22u, 36u, 56u };
+        for (int k = 0; k < 4; ++k) {
+            dl->AddRectFilled(ImVec2(cardP0.x - shSpr[k], cardP0.y - shSpr[k] * 0.55f + shOffY),
+                              ImVec2(cardP1.x + shSpr[k], cardP1.y + shSpr[k] + shOffY),
+                              ApplyStyleAlpha(IM_COL32(2, 5, 14, shAlp[k])), r + shSpr[k] * 0.5f);
+        }
+
+        // 2) Deep frosted obsidian glass fill + subtle cool top glaze
+        dl->AddRectFilled(cardP0, cardP1, ApplyStyleAlpha(IM_COL32(14, 21, 36, 246)), r);
+        const float glazeH = std::min((cardP1.y - cardP0.y) * 0.45f, std::round(26.0f * s));
+        dl->AddRectFilled(cardP0, ImVec2(cardP1.x, cardP0.y + glazeH),
+                          ApplyStyleAlpha(IM_COL32(42, 174, 228, 18)), r, ImDrawFlags_RoundCornersTop);
+
+        // 3) Luminous glass rim + crisp top specular hairline
+        dl->AddRect(cardP0, cardP1, ApplyStyleAlpha(IM_COL32(92, 198, 236, 132)), r, 0, 1.15f);
+        dl->AddLine(ImVec2(cardP0.x + r, cardP0.y + 1.0f), ImVec2(cardP1.x - r, cardP0.y + 1.0f),
+                    ApplyStyleAlpha(IM_COL32(196, 240, 255, 62)), 1.0f);
+
+        // 4) Signature cyan left accent pill rail
+        const float railPad = std::min((cardP1.y - cardP0.y) * 0.22f, std::round(8.0f * s));
+        dl->AddRectFilled(ImVec2(cardP0.x, cardP0.y + railPad),
+                          ImVec2(cardP0.x + std::round(2.8f * s), cardP1.y - railPad),
+                          ApplyStyleAlpha(IM_COL32(38, 216, 246, 224)), 1.5f);
+
+        dl->ChannelsMerge();
+        ImGui::EndTooltip();
+    }
+
+    ImGui::PopStyleColor(2);
+    ImGui::PopStyleVar(5);
+}
+
+void DolbyTooltipFmt(float s, const char* fmt, ...) {
+    char buf[1024];
+    va_list args;
+    va_start(args, fmt);
+    std::vsnprintf(buf, sizeof(buf), fmt, args);
+    va_end(args);
+    DolbyTooltip(buf, s);
 }
 
 std::string TruncateUtf8ToWidth(const std::string& text, float maxWidth) {

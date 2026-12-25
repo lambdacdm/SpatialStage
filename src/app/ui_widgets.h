@@ -101,6 +101,11 @@ bool DolbyNavTab(const char* label, bool active, float height, float s);
 // Compact rounded status pill badge (e.g. "全景空间声场" or "游戏多声道直通")
 void DrawStatusPill(ImDrawList* dl, ImVec2 pos, const char* text, ImU32 accentCol, float s, float* outWidth = nullptr);
 
+// Obsidian-Aurora frosted glass hover tooltip (soft elevation shadow, luminous rim, left cyan accent,
+// clean wrapping, multi-line hierarchy, bullet formatting, and smooth 100ms fade-in)
+void DolbyTooltip(const char* text, float s, float maxWidth = 340.0f);
+void DolbyTooltipFmt(float s, const char* fmt, ...);
+
 // UTF-8 codepoint-boundary-safe text truncation (guarantees zero footer/row overflow!)
 std::string TruncateUtf8ToWidth(const std::string& text, float maxWidth);
 

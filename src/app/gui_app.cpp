@@ -108,6 +108,9 @@ void SpatialStageApp::applyTheme() {
     fresh.WindowBorderSize = 0.0f;
     fresh.ChildBorderSize = 0.0f;
     fresh.FrameBorderSize = 0.0f;
+    fresh.HoverDelayShort = 0.24f;
+    fresh.HoverDelayNormal = 0.34f;
+    fresh.HoverStationaryDelay = 0.12f;
 
     ImVec4* c = fresh.Colors;
     c[ImGuiCol_WindowBg]         = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
@@ -1546,17 +1549,11 @@ bool SpatialStageApp::drawSpatialRadar(float width, float height) {
     dl->AddText(ImVec2(c.x + kAmbMaxR * R + dp(8.0f), c.y - szR.y * 0.5f), kColTextSecondary, "R");
     ImGui::PopFont();
 
-    // Helpful contextual tooltips while hovering or dragging
-    if (hovered && domeDragAxis_ == DomeDragAxis::None) {
-        if (hoverAxis == DomeDragAxis::Width) {
-            ImGui::SetTooltip("声场展开宽度：%.0f°\n沿圆周拖动两端圆点调节（双击恢复 135°）", config_.params.stretchMaxDeg);
-        } else if (hoverAxis == DomeDragAxis::Ambience) {
-            ImGui::SetTooltip("空间氛围感：%.0f%%\n内外拖动外侧虚环调节（双击恢复 100%%）", config_.params.ambienceAmount * 100.0f);
-        }
-    } else if (domeDragAxis_ == DomeDragAxis::Width) {
-        ImGui::SetTooltip("声场宽度：%.0f°", config_.params.stretchMaxDeg);
+    // Live numeric readout ONLY while actively dragging the dome
+    if (domeDragAxis_ == DomeDragAxis::Width) {
+        DolbyTooltipFmt(dpiScale_, "%.0f°", config_.params.stretchMaxDeg);
     } else if (domeDragAxis_ == DomeDragAxis::Ambience) {
-        ImGui::SetTooltip("空间氛围：%.0f%%", config_.params.ambienceAmount * 100.0f);
+        DolbyTooltipFmt(dpiScale_, "%.0f%%", config_.params.ambienceAmount * 100.0f);
     }
 
     return changed;
@@ -1678,7 +1675,7 @@ void SpatialStageApp::renderTopHeader() {
     if (gearHov) dl->AddCircleFilled(ImVec2(gp0.x + gearW * 0.5f, gp0.y + gearW * 0.5f), gearW * 0.5f, IM_COL32(255, 255, 255, 22), 20);
     DrawVectorIcon(dl, VectorIcon::Gear, ImVec2(gp0.x + gearW * 0.5f, gp0.y + gearW * 0.5f), dp(9.8f),
                    gearHov ? kColCyanBright : kColTextSecondary, dpiScale_);
-    if (gearHov) ImGui::SetTooltip("设置与快捷键");
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) DolbyTooltip("设置", dpiScale_);
 
     ImGui::EndChild();
 }
@@ -1728,9 +1725,6 @@ void SpatialStageApp::renderOutputModeRibbon() {
         }
     }
     const bool hpHov = ImGui::IsItemHovered();
-    if (hpHov) {
-        ImGui::SetTooltip("耳机空间音效模式：通过双耳虚拟化在任意立体声耳机中呈现全景声 / 虚拟 7.1 / 虚拟 2.0 音箱。");
-    }
 
     const ImVec2 leftP0 = barP0;
     const ImVec2 leftP1(midX, barP1.y);
@@ -1777,12 +1771,8 @@ void SpatialStageApp::renderOutputModeRibbon() {
         }
     }
     const bool htHov = ImGui::IsItemHovered();
-    if (htHov) {
-        if (canHt) {
-            ImGui::SetTooltip("家庭影院模式：将音频直接解码并上混至物理 5.1 / 7.1 多声道音箱或功放。");
-        } else {
-            ImGui::SetTooltip("当前物理输出为 2 声道设备，适合耳机模式。\n连接 5.1 / 7.1 多声道音箱或 HDMI 功放后将自动解锁家庭影院模式（点击可切换输出设备）。");
-        }
+    if (!canHt && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+        DolbyTooltip("未检测到 5.1 / 7.1 多声道音箱或功放\n接入多声道设备后自动解锁（点击可切换输出设备）", dpiScale_);
     }
 
     const ImVec2 rightP0(midX, barP0.y);
@@ -2079,14 +2069,32 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
     const ImU32 pillCol = !enabled ? kColTextSecondary : (isNative ? kColGreen : kColCyan);
     DrawStatusPill(dl, pillPos, modeTag, pillCol, dpiScale_);
 
-    const char* gmTxt = uiSnap_.globalModeRunning ? "全局接管：已开启" : "一键全局接管";
-    const float gmW = ImGui::CalcTextSize(gmTxt).x + dp(40.0f);
-    ImGui::SetCursorPos(ImVec2(padX + contentW - gmW, topY + dp(4)));
-    if (DolbyPillButton("##hero_global_pill", gmTxt, uiSnap_.globalModeRunning, kColGreen, dpiScale_)) {
-        requestGlobalSpatialMode(!uiSnap_.globalModeRunning, true);
+    ImGui::PopFont();
+
+    // Top-right explicit Global Takeover toggle switch (unmistakably interactive!)
+    ImGui::PushFont(fonts_.regular, 18.5f);
+    const char* gmLbl = "全局接管";
+    const float gmLblW = ImGui::CalcTextSize(gmLbl).x;
+    const float gmTogW = CalcDolbyToggleWidth("开", "关", dpiScale_);
+    const float gmGap = dp(10.0f);
+    const float gmTotalW = gmLblW + gmGap + gmTogW;
+    const float gmRowH = dp(28.0f);
+    const float gmRowY = topY + dp(6.0f);
+
+    ImGui::SetCursorPos(ImVec2(padX + contentW - gmTotalW, gmRowY));
+    ImGui::BeginGroup();
+    ImGui::SetCursorPosY(gmRowY + (gmRowH - ImGui::GetTextLineHeight()) * 0.5f);
+    ImGui::TextColored(uiSnap_.globalModeRunning ? ImVec4(0.90f, 0.95f, 1.0f, 1.0f) : ImVec4(0.66f, 0.73f, 0.84f, 1.0f),
+                       "%s", gmLbl);
+    ImGui::SameLine(0, gmGap);
+    ImGui::SetCursorPosY(gmRowY);
+    bool gmOn = uiSnap_.globalModeRunning;
+    if (DolbyToggle("##hero_global_tog", &gmOn, "开", "关", dpiScale_)) {
+        requestGlobalSpatialMode(gmOn, true);
     }
-    if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("开启后，浏览器、播放器与游戏将全部自动进入空间环绕声（通话与专业音频软件自动直通保护）；\n关闭或退出软件时自动还原系统默认输出设备。");
+    ImGui::EndGroup();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+        DolbyTooltip("全电脑音频自动接入", dpiScale_);
     }
     ImGui::PopFont();
 
@@ -2170,8 +2178,8 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
             config_.activePreset = PresetId::Custom;
             changed = true;
         }
-        if (hoverReadoutWidth_ && !ImGui::IsAnyItemActive()) {
-            ImGui::SetTooltip("点击数字框输入 30–135°，滚轮微调，右键恢复 135°；\n也可直接拖动上方圆周蓝色弧线两端。");
+        if (!ImGui::IsAnyItemActive() && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+            DolbyTooltip("滚轮微调 · 右键重置", dpiScale_);
         }
 
         if (canAmb) {
@@ -2185,8 +2193,8 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
                 config_.activePreset = PresetId::Custom;
                 changed = true;
             }
-            if (hoverReadoutAmb_ && !ImGui::IsAnyItemActive()) {
-                ImGui::SetTooltip("点击数字框输入 0–150%%，滚轮微调，右键恢复 100%%；\n也可直接内外拖动上方圆外虚线环。");
+            if (!ImGui::IsAnyItemActive() && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+                DolbyTooltip("滚轮微调 · 右键重置", dpiScale_);
             }
         }
         ImGui::PopFont();
@@ -2209,8 +2217,8 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
     ImGui::SetCursorPos(ImVec2(rightX, bodyY + rightTopOffset));
     ImGui::BeginGroup();
 
-    // ---- HERO MASTER SWITCH: 耳机虚拟环绕 (or 家庭影院环绕) ----
-    const char* masterTitle = isHt ? "家庭影院环绕" : "耳机虚拟环绕";
+    // ---- HERO MASTER SWITCH: 环绕声虚拟 (or 家庭影院环绕) ----
+    const char* masterTitle = isHt ? "家庭影院环绕" : "环绕声虚拟";
     ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, 26.0f);
     ImGui::Text("%s", masterTitle);
     const float masterTitleH = ImGui::GetTextLineHeight();
@@ -2224,10 +2232,6 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
         toggleSpatialEnabled(true);
     }
     ImGui::PopFont();
-    if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("一键开启 / 关闭等响度空间环绕声（快捷键：%s）",
-                          TrayAndHotkey::formatHotkeyLabel(config_.hotkeyModifiers, config_.hotkeyVk).c_str());
-    }
 
     // Subtle right-aligned hotkey hint on the master switch row
     ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, 16.0f);
@@ -2241,9 +2245,17 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
 
     ImGui::SetCursorPosX(rightX);
     ImGui::PushFont(fonts_.regular, 17.0f);
-    ImGui::TextColored(ImVec4(0.58f, 0.66f, 0.78f, 0.95f), "%s",
-                       isHt ? "将声音解码至多声道物理音箱阵列"
-                            : "佩戴耳机获得最佳空间环绕效果");
+    if (!isHt) {
+        const ImVec2 subScr = ImGui::GetCursorScreenPos();
+        const float subH = ImGui::GetTextLineHeight();
+        DrawVectorIcon(dl, VectorIcon::Headphones, ImVec2(subScr.x + dp(7.0f), subScr.y + subH * 0.50f),
+                       dp(6.8f), enabled ? kColCyan : kColTextMuted, dpiScale_);
+        ImGui::SetCursorPosX(rightX + dp(20.0f));
+        ImGui::TextColored(enabled ? ImVec4(0.68f, 0.80f, 0.92f, 0.98f) : ImVec4(0.56f, 0.64f, 0.76f, 0.92f),
+                           "开启时必须佩戴耳机聆听（使用外放音箱请关闭）");
+    } else {
+        ImGui::TextColored(ImVec4(0.62f, 0.72f, 0.84f, 0.96f), "将声音解码并输出至多声道物理音箱阵列");
+    }
     ImGui::PopFont();
 
     ImGui::Dummy(ImVec2(0, compact ? dp(10.0f) : dp(14.0f)));
@@ -2302,16 +2314,6 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
     ImGui::PopFont();
     if (modeDisabled) {
         ImGui::EndDisabled();
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-            ImGui::SetTooltip(!enabled ? "请先开启上方的「耳机虚拟环绕」总开关。"
-                                       : (isNative ? "当前游戏正输出原生 5.1 / 7.1 音频，系统已跳过上混并由双耳引擎零延迟直通渲染。"
-                                                   : "家庭影院模式直接驱动物理多声道音箱，无需耳机虚拟声场模拟。"));
-        }
-    } else if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("在耳机中模拟不同的虚拟声场形态：\n"
-                          "• 全景声：连续 360° 无边界空间声场（推荐）\n"
-                          "• 虚拟 7.1：模拟 7 只环绕音箱包围定位\n"
-                          "• 虚拟 2.0 音箱：仅模拟正前方一对立体声监听音箱，消除头中效应");
     }
 
     ImGui::Dummy(ImVec2(0, compact ? dp(10.0f) : dp(14.0f)));
@@ -2344,10 +2346,6 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
             changed = true;
         }
         ImGui::PopFont();
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-            ImGui::SetTooltip("%s", !enabled ? "请先开启「耳机虚拟环绕」总开关。"
-                                             : (isHt ? "家庭影院模式下使用真实房间声学，不叠加虚拟听音室。" : roomSpecs[i].tip));
-        }
     }
     if (roomDisabled) ImGui::EndDisabled();
 
@@ -2381,8 +2379,8 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
         config_.params.levelerStrength = lvOn ? preferredLevelerStrength_ : LevelerStrength::Off;
         changed = true;
     }
-    if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("自动平滑不同曲目与视频之间的响度差异（独立于环绕开关；可在「高级调音」中调整强度）。");
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+        DolbyTooltip("自动平滑曲目响度", dpiScale_);
     }
 
     ImGui::SameLine();
@@ -2464,8 +2462,8 @@ void SpatialStageApp::renderPageEqualizer(float width, float height) {
     if (DolbyOutlineButton("导入配置 (.txt)", ImVec2(bImpW, bH), dpiScale_)) {
         openPeqFileDialog();
     }
-    if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("导入 AutoEq / EqualizerAPO 参数均衡器配置文件 (.txt)");
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+        DolbyTooltip("导入 AutoEq / APO 配置", dpiScale_);
     }
     ImGui::SameLine(0, bGap);
     if (config_.params.useCustomPeq) {
@@ -2536,8 +2534,8 @@ void SpatialStageApp::renderPageEqualizer(float width, float height) {
                 changed = true;
             }
             const bool hovOrAct = ImGui::IsItemHovered() || ImGui::IsItemActive();
-            if (hovOrAct) {
-                ImGui::SetTooltip("%s: %+.1f dB（双击复位 0 dB）", freqLbls[b], config_.params.graphicGainsDb[b]);
+            if (ImGui::IsItemActive()) {
+                DolbyTooltipFmt(dpiScale_, "%s  %+.1f dB", freqLbls[b], config_.params.graphicGainsDb[b]);
             }
             ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, 16.5f);
             if (hovOrAct || std::abs(config_.params.graphicGainsDb[b]) > 0.05f) {
@@ -2917,9 +2915,6 @@ void SpatialStageApp::renderPageAdvanced(float width, float height) {
         config_.activePreset = PresetId::MusicWideStage;
         changed = true;
     }
-    if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("将空间模式、7.1 算法、延迟与全部高级调音参数恢复为出厂默认\n（保留您的设备选择、应用路由与均衡器设置）");
-    }
     ImGui::PopFont();
 
     const float colY = dp(68);
@@ -2992,11 +2987,6 @@ void SpatialStageApp::renderPageAdvanced(float width, float height) {
         }
     }
     ImGui::PopFont();
-    if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("选择「虚拟 7.1」模式下使用的上混算法：\n"
-                          "• SpatialStage：新一代协方差域 Löwdin 正交 7.1 算法（推荐）\n"
-                          "• Eary 经典：经典 7.1 空间扩展参考对照算法（仅在开启内部 A/B 基准编译开关时可用）");
-    }
 
     ImGui::Dummy(ImVec2(0, dp(10)));
 #endif
@@ -3017,9 +3007,6 @@ void SpatialStageApp::renderPageAdvanced(float width, float height) {
         changed = true;
     }
     ImGui::PopFont();
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-        ImGui::SetTooltip("低延迟 9.3ms：看视频与电影防音画不同步\n音乐平衡：日常听歌推荐，解析与延迟均衡\n高解析 2048：更细腻的低频分离度，适合纯音乐");
-    }
     if (latDisabled) ImGui::EndDisabled();
 
     ImGui::Dummy(ImVec2(0, dp(10)));
@@ -3036,9 +3023,6 @@ void SpatialStageApp::renderPageAdvanced(float width, float height) {
         changed = true;
     }
     ImGui::PopFont();
-    if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("自动识别：2.0 音乐自动空间化，5.1/7.1 游戏 150ms 自动切入多声道直通。");
-    }
 
     ImGui::Dummy(ImVec2(0, dp(10)));
 
@@ -3067,7 +3051,9 @@ void SpatialStageApp::renderPageAdvanced(float width, float height) {
         ImGui::PushFont(fonts_.regular, 19.0f);
         ImGui::Text("%s", lbl);
         ImGui::PopFont();
-        if (tip && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s", tip);
+        if (tip && *tip && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
+            DolbyTooltip(tip, dpiScale_);
+        }
         ImGui::SameLine();
         char vb[28];
         std::snprintf(vb, sizeof(vb), fmt, pctScale ? (*val * 100.0f) : *val);
@@ -3079,7 +3065,6 @@ void SpatialStageApp::renderPageAdvanced(float width, float height) {
             config_.activePreset = PresetId::Custom;
             changed = true;
         }
-        if (tip && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s\n（双击滑块恢复默认）", tip);
         ImGui::Dummy(ImVec2(0, dp(5)));
     };
 
@@ -3092,19 +3077,19 @@ void SpatialStageApp::renderPageAdvanced(float width, float height) {
         ImGui::TextColored(ImVec4(0.38f, 0.85f, 1.0f, 1.0f), "Eary 7.1 经典参数（双击滑块恢复默认）");
         ImGui::PopFont();
         ImGui::Dummy(ImVec2(0, dp(6)));
-        advSlider("Leak Center（中置泄漏）", "将部分中置人声分配到左右前方声道，缓解中置过窄。", &config_.params.earyLeakCenter, 0.0f, 1.5f, 0.00f, "%.2f", false);
-        advSlider("Crosstalk（串扰平滑）", "相邻虚拟声道之间的轻微串扰，使声像过渡更圆润。", &config_.params.earyCrosstalk, 0.0f, 0.5f, 0.10f, "%.2f", false);
-        advSlider("Rear Bias（后置偏置）", "调节侧向与后置环绕之间的能量分配倾向。", &config_.params.earyRearBias, 0.0f, 1.0f, 0.50f, "%.2f", false);
-        advSlider("LFE 分频点", "低频效果声道的 4 阶 Bessel 低通分频频率。", &config_.params.earyLfeCutoffHz, 40.0f, 200.0f, 80.0f, "%.0f Hz", false);
-        advSlider("LFE 增益", "低频效果声道增益（拉至最左 -12.1 dB 时关闭）。", &config_.params.earyLfeLevelDb, -12.1f, 12.0f, 0.0f, "%+.1f dB", false);
+        advSlider("Leak Center（中置泄漏）", "中置能量向左右前场铺开", &config_.params.earyLeakCenter, 0.0f, 1.5f, 0.00f, "%.2f", false);
+        advSlider("Crosstalk（串扰平滑）", "相邻声道轻微串扰过渡", &config_.params.earyCrosstalk, 0.0f, 0.5f, 0.10f, "%.2f", false);
+        advSlider("Rear Bias（后置偏置）", "侧向与后置环绕能量倾向", &config_.params.earyRearBias, 0.0f, 1.0f, 0.50f, "%.2f", false);
+        advSlider("LFE 分频点", nullptr, &config_.params.earyLfeCutoffHz, 40.0f, 200.0f, 80.0f, "%.0f Hz", false);
+        advSlider("LFE 增益", nullptr, &config_.params.earyLfeLevelDb, -12.1f, 12.0f, 0.0f, "%+.1f dB", false);
     } else {
         if (!isWideMode) ImGui::BeginDisabled();
-        advSlider("Leak Center（中置泄漏）", "将部分中置能量自然铺开到左右前场，增强前场宽度。", &config_.params.leakCenter, 0.0f, 1.5f, 0.00f, "%.2f", false);
-        advSlider("人声直达清晰度", "向中置人声混入无反射直达成分，提高对白与人声贴耳感。", &config_.params.vocalDirectMix, 0.0f, 1.0f, 0.00f, "%.0f%%", true);
-        advSlider("房间混响融合度", "控制空间声场进入虚拟听音室的比例（100% 为完全统一声场）。", &config_.params.diffuseAmbientSend, 0.0f, 1.0f, 1.00f, "%.0f%%", true);
-        advSlider("3D 垂直高度感", "抬升全景声外围与上方穹顶的空间高度层次。", &config_.params.heightAmount, 0.0f, 1.0f, 0.20f, "%.0f%%", true);
-        advSlider("高频空气感（>3.5kHz）", "轻微提亮外围环绕高频，增强空间通透度。", &config_.params.rearAirDb, 0.0f, 1.5f, 0.00f, "+%.2f dB", false);
-        advSlider("声场展开曲线 γ", "控制声像从前方展开至侧后方的非线性分布曲率。", &config_.params.stretchCurve, 0.50f, 1.50f, 0.90f, "%.2f", false);
+        advSlider("Leak Center（中置泄漏）", "中置能量向左右前场铺开", &config_.params.leakCenter, 0.0f, 1.5f, 0.00f, "%.2f", false);
+        advSlider("人声直达清晰度", nullptr, &config_.params.vocalDirectMix, 0.0f, 1.0f, 0.00f, "%.0f%%", true);
+        advSlider("房间混响融合度", nullptr, &config_.params.diffuseAmbientSend, 0.0f, 1.0f, 1.00f, "%.0f%%", true);
+        advSlider("3D 垂直高度感", nullptr, &config_.params.heightAmount, 0.0f, 1.0f, 0.20f, "%.0f%%", true);
+        advSlider("高频空气感（>3.5kHz）", nullptr, &config_.params.rearAirDb, 0.0f, 1.5f, 0.00f, "+%.2f dB", false);
+        advSlider("声场展开曲线 γ", "声像向侧后方展开的曲率", &config_.params.stretchCurve, 0.50f, 1.50f, 0.90f, "%.2f", false);
 
         ImGui::Dummy(ImVec2(0, dp(4)));
         ImGui::PushFont(fonts_.regular, 18.5f);
@@ -3117,7 +3102,7 @@ void SpatialStageApp::renderPageAdvanced(float width, float height) {
     }
 
     ImGui::Dummy(ImVec2(0, dp(10)));
-    advSlider("输出音量微调", "整体输出电平微调，方便不同音源或盲听时对齐响度。", &config_.params.userTrimDb, -12.0f, 6.0f, 0.0f, "%+.1f dB", false);
+    advSlider("输出音量微调", nullptr, &config_.params.userTrimDb, -12.0f, 6.0f, 0.0f, "%+.1f dB", false);
 
     if (isHt) {
         ImGui::PushFont(fonts_.regular, 18.5f);
@@ -3277,10 +3262,10 @@ void SpatialStageApp::renderStatusFooter() {
 
         ImGui::SetCursorPos(ImVec2(dp(12), 0));
         ImGui::InvisibleButton("##chain_tip", ImVec2(w - rightBlockW - dp(20), h));
-        if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("完整音频链路：\n  虚拟输入：%s\n  输出设备：%s%s",
-                              fullVirt.c_str(), fullPhys.c_str(),
-                              tel.renderRawMode.load() ? " (RAW 直出)" : "");
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+            DolbyTooltipFmt(dpiScale_, "%s  →  %s%s",
+                            fullVirt.c_str(), fullPhys.c_str(),
+                            tel.renderRawMode.load() ? " (RAW)" : "");
         }
     } else {
         ImGui::PopFont();
