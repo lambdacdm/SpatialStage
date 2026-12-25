@@ -9,7 +9,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 option(SPATIALSTAGE_BUILD_OBR_TESTS "Build upstream OBR verification unit tests" OFF)
 option(OBR_EMBED_3OA_ONLY "Embed only 3OA filters in OBR (saves 2.47 MB)" ON)
-option(SPATIALSTAGE_INTERNAL_AB_BENCH "Include local-only Eary reference A/B engine" ON)
+option(SPATIALSTAGE_INTERNAL_AB_BENCH "Include optional local reference A/B benchmark engine" OFF)
 
 if(MSVC)
     add_compile_options(/utf-8 /MP)

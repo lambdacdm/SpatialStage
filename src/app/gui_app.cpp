@@ -156,10 +156,17 @@ bool SpatialStageApp::initialize(HWND hwnd, HINSTANCE hInst, float dpiScale,
 
     // 1. Load local config & prepare DSP engine (pure CPU, <10 ms, zero Shell/Audiosrv COM)
     ConfigStore::load(config_);
+#ifdef SPATIALSTAGE_INTERNAL_AB_BENCH
     if (config_.params.engineMode == EngineMode::WideStage71OBR ||
         config_.params.engineMode == EngineMode::EaryRef) {
         preferred71Engine_ = config_.params.engineMode;
     }
+#else
+    if (config_.params.engineMode == EngineMode::EaryRef) {
+        config_.params.engineMode = EngineMode::WideStage71OBR;
+    }
+    preferred71Engine_ = EngineMode::WideStage71OBR;
+#endif
     if (config_.params.levelerStrength != LevelerStrength::Off) {
         preferredLevelerStrength_ = config_.params.levelerStrength;
     }
@@ -2960,7 +2967,8 @@ void SpatialStageApp::renderPageAdvanced(float width, float height) {
 
     ImGui::Dummy(ImVec2(0, dp(10)));
 
-    // 2) Independent Row 2: 7.1 环绕算法 (SpatialStage vs Eary 经典) — Fully decoupled from spatial mode!
+#ifdef SPATIALSTAGE_INTERNAL_AB_BENCH
+    // 2) Independent Row 2: 7.1 环绕算法 (SpatialStage vs Eary 经典) — Optional A/B benchmark build only
     const bool in71Mode = !modeLocked && (advModeIdx == 1);
     ImGui::PushFont(fonts_.regular, 19.5f);
     ImGui::TextColored(ImVec4(0.84f, 0.89f, 0.96f, 1.0f), "7.1 环绕算法");
@@ -2986,11 +2994,12 @@ void SpatialStageApp::renderPageAdvanced(float width, float height) {
     ImGui::PopFont();
     if (ImGui::IsItemHovered()) {
         ImGui::SetTooltip("选择「虚拟 7.1」模式下使用的上混算法：\n"
-                          "• SpatialStage：新一代 ERB-PCA 零抵消 7.1 算法（推荐）\n"
-                          "• Eary 经典：原汁原味经典 7.1 空间扩展参考算法（支持下方专属参数）");
+                          "• SpatialStage：新一代协方差域 Löwdin 正交 7.1 算法（推荐）\n"
+                          "• Eary 经典：经典 7.1 空间扩展参考对照算法（仅在开启内部 A/B 基准编译开关时可用）");
     }
 
     ImGui::Dummy(ImVec2(0, dp(10)));
+#endif
 
     // 3) Latency & Resolution Mode
     const bool latDisabled = isNative || (config_.params.engineMode == EngineMode::VirtualStereo20) ||

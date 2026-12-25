@@ -141,6 +141,9 @@ int main() {
     const double modeExtBoost[4] = { 1.15, 0.00, 1.15, 1.15 };
 
     for (int m = 0; m < 4; ++m) {
+#ifndef SPATIALSTAGE_INTERNAL_AB_BENCH
+        if (m == static_cast<int>(EngineMode::EaryRef)) continue;
+#endif
         const double targetLufs = dryLufs + modeExtBoost[m];
         for (int r = 0; r < 3; ++r) {
             SpatialParams p;

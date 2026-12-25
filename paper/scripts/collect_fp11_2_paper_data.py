@@ -33,10 +33,10 @@ import time
 import wave
 import numpy as np
 
-REPO = r"d:\OneDrive\codes\Extension\SpatialStage"
+REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 PAPER_DATA = os.path.join(REPO, "paper", "data")
-SCRATCH = r"C:\Users\lxqd2\.gemini\antigravity\brain\f872247c-ca64-49d6-999c-83ada84e9b48\scratch"
-CORPUS_DIR = os.path.join(SCRATCH, "real_corpus_48k")
+SCRATCH = os.environ.get("SPATIALSTAGE_SCRATCH", os.path.join(REPO, "scratch"))
+CORPUS_DIR = os.environ.get("SPATIALSTAGE_CORPUS_DIR", os.path.join(SCRATCH, "real_corpus_48k"))
 WORK_TMP = os.path.join(SCRATCH, "fp11_2_paper_tmp")
 
 BENCH_EXE = os.path.join(REPO, "build", "render_wav_bench.exe")

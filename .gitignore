@@ -1,5 +1,6 @@
 # Build outputs & fetched CMake dependencies
 build/
+build_*/
 out/
 *.exe
 *.dll
@@ -13,7 +14,13 @@ out/
 third_party/imgui/
 third_party/oar/
 
-# Editor / OS / local scratch artifacts
+# Python / LaTeX / Editor / OS scratch artifacts
+__pycache__/
+*.pyc
+*.aux
+*.bbl
+*.blg
+*.out
 .vs/
 .vscode/
 *.user

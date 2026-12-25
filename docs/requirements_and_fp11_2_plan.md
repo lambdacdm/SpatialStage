@@ -27,13 +27,13 @@
 
 | 序号 | 测试文件名 / 来源 | 音频类型与声学特征 | 重点检验需求 |
 |---|---|---|---|
-| **01** | `01_CafeMaison_MonoVocal.wav`（`D:\OneDrive\音乐\Cafe Maison 5.mp3`） | 用户清唱哼歌录音（纯单声道人声，`r ≈ +0.99`） | **R4 / R6**：单声道锁死正中（`S/M ≤ -18 dB, Voc12 ≥ 0.98`），零虚假拉宽 |
-| **02** | `02_SophieWorld_CommPop.wav`（`D:\OneDrive\音乐\苏菲的世界.mp3`） | 著名华语乐队商业混音成品（居中人声 + 宽立体声吉他/编曲） | **R1 / R3 / R6**：流行摇滚环绕宽度、人声清晰度、雷达饱满度、无脏音 |
-| **03** | `03_Comxxpuda_CommPan.wav`（`D:\OneDrive\音乐\Comxxpuda.mp3`） | 著名华语乐队商业混音（丰富左右摆位乐器与律动） | **R1 / R3**：强摆位分离度与动态声像自然度 |
-| **04** | `04_DreamReal_OrigWarm.wav`（`D:\OneDrive\音乐\后梦境现实.mp3`） | 用户自制原创曲（偏暖音色） | **R3 / R6**：温暖音色不发暗、响度稳定 |
-| **05** | `05_RunwayShow_OrigBright.wav`（`D:\OneDrive\音乐\百变T台秀.mp3`） | 用户自制原创曲（偏亮高频打击乐/电子元素） | **R3**：防高频/镲片刺耳、无毛刺 |
-| **06** | `06_WakeUp_OrigLossless.wav`（`D:\OneDrive\音乐\when_you_wake_up mastered no compression.wav`） | 用户自制无压缩母带（大动态范围） | **R1 / R3 / R6**：大动态无抽吸、宽分离 |
-| **07** | `07_Cosmic_SunoAI_AntiPh.wav`（`D:\OneDrive\音乐\Cosmic Wanderer.mp3`） | Suno AI 生成音乐（含强预展宽/反相成分） | **R3 / R6**：反相防空心塌缩保护 |
+| **01** | `01_CafeMaison_MonoVocal.wav`（`<local_music_corpus>/Cafe Maison 5.mp3`） | 用户清唱哼歌录音（纯单声道人声，`r ≈ +0.99`） | **R4 / R6**：单声道锁死正中（`S/M ≤ -18 dB, Voc12 ≥ 0.98`），零虚假拉宽 |
+| **02** | `02_SophieWorld_CommPop.wav`（`<local_music_corpus>/苏菲的世界.mp3`） | 著名华语乐队商业混音成品（居中人声 + 宽立体声吉他/编曲） | **R1 / R3 / R6**：流行摇滚环绕宽度、人声清晰度、雷达饱满度、无脏音 |
+| **03** | `03_Comxxpuda_CommPan.wav`（`<local_music_corpus>/Comxxpuda.mp3`） | 著名华语乐队商业混音（丰富左右摆位乐器与律动） | **R1 / R3**：强摆位分离度与动态声像自然度 |
+| **04** | `04_DreamReal_OrigWarm.wav`（`<local_music_corpus>/后梦境现实.mp3`） | 用户自制原创曲（偏暖音色） | **R3 / R6**：温暖音色不发暗、响度稳定 |
+| **05** | `05_RunwayShow_OrigBright.wav`（`<local_music_corpus>/百变T台秀.mp3`） | 用户自制原创曲（偏亮高频打击乐/电子元素） | **R3**：防高频/镲片刺耳、无毛刺 |
+| **06** | `06_WakeUp_OrigLossless.wav`（`<local_music_corpus>/when_you_wake_up mastered no compression.wav`） | 用户自制无压缩母带（大动态范围） | **R1 / R3 / R6**：大动态无抽吸、宽分离 |
+| **07** | `07_Cosmic_SunoAI_AntiPh.wav`（`<local_music_corpus>/Cosmic Wanderer.mp3`） | Suno AI 生成音乐（含强预展宽/反相成分） | **R3 / R6**：反相防空心塌缩保护 |
 | **08** | `08_UserPop_RefClip.wav`（`user_song_dry.wav`） | 基准商业流行乐片段 | **R1 / R3 / R6**：跨版本横向对比基准 & 雷达标定 |
 | **09** | `09_UPZhu_Narrator_Dry.wav`（源自用户视频 `media_1798148084084_92d7a572.mp4` `13.0–15.8s`） | 真实 UP 主房间话筒口播（`r = +0.916`, `ITD = 0`, `ILD(200-1k) = -0.51 dB`, `ILD(500-1k) = -1.26 dB`, `ILD(1-4k) = +1.62 dB`） | **R4**：`90°` 与 `135°` 下均须稳居正前（`ILD(.2-1k) ≈ 0 dB`, `ILD(1-4k) ≤ +2.0 dB`, `r ≥ +0.60`），绝不拉向右前 |
 | **10** | `10_PinkFloyd_Money_Intro_Dry.wav`（源自用户视频 `media_1798154956381_de0d1b9c.mp4` `16.0–22.0s`） | Pink Floyd《Money》前奏（`16–19.8s` 居中硬币 + `20–22s` 纯硬极左/硬极右 `±31 dB` 收银机/撕纸循环） | **R5 vs R2**：`135°` 下硬极左/右必须明确打向右后/左后（`RL/RR` 主导，类似 Eary `135°`）；`90°` 下则打向正左/正右侧向极值 |

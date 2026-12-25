@@ -254,7 +254,12 @@ bool ConfigStore::load(AppConfig& cfg) {
         if (k == "dspTuningVersion") dspTuningVersion = asInt();
         else if (k == "activePreset") cfg.activePreset = static_cast<PresetId>(std::clamp(asInt(), 0, 5));
         else if (k == "spatialEnabled") p.spatialEnabled = (asInt() != 0);
-        else if (k == "engineMode") p.engineMode = static_cast<EngineMode>(std::clamp(asInt(), 0, 3));
+        else if (k == "engineMode") {
+            p.engineMode = static_cast<EngineMode>(std::clamp(asInt(), 0, 3));
+#ifndef SPATIALSTAGE_INTERNAL_AB_BENCH
+            if (p.engineMode == EngineMode::EaryRef) p.engineMode = EngineMode::WideStage71OBR;
+#endif
+        }
         else if (k == "roomProfile") p.roomProfile = static_cast<RoomProfile>(std::clamp(asInt(), 0, 2));
         else if (k == "latencyMode") p.latencyMode = static_cast<LatencyMode>(std::clamp(asInt(), 0, 2));
         else if (k == "inputOverride") p.inputOverride = static_cast<InputOverride>(std::clamp(asInt(), 0, 2));
