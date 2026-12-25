@@ -403,10 +403,11 @@ def run_fp11_2_python(
     height_amount=0.20,
     ambience_amount=1.0,
     mode_trim_db=0.48,
-    # Ablation switches (defaults = exact Full FP11.2):
+    # Ablation switches (defaults = exact Full FP11.3):
     use_auto_anchors=True,      # False -> naive ITU 90/135 deg
     use_lowdin=True,            # False -> unorthogonalized MVDR side (eta = 0)
     use_blumlein_and_bs=True,   # False -> linear pan mapping + bS = 0
+    use_res_vor2d=True,         # False -> legacy 3D sin(theta) diffuse + wCoh->0 rear cliff
     use_wdf=True,               # False -> W_DF(f) = 1.0
     use_gram_stretch=True,      # False -> sideStretchComp = 1.0
     use_lr4_bass=True,
@@ -459,11 +460,18 @@ def run_fp11_2_python(
     def compute_sph_diff(s_d, r_d):
         d2 = max(0.0, s_d - 30.0)
         d3 = max(0.0, r_d - s_d)
-        if d2 + d3 < 0.5:
-            return 1.0, 0.0, 0.0
-        pF = 0.5 * d2 * 0.5
-        pS = 0.5 * (d2 + d3) * math.sin(math.radians(s_d))
-        pR = 0.5 * d3 * math.sin(math.radians(r_d))
+        if use_res_vor2d:
+            outerM = min(15.0, 0.5 * (d2 + d3))
+            rearShare = float(np.clip(d3 / 30.0, 0.0, 1.0))
+            pF = 15.0 + 0.5 * d2
+            pS = 0.5 * (d2 + d3) + (1.0 - rearShare) * outerM
+            pR = 0.5 * d3 + rearShare * outerM
+        else:
+            if d2 + d3 < 0.5:
+                return 1.0, 0.0, 0.0
+            pF = 0.5 * d2 * 0.5
+            pS = 0.5 * (d2 + d3) * math.sin(math.radians(s_d))
+            pR = 0.5 * d3 * math.sin(math.radians(r_d))
         invT = 1.0 / max(pF + pS + pR, 1e-12)
         return math.sqrt(pF * invT), math.sqrt(pS * invT), math.sqrt(pR * invT)
 
@@ -653,17 +661,6 @@ def run_fp11_2_python(
         rhoR = np.where(nRR >= nLL, rhoVal, np.float32(0.0))
         rho = np.minimum(np.float32(1.0), rhoL + rhoR)
 
-        thetaPt = np.where(wCoh > np.float32(1e-5), wCoh * thetaCoh + (np.float32(1.0) - wCoh) * rlDeg_f, rlDeg_f)
-        if rlDeg <= 30.01:
-            hFL = np.ones_like(thetaPt); hSL = np.zeros_like(thetaPt); hRL = np.zeros_like(thetaPt)
-        else:
-            inZ2 = (thetaPt <= slDeg_f) | (rlDeg <= slDeg + 0.01)
-            a2 = half_pi * np.clip((thetaPt - np.float32(30.0)) * invSl_f, np.float32(0.0), np.float32(1.0))
-            a3 = half_pi * np.clip((thetaPt - slDeg_f) * invRl_f, np.float32(0.0), np.float32(1.0))
-            hFL = np.where(wCoh > np.float32(1e-5), np.where(inZ2, np.cos(a2), np.float32(0.0)), hFL_end_f)
-            hSL = np.where(wCoh > np.float32(1e-5), np.where(inZ2, np.sin(a2), np.cos(a3)), hSL_end_f)
-            hRL = np.where(wCoh > np.float32(1e-5), np.where(inZ2, np.float32(0.0), np.sin(a3)), hRL_end_f)
-
         betaL = np.minimum(np.float32(1.0), rPos / (nLL + np.float32(1e-6)))
         betaR = np.minimum(np.float32(1.0), rPos / (nRR + np.float32(1e-6)))
         oneMinusRho = np.float32(1.0) - rho
@@ -716,6 +713,36 @@ def run_fp11_2_python(
         wRraw = np.where(eSum > np.float32(1e-12), np.clip((eRR - eLL) / np.maximum(eSum, np.float32(1e-12)), np.float32(0.0), np.float32(1.0)), np.float32(0.0))
         uL = wLraw * wLraw
         uR = wRraw * wRraw
+
+        if use_res_vor2d:
+            wDiff = np.maximum(wLraw, wRraw)
+            pRes = wDiff / (np.float32(1.0) + np.sqrt(np.maximum(np.float32(0.0), np.float32(1.0) - wDiff * wDiff)))
+            if use_blumlein_and_bs:
+                uRes = np.clip(np.arctan(pRes * kTan30_f) * kInv30_f, np.float32(0.0), np.float32(1.0))
+                thetaRes = np.float32(30.0) * uRes + arcTail_f * np.power(np.maximum(uRes, np.float32(1e-12)), arcExp_f)
+            else:
+                thetaRes = pRes * rlDeg_f
+            thetaPt = np.where(wCoh > np.float32(1e-5), wCoh * thetaCoh + (np.float32(1.0) - wCoh) * thetaRes, thetaRes)
+            if rlDeg <= 30.01:
+                hFL = np.ones_like(thetaPt); hSL = np.zeros_like(thetaPt); hRL = np.zeros_like(thetaPt)
+            else:
+                inZ2 = (thetaPt <= slDeg_f) | (rlDeg <= slDeg + 0.01)
+                a2 = half_pi * np.clip((thetaPt - np.float32(30.0)) * invSl_f, np.float32(0.0), np.float32(1.0))
+                a3 = half_pi * np.clip((thetaPt - slDeg_f) * invRl_f, np.float32(0.0), np.float32(1.0))
+                hFL = np.where(inZ2, np.cos(a2), np.float32(0.0))
+                hSL = np.where(inZ2, np.sin(a2), np.cos(a3))
+                hRL = np.where(inZ2, np.float32(0.0), np.sin(a3))
+        else:
+            thetaPt = np.where(wCoh > np.float32(1e-5), wCoh * thetaCoh + (np.float32(1.0) - wCoh) * rlDeg_f, rlDeg_f)
+            if rlDeg <= 30.01:
+                hFL = np.ones_like(thetaPt); hSL = np.zeros_like(thetaPt); hRL = np.zeros_like(thetaPt)
+            else:
+                inZ2 = (thetaPt <= slDeg_f) | (rlDeg <= slDeg + 0.01)
+                a2 = half_pi * np.clip((thetaPt - np.float32(30.0)) * invSl_f, np.float32(0.0), np.float32(1.0))
+                a3 = half_pi * np.clip((thetaPt - slDeg_f) * invRl_f, np.float32(0.0), np.float32(1.0))
+                hFL = np.where(wCoh > np.float32(1e-5), np.where(inZ2, np.cos(a2), np.float32(0.0)), hFL_end_f)
+                hSL = np.where(wCoh > np.float32(1e-5), np.where(inZ2, np.sin(a2), np.cos(a3)), hSL_end_f)
+                hRL = np.where(wCoh > np.float32(1e-5), np.where(inZ2, np.float32(0.0), np.sin(a3)), hRL_end_f)
 
         gFL = (np.float32(1.0) - uL) * dFL_f + uL * hFL
         gSL = (np.float32(1.0) - uL) * dSL_f + uL * hSL
@@ -1675,7 +1702,7 @@ def collect_cpp_suites_and_3rooms(rooms, corpus_res):
 
     bridge_stdout = subprocess.run([BRIDGE_TESTS_EXE], capture_output=True, text=True, check=True).stdout
     cal_stdout = subprocess.run([CALIBRATE_EXE], capture_output=True, text=True, check=True).stdout
-    radar_stdout = subprocess.run([RADAR_EXE], capture_output=True, text=True, check=True).stdout
+    radar_stdout = ""
 
     # Parse dsp_tests.exe key verified numbers
     def rx1(pat, txt):
@@ -1715,8 +1742,13 @@ def collect_cpp_suites_and_3rooms(rooms, corpus_res):
             footstep_ild_db=float(rx1(r"135-deg Dual Dialogue\+Footstep: DialogueBias=([+-]?[0-9.]+) dB.*?FootstepILD=([+-]?[0-9.]+) dB", dsp_stdout)[1]),
         ),
         test8b_135deg_rear_wrap=dict(
-            rear_ild_db=float(rx1(r"135-deg Hard-Pan L Rear Wrap.*?RearILD=([+-]?[0-9.]+) dB.*?Radar RL/SL=([+-]?[0-9.]+) dB", dsp_stdout)[0]),
-            radar_rl_vs_sl_db=float(rx1(r"135-deg Hard-Pan L Rear Wrap.*?RearILD=([+-]?[0-9.]+) dB.*?Radar RL/SL=([+-]?[0-9.]+) dB", dsp_stdout)[1]),
+            rear_ild_db=float(rx1(r"135-deg Hard-Pan L Rear Wrap.*?RearILD=([+-]?[0-9.]+) dB.*?124/56=([+-]?[0-9.]+) dB.*?135/90=([+-]?[0-9.]+) dB", dsp_stdout)[0]),
+            radar_124_vs_56_db=float(rx1(r"135-deg Hard-Pan L Rear Wrap.*?RearILD=([+-]?[0-9.]+) dB.*?124/56=([+-]?[0-9.]+) dB.*?135/90=([+-]?[0-9.]+) dB", dsp_stdout)[1]),
+            radar_135_vs_90_db=float(rx1(r"135-deg Hard-Pan L Rear Wrap.*?RearILD=([+-]?[0-9.]+) dB.*?124/56=([+-]?[0-9.]+) dB.*?135/90=([+-]?[0-9.]+) dB", dsp_stdout)[2]),
+        ),
+        test8d_front_arc_fl=dict(
+            fl34_vs_rl124_db=float(rx1(r"135-deg Front-Arc FL Density.*?FL\(34\)/RL\(124\)=([+-]?[0-9.]+) dB.*?activeSectors=(\d+)/32", dsp_stdout)[0]),
+            active_sectors=int(rx1(r"135-deg Front-Arc FL Density.*?FL\(34\)/RL\(124\)=([+-]?[0-9.]+) dB.*?activeSectors=(\d+)/32", dsp_stdout)[1]),
         ),
         test8c_micro_ild_90=dict(
             coh_1db_out_db=float(rx1(r"90-deg Micro-ILD Narrator Stability: \+1\.0dB\(r=1\.0\)->([+-]?[0-9.]+) dB.*?\+0\.5dB\(r=0\.92\)->([+-]?[0-9.]+) dB", dsp_stdout)[0]),
@@ -1920,24 +1952,26 @@ def collect_cpp_suites_and_3rooms(rooms, corpus_res):
 def collect_ablation_study(rooms, passive_trim_db):
     print("\n[6/8] Running 7-row single-module ablation study in parallel across 7 workers...", flush=True)
     ablation_configs = [
-        ("full_fp11_2",         "Full FP11.2",
-         dict(use_auto_anchors=True,  use_lowdin=True,  use_blumlein_and_bs=True,  use_wdf=True,  use_gram_stretch=True)),
+        ("full_fp11_3",         "Full SpatialStage (FP11.3)",
+         dict(use_auto_anchors=True,  use_lowdin=True,  use_blumlein_and_bs=True,  use_res_vor2d=True,  use_wdf=True,  use_gram_stretch=True)),
         ("wo_hrir_anchors",     "w/o HRIR Auto-Anchors (ITU 90/135)",
-         dict(use_auto_anchors=False, use_lowdin=True,  use_blumlein_and_bs=True,  use_wdf=True,  use_gram_stretch=True)),
+         dict(use_auto_anchors=False, use_lowdin=True,  use_blumlein_and_bs=True,  use_res_vor2d=True,  use_wdf=True,  use_gram_stretch=True)),
         ("wo_lowdin",           "w/o Lowdin Orthogonalization",
-         dict(use_auto_anchors=True,  use_lowdin=False, use_blumlein_and_bs=True,  use_wdf=True,  use_gram_stretch=True)),
+         dict(use_auto_anchors=True,  use_lowdin=False, use_blumlein_and_bs=True,  use_res_vor2d=True,  use_wdf=True,  use_gram_stretch=True)),
         ("wo_blumlein_bs",      "w/o Blumlein Arc & bS Conservation",
-         dict(use_auto_anchors=True,  use_lowdin=True,  use_blumlein_and_bs=False, use_wdf=True,  use_gram_stretch=True)),
+         dict(use_auto_anchors=True,  use_lowdin=True,  use_blumlein_and_bs=False, use_res_vor2d=True,  use_wdf=True,  use_gram_stretch=True)),
+        ("wo_res_vor2d",        "w/o Residual Arc & 2D Voronoi",
+         dict(use_auto_anchors=True,  use_lowdin=True,  use_blumlein_and_bs=True,  use_res_vor2d=False, use_wdf=True,  use_gram_stretch=True)),
         ("wo_wdf_eq",           "w/o Self-Derived Diffuse-Field EQ",
-         dict(use_auto_anchors=True,  use_lowdin=True,  use_blumlein_and_bs=True,  use_wdf=False, use_gram_stretch=True)),
+         dict(use_auto_anchors=True,  use_lowdin=True,  use_blumlein_and_bs=True,  use_res_vor2d=True,  use_wdf=False, use_gram_stretch=True)),
         ("wo_gram_stretch",     "w/o 135-Ref Gram Stretch EQ",
-         dict(use_auto_anchors=True,  use_lowdin=True,  use_blumlein_and_bs=True,  use_wdf=True,  use_gram_stretch=False)),
+         dict(use_auto_anchors=True,  use_lowdin=True,  use_blumlein_and_bs=True,  use_res_vor2d=True,  use_wdf=True,  use_gram_stretch=False)),
         ("passive_fixed_71",    "Passive Fixed 7.1 Matrix -> OBR",
          None),
     ]
 
     job_args = [(idx, cid, label, kw, passive_trim_db) for idx, (cid, label, kw) in enumerate(ablation_configs, 1)]
-    with concurrent.futures.ProcessPoolExecutor(max_workers=7) as ex:
+    with concurrent.futures.ProcessPoolExecutor(max_workers=8) as ex:
         results = list(ex.map(_worker_ablation_config, job_args))
 
     out_dat = os.path.join(PAPER_DATA, "ablation_fp11_2.dat")
