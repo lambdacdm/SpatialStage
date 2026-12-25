@@ -14,8 +14,10 @@ option(SPATIALSTAGE_INTERNAL_AB_BENCH "Include optional local reference A/B benc
 if(MSVC)
     add_compile_options(/utf-8 /MP)
     add_compile_definitions(_USE_MATH_DEFINES NOMINMAX WIN32_LEAN_AND_MEAN)
-    # Match MSVC /utf-8 Chinese /showIncludes output so Ninja tracks header dependencies cleanly!
-    set(CMAKE_CL_SHOWINCLUDES_PREFIX "注意: 包含文件:  " CACHE STRING "" FORCE)
+    # Match MSVC /utf-8 Chinese /showIncludes output on zh-CN hosts without overriding English CI hosts
+    if(NOT CMAKE_CL_SHOWINCLUDES_PREFIX MATCHES "^Note:")
+        set(CMAKE_CL_SHOWINCLUDES_PREFIX "注意: 包含文件:  " CACHE STRING "" FORCE)
+    endif()
 endif()
 
 include(cmake/obr.cmake)

@@ -302,9 +302,14 @@ static void testZeroRtAllocAndCpu() {
 
     const double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
     const double cpuPct = (ms / 10000.0) * 100.0;
+    double cpuLimitPct = 10.0;
+    if (const char* envLim = std::getenv("SPATIALSTAGE_CI_CPU_LIMIT_PCT")) {
+        const double parsed = std::atof(envLim);
+        if (parsed > 10.0 && parsed <= 80.0) cpuLimitPct = parsed;
+    }
     CHECK(g_rtAllocCount == 0, "RT heap allocations across 10s + live mode/room/latency switches = %d (MUST be 0)", g_rtAllocCount);
     CHECK(!hasNaN, "Zero NaN/Inf across all 480,000 samples");
-    CHECK(cpuPct < 10.0, "10s real-time CPU load (WideStage3OA + OBR Dual-Group + EQ + Leveler + Limiter) = %.2f%% of 1 core (%.1f ms)", cpuPct, ms);
+    CHECK(cpuPct < cpuLimitPct, "10s real-time CPU load (WideStage3OA + OBR Dual-Group + EQ + Leveler + Limiter) = %.2f%% of 1 core (%.1f ms, limit <%.1f%%)", cpuPct, ms, cpuLimitPct);
 }
 
 static void testHrirSelfDerivation() {

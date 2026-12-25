@@ -30,13 +30,21 @@ if (-not (Test-Path (Join-Path $OarDir ".git"))) {
     Write-Host "[2/2] third_party/oar already present; checking patch state..."
 }
 
-# Apply patch idempotently (skip if already applied)
-git -C $OarDir apply --reverse --check $PatchFile 2>$null
-if ($LASTEXITCODE -eq 0) {
+# Apply patch idempotently (safe under PowerShell 5.1 & pwsh 7 with ErrorActionPreference=Stop)
+$prevEap = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
+git -C $OarDir apply --reverse --check $PatchFile 2>&1 | Out-Null
+$patchAlreadyApplied = ($LASTEXITCODE -eq 0)
+$ErrorActionPreference = $prevEap
+
+if ($patchAlreadyApplied) {
     Write-Host "      patches/oar-msvc-3oa.patch is already applied."
 } else {
     Write-Host "      Applying patches/oar-msvc-3oa.patch..."
-    git -C $OarDir apply $PatchFile
+    git -C $OarDir apply --ignore-space-change $PatchFile
+    if ($LASTEXITCODE -ne 0) {
+        throw "Failed to apply $PatchFile"
+    }
 }
 
 Write-Host "`nDone! Now build from a Visual Studio 2022 x64 Developer Command Prompt:"

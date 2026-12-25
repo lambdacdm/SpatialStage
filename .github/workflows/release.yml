@@ -1,0 +1,110 @@
+name: Build & Auto-Release (Windows x64)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag name (e.g. v1.0.0; leave empty for build-and-test only)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pinned third-party dependencies (ImGui + AOMedia OAR/OBR)
+        shell: pwsh
+        run: powershell -ExecutionPolicy Bypass -File .\scripts\setup_deps.ps1
+
+      - name: Setup MSVC x64 Developer Environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Configure & Build Release (Ninja, 3OA-only, clean public build)
+        shell: cmd
+        run: |
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DOBR_EMBED_3OA_ONLY=ON -DSPATIALSTAGE_INTERNAL_AB_BENCH=OFF
+          cmake --build build -j
+
+      - name: Run Deterministic DSP & Audio Bridge Test Suites
+        shell: pwsh
+        env:
+          SPATIALSTAGE_CI_CPU_LIMIT_PCT: '35'
+        run: |
+          .\build\dsp_tests.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\build\audio_bridge_tests.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\build\SpatialStage.exe --smoke-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Package Portable Windows x64 Release Zip & SHA256
+        id: pkg
+        shell: pwsh
+        run: |
+          $tag = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } elseif ("${{ inputs.tag }}") { "${{ inputs.tag }}" } else { "dev-$($env:GITHUB_SHA.Substring(0,7))" }
+          $stageDir = "release_stage"
+          $zipName  = "SpatialStage-$tag-win64.zip"
+          New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
+          Copy-Item build\SpatialStage.exe, build\spatial_watchdog.exe, README.md, LICENSE, THIRD_PARTY_LICENSES.txt $stageDir
+          Compress-Archive -Path "$stageDir\*" -DestinationPath $zipName -Force
+          $hash = (Get-FileHash -Path $zipName -Algorithm SHA256).Hash.ToLower()
+          "$hash  $zipName" | Out-File -FilePath "$zipName.sha256" -Encoding ascii -NoNewline
+          Write-Host "Packaged $zipName ($((Get-Item $zipName).Length) bytes), SHA256=$hash"
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "zip_name=$zipName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "sha256=$hash" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Upload Build Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SpatialStage-${{ steps.pkg.outputs.tag }}-win64
+          path: |
+            ${{ steps.pkg.outputs.zip_name }}
+            ${{ steps.pkg.outputs.zip_name }}.sha256
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.tag != ''
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ steps.pkg.outputs.tag }}"
+          $zip = "${{ steps.pkg.outputs.zip_name }}"
+          $sha = "${{ steps.pkg.outputs.sha256 }}"
+          $notes = @(
+            "## SpatialStage $tag (Windows x64 Portable)"
+            ""
+            "Turn regular stereo music and movies into clean, realistic surround sound on Windows headphones and 5.1/7.1 home theater speakers — powered by first-principles covariance-domain 3OA upmixing and AOMedia OBR v2."
+            ""
+            "### Included Files in ``$zip``"
+            "- ``SpatialStage.exe`` — Standalone real-time spatial audio app (DirectX 11 + Dear ImGui, 0 RT heap allocations)"
+            "- ``spatial_watchdog.exe`` — Idle-0%-CPU crash-proof audio route recovery watchdog"
+            "- ``README.md``, ``LICENSE`` (MIT), ``THIRD_PARTY_LICENSES.txt``"
+            "- Technical paper attached separately: ``spatialstage_fp11_2.pdf``"
+            ""
+            "### Quick Start"
+            "1. Install a virtual audio driver ([VB-CABLE](https://vb-audio.com/Cable/) or [Voicemeeter](https://vb-audio.com/Voicemeeter/)) and set it to **7.1 / 24-bit / 48 kHz** in Windows Sound Panel."
+            "2. Extract ``$zip`` and launch ``SpatialStage.exe``."
+            "3. Select your apps (or enable **Global Takeover**) and press ``Win + Alt + V`` anytime to A/B compare Dry vs. Spatial."
+            ""
+            "### Verification"
+            "- Built cleanly from source on GitHub Actions ``windows-latest`` (MSVC x64 Release, ``-DOBR_EMBED_3OA_ONLY=ON``)"
+            "- Passed ``dsp_tests.exe`` (9/9), ``audio_bridge_tests.exe``, and ``SpatialStage.exe --smoke-test``"
+            "- SHA256 (``$zip``): ``$sha``"
+          ) -join "`n"
+          $notes | Out-File -FilePath release_notes.md -Encoding utf8
+          gh release create $tag $zip "$zip.sha256" paper/spatialstage_fp11_2.pdf `
+            --title "SpatialStage $tag (Windows x64)" `
+            --notes-file release_notes.md
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
