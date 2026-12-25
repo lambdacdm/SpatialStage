@@ -50,7 +50,8 @@ bool Obr3OAPool::buildDecoder(int idx, const char* assetPrefix) {
     // Layer-3 Renderer-Only HRIR Physical Self-Derivation (computed ONCE at prepare(), zero retained RAM!)
     {
         RoomHrirCal& cal = roomCal_[idx];
-        cal.autoWingDeg = 53.0f;
+        cal.autoSideDeg = 58.0f;
+        cal.autoRearDeg = 120.0f;
         for (int i = 0; i < RoomHrirCal::kCalBins; ++i) cal.wDf[i] = 1.0f;
         for (int p = 0; p < kNumSH; ++p)
             for (int q = 0; q < kNumSH; ++q)
@@ -89,47 +90,158 @@ bool Obr3OAPool::buildDecoder(int idx, const char* assetPrefix) {
                 else { re = sp[static_cast<size_t>(2 * k)]; im = sp[static_cast<size_t>(2 * k + 1)]; }
             };
 
-            // 1. Auto-derived Maximum-ILD Wing Azimuth in [45..75 deg] over 300-3000 Hz
-            constexpr float kDeg2Rad = 3.14159265358979323846f / 180.0f;
+            // 1. Auto-derived KU100 Lateral & Rear Sweetspot Azimuths (sample-rate invariant 44.1/48/96 kHz!):
+            //    - autoSideDeg in [50..80 deg]: argmax ILD(1-8k, pink) * |ITD|   (~58-61 deg, avoids 90 deg crater!)
+            //    - autoRearDeg in [105..145 deg]: argmax ILD(1-8k) * |ITD| * FB_diff (~120-122 deg, avoids 135 deg ITD cliff!)
+            constexpr float kDeg2Rad    = 3.14159265358979323846f / 180.0f;
             constexpr float kSqrt3Over2 = 0.86602540378443864676f;
             constexpr float kSqrt5Over8 = 0.79056941504209483300f;
             constexpr float kSqrt3Over8 = 0.61237243569579452455f;
-            const int k300  = std::clamp(static_cast<int>(std::ceil(300.0 / binHz)), 1, halfH - 1);
+            const int k300  = std::clamp(static_cast<int>(std::ceil(300.0  / binHz)), 1, halfH - 1);
+            const int k2500 = std::clamp(static_cast<int>(std::floor(2500.0 / binHz)), k300, halfH - 1);
             const int k3000 = std::clamp(static_cast<int>(std::floor(3000.0 / binHz)), k300, halfH - 1);
+            const int k1000 = std::clamp(static_cast<int>(std::ceil(1000.0 / binHz)), 1, halfH - 1);
+            const int k8000 = std::clamp(static_cast<int>(std::floor(8000.0 / binHz)), k1000, halfH - 1);
 
-            double bestIld = -1.0;
-            float bestAz = 53.0f;
             static constexpr int kHorizQ[10] = { 0, 1, 3, 4, 6, 8, 9, 11, 13, 15 };
-            for (int deg = 45; deg <= 75; ++deg) {
-                const float az = static_cast<float>(deg) * kDeg2Rad;
+            auto fillHorizY = [&](float deg, double y[10]) {
+                const float az = deg * kDeg2Rad;
                 const float s1 = std::sin(az), c1 = std::cos(az);
                 const float s2 = std::sin(2.0f * az), c2 = std::cos(2.0f * az);
                 const float s3 = std::sin(3.0f * az), c3 = std::cos(3.0f * az);
-                const float y[10] = {
-                    1.0f, s1, c1, kSqrt3Over2 * s2, -0.5f, kSqrt3Over2 * c2,
-                    kSqrt5Over8 * s3, -kSqrt3Over8 * s1, -kSqrt3Over8 * c1, kSqrt5Over8 * c3
-                };
-                double pL = 0.0, pR = 0.0;
-                for (int k = k300; k <= k3000; ++k) {
-                    double lRe = 0.0, lIm = 0.0, rRe = 0.0, rIm = 0.0;
-                    for (int hi = 0; hi < 10; ++hi) {
-                        const size_t q = static_cast<size_t>(kHorizQ[hi]);
-                        float hrL, hiL, hrR, hiR;
-                        getBin(specHL[q], k, hrL, hiL);
-                        getBin(specHR[q], k, hrR, hiR);
-                        lRe += y[hi] * hrL; lIm += y[hi] * hiL;
-                        rRe += y[hi] * hrR; rIm += y[hi] * hiR;
-                    }
-                    pL += lRe * lRe + lIm * lIm;
-                    pR += rRe * rRe + rIm * rIm;
+                y[0] = 1.0; y[1] = s1; y[2] = c1;
+                y[3] = kSqrt3Over2 * s2; y[4] = -0.5; y[5] = kSqrt3Over2 * c2;
+                y[6] = kSqrt5Over8 * s3; y[7] = -kSqrt3Over8 * s1;
+                y[8] = -kSqrt3Over8 * c1; y[9] = kSqrt5Over8 * c3;
+            };
+            auto eval10 = [](const double M[10][10], const double y[10]) -> double {
+                double acc = 0.0;
+                for (int p = 0; p < 10; ++p) {
+                    double row = 0.0;
+                    for (int q = 0; q < 10; ++q) row += M[p][q] * y[q];
+                    acc += y[p] * row;
                 }
-                const double ild = std::abs(10.0 * std::log10((pL + 1e-20) / (pR + 1e-20)));
-                if (ild > bestIld) {
-                    bestIld = ild;
-                    bestAz = static_cast<float>(deg);
+                return std::max(acc, 0.0);
+            };
+
+            // Precompute 10x10 horizontal SH Gram matrices for pink 1-8 kHz ILD & 8 log bands in 4-12 kHz FB_diff (<0.05 ms!)
+            double gHiL[10][10] = {}, gHiR[10][10] = {};
+            for (int k = k1000; k <= k8000; ++k) {
+                const double wt = 1.0 / std::max(static_cast<double>(k) * binHz, 1000.0);
+                double lRe[10], lIm[10], rRe[10], rIm[10];
+                for (int hi = 0; hi < 10; ++hi) {
+                    float rl, il, rr, ir;
+                    getBin(specHL[static_cast<size_t>(kHorizQ[hi])], k, rl, il);
+                    getBin(specHR[static_cast<size_t>(kHorizQ[hi])], k, rr, ir);
+                    lRe[hi] = rl; lIm[hi] = il; rRe[hi] = rr; rIm[hi] = ir;
+                }
+                for (int p = 0; p < 10; ++p) {
+                    for (int q = p; q < 10; ++q) {
+                        gHiL[p][q] += wt * (lRe[p] * lRe[q] + lIm[p] * lIm[q]);
+                        gHiR[p][q] += wt * (rRe[p] * rRe[q] + rIm[p] * rIm[q]);
+                    }
                 }
             }
-            if (bestIld > 0.5) cal.autoWingDeg = bestAz;
+            for (int p = 0; p < 10; ++p)
+                for (int q = 0; q < p; ++q) { gHiL[p][q] = gHiL[q][p]; gHiR[p][q] = gHiR[q][p]; }
+
+            constexpr int kNumFbBands = 8;
+            double gFbL[kNumFbBands][10][10] = {};
+            const double fbRatio = std::pow(12000.0 / 4000.0, 1.0 / static_cast<double>(kNumFbBands));
+            for (int b = 0; b < kNumFbBands; ++b) {
+                const double fLo = 4000.0 * std::pow(fbRatio, static_cast<double>(b));
+                const double fHi = fLo * fbRatio;
+                const int bLo = std::clamp(static_cast<int>(std::ceil(fLo / binHz)), 1, halfH - 1);
+                const int bHi = std::clamp(static_cast<int>(std::floor(fHi / binHz)), bLo, halfH - 1);
+                for (int k = bLo; k <= bHi; ++k) {
+                    double lRe[10], lIm[10];
+                    for (int hi = 0; hi < 10; ++hi) {
+                        float rl, il;
+                        getBin(specHL[static_cast<size_t>(kHorizQ[hi])], k, rl, il);
+                        lRe[hi] = rl; lIm[hi] = il;
+                    }
+                    for (int p = 0; p < 10; ++p)
+                        for (int q = p; q < 10; ++q)
+                            gFbL[b][p][q] += lRe[p] * lRe[q] + lIm[p] * lIm[q];
+                }
+                for (int p = 0; p < 10; ++p)
+                    for (int q = 0; q < p; ++q) gFbL[b][p][q] = gFbL[b][q][p];
+            }
+
+            // Parabolic sub-sample bandlimited (300-2500 Hz) ITD helper (sample-rate invariant!)
+            const int maxLag = std::min(nHrir / 4, static_cast<int>(std::round(0.00125 * static_cast<double>(sampleRate_))));
+            std::vector<float> xSpec(static_cast<size_t>(nHrir), 0.0f);
+            std::vector<float> xCorr(static_cast<size_t>(nHrir), 0.0f);
+            auto measureAbsItdMs = [&](const double y[10]) -> double {
+                std::fill(xSpec.begin(), xSpec.end(), 0.0f);
+                for (int k = k300; k <= k2500; ++k) {
+                    double lRe = 0.0, lIm = 0.0, rRe = 0.0, rIm = 0.0;
+                    for (int hi = 0; hi < 10; ++hi) {
+                        float rl, il, rr, ir;
+                        getBin(specHL[static_cast<size_t>(kHorizQ[hi])], k, rl, il);
+                        getBin(specHR[static_cast<size_t>(kHorizQ[hi])], k, rr, ir);
+                        lRe += y[hi] * rl; lIm += y[hi] * il;
+                        rRe += y[hi] * rr; rIm += y[hi] * ir;
+                    }
+                    xSpec[static_cast<size_t>(2 * k)]     = static_cast<float>(lRe * rRe + lIm * rIm);
+                    xSpec[static_cast<size_t>(2 * k + 1)] = static_cast<float>(lIm * rRe - lRe * rIm);
+                }
+                hfft.inverse(xSpec.data(), xCorr.data());
+                auto atLag = [&](int lag) -> double {
+                    const int idx = (lag < 0) ? (nHrir + lag) : lag;
+                    return static_cast<double>(xCorr[static_cast<size_t>(idx)]);
+                };
+                int bestLag = 0;
+                double bestVal = -1e30;
+                for (int lag = -maxLag; lag <= maxLag; ++lag) {
+                    const double v = atLag(lag);
+                    if (v > bestVal) { bestVal = v; bestLag = lag; }
+                }
+                double subLag = static_cast<double>(bestLag);
+                if (bestLag > -maxLag && bestLag < maxLag) {
+                    const double yM = atLag(bestLag - 1), y0 = atLag(bestLag), yP = atLag(bestLag + 1);
+                    const double d = yM - 2.0 * y0 + yP;
+                    if (std::abs(d) > 1e-18) subLag += std::clamp(0.5 * (yM - yP) / d, -0.5, 0.5);
+                }
+                return std::abs(subLag) * (1000.0 / static_cast<double>(sampleRate_));
+            };
+
+            double bestSideScore = -1.0;
+            float bestSideDeg = 58.0f;
+            for (int deg = 50; deg <= 80; ++deg) {
+                double y[10];
+                fillHorizY(static_cast<float>(deg), y);
+                const double ild = 10.0 * std::log10((eval10(gHiL, y) + 1e-20) / (eval10(gHiR, y) + 1e-20));
+                const double itdMs = measureAbsItdMs(y);
+                const double score = std::max(0.0, ild) * itdMs;
+                if (score > bestSideScore) {
+                    bestSideScore = score;
+                    bestSideDeg = static_cast<float>(deg);
+                }
+            }
+            if (bestSideScore > 0.1) cal.autoSideDeg = bestSideDeg;
+
+            double bestRearScore = -1.0;
+            float bestRearDeg = 120.0f;
+            for (int deg = 105; deg <= 145; ++deg) {
+                double y[10], yMir[10];
+                fillHorizY(static_cast<float>(deg), y);
+                fillHorizY(static_cast<float>(180 - deg), yMir);
+                const double ild = 10.0 * std::log10((eval10(gHiL, y) + 1e-20) / (eval10(gHiR, y) + 1e-20));
+                const double itdMs = measureAbsItdMs(y);
+                double fbSq = 0.0;
+                for (int b = 0; b < kNumFbBands; ++b) {
+                    const double dB = 10.0 * std::log10((eval10(gFbL[b], y) + 1e-20) / (eval10(gFbL[b], yMir) + 1e-20));
+                    fbSq += dB * dB;
+                }
+                const double fbRms = std::sqrt(fbSq / static_cast<double>(kNumFbBands));
+                const double score = std::max(0.0, ild) * itdMs * fbRms;
+                if (score > bestRearScore) {
+                    bestRearScore = score;
+                    bestRearDeg = static_cast<float>(deg);
+                }
+            }
+            if (bestRearScore > 0.1) cal.autoRearDeg = bestRearDeg;
 
             // 2. Exact SN3D 3OA Isotropic Diffuse-Field Power Spectrum P_DF(f)
             static constexpr double kInv2n1[kNumSH] = {

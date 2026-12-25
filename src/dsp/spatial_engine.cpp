@@ -328,11 +328,9 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
                 subR = loDelR_.data();
             }
             upm.process(feedL, feedR, shAmbPtrs_.data(), shDirPtrs_.data(), kBlockSize, p, radar16, /*applyObrEq=*/false);
-            const float ambTrimDbHt = upm.lastAmbTrimDb();
-            const float htAmbGain = std::pow(10.0f, ambTrimDbHt / 20.0f);
             // Recombine shAmb + shDir into shAmb for speaker decoding
             for (int q = 0; q < 16; ++q) {
-                for (int i = 0; i < kBlockSize; ++i) shAmb_[q][i] = (shAmb_[q][i] + shDir_[q][i]) * htAmbGain;
+                for (int i = 0; i < kBlockSize; ++i) shAmb_[q][i] += shDir_[q][i];
             }
             obrPool_.decode3OAToSpeakers(shAmbPtrs_.data(), subL, subR,
                                          outCh, nOut, kBlockSize, p.lfeTrimMinus10Db);
@@ -452,31 +450,15 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
 
         upm.processToWin71(feedL, feedR, earyWin8Ptrs_.data(), kBlockSize, p, radar16);
 
-        const float ambTrimDb71 = upm.lastAmbTrimDb();
         if (p.bassBypassEnabled) {
             // Re-inject delay-matched LR4 mono sub-bass cleanly onto Center (exact 1/sqrt(2) Parseval lock
-            // with Pure-FP9 >100 Hz Center, eliminating the +3.01 dB FL+FR mono crossover step!).
-            const float lk = std::clamp(p.leakCenter, 0.0f, 1.5f);
-            float cG = 1.0f / std::sqrt(1.0f + 2.0f * lk);
-            float sG = std::sqrt(lk) * cG;
-            if (lk > 1e-4f) {
-                float shC0[16], shFL0[16], shFR0[16];
-                WideStage3OAUpmixer::computeHorizontalSH3(0.0f, shC0);
-                WideStage3OAUpmixer::computeHorizontalSH3( 30.0f * 0.0174532925f, shFL0);
-                WideStage3OAUpmixer::computeHorizontalSH3(-30.0f * 0.0174532925f, shFR0);
-                double sumC = 0.0;
-                for (int q = 0; q < 16; ++q) {
-                    const float y = cG * shC0[q] + sG * (shFL0[q] + shFR0[q]);
-                    sumC += static_cast<double>(y) * y;
-                }
-                const float normC = (sumC > 1e-12) ? static_cast<float>(std::sqrt(4.0 / sumC)) : 1.0f;
-                cG *= normC;
-                sG *= normC;
-            }
-            const float subScale = 0.7071067811865475f * std::pow(10.0f, std::clamp(-ambTrimDb71, -2.0f, 2.0f) / 20.0f);
+            // with FP11.2 >100 Hz Center, eliminating the +3.01 dB FL+FR mono crossover step).
+            float cG, sG;
+            WideStage3OAUpmixer::computeCenterBloomWeights(p.leakCenter, cG, sG);
+            constexpr float kSubAlign = 0.7071067811865475f;
             double subSq = 0.0;
             for (int i = 0; i < kBlockSize; ++i) {
-                const float subMono = (loDelL_[i] + loDelR_[i]) * subScale;
+                const float subMono = (loDelL_[i] + loDelR_[i]) * kSubAlign;
                 subSq += double(subMono) * subMono;
                 earyWin8_[2][i] += subMono * cG;
                 if (sG > 1e-6f) {
@@ -498,7 +480,7 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
         obrPool_.encodeWindowsSurroundTo3OA(earyWin8Ptrs_.data(), 8, false,
                                             shAmbPtrs_.data(), kBlockSize);
         obrPool_.decode3OA(p.roomProfile, shAmbPtrs_.data(), wetL_.data(), wetR_.data(), false);
-        trimDb += modeTrimDb_[static_cast<int>(EngineMode::WideStage71OBR)][rIdx] + ambTrimDb71;
+        trimDb += modeTrimDb_[static_cast<int>(EngineMode::WideStage71OBR)][rIdx];
     }
     else {
         // Primary Engine: WideStage3OA v3 (Zero-Subtraction ERB-PCA + Phase-Intact 3D Arc + OBR)
@@ -520,33 +502,31 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
         upm.process(feedL, feedR, shAmbPtrs_.data(), shDirPtrs_.data(),
                     kBlockSize, p, radar16);
 
-        const float ambTrimDb3 = upm.lastAmbTrimDb();
-
         if (p.bassBypassEnabled) {
             const float lk = std::clamp(p.leakCenter, 0.0f, 1.5f);
+            float cG, sG;
             if (std::abs(lk - curSubBloomK_) > 1e-4f) {
-                WideStage3OAUpmixer::computeCenterBloomSH3(lk, subBloomSH_);
+                WideStage3OAUpmixer::computeCenterBloomWeights(lk, cG, sG, subBloomSH_);
                 curSubBloomK_ = lk;
+            } else {
+                WideStage3OAUpmixer::computeCenterBloomWeights(lk, cG, sG);
             }
             // Inject STFT-delay-aligned LR4 low-pass cleanly into the SAME unified room (shAmb_):
-            // exact 1/sqrt(2) matches Pure-FP9 mono Center gain (W_DF == 1.0 at <=100 Hz) with 0.00 dB step!
-            const float subComp = std::pow(10.0f, std::clamp(-ambTrimDb3, -2.0f, 2.0f) / 20.0f);
-            const float subAlign = 0.7071067811865475f * subComp;
+            // exact 1/sqrt(2) matches FP11.2 mono Center gain (W_DF == 1.0 at <=100 Hz) with 0.00 dB step!
+            constexpr float kSubAlign = 0.7071067811865475f;
             double subSq = 0.0;
             for (int i = 0; i < kBlockSize; ++i) {
-                const float subMono = (loDelL_[i] + loDelR_[i]) * subAlign;
+                const float subMono = (loDelL_[i] + loDelR_[i]) * kSubAlign;
                 subSq += double(subMono) * subMono;
             }
             const float subRms = static_cast<float>(std::sqrt(subSq / kBlockSize));
-            const float cG = 1.0f / std::sqrt(1.0f + 2.0f * lk);
-            const float sG = std::sqrt(lk) * cG;
             radar16[0] = std::hypot(radar16[0], subRms * cG);
             if (sG > 1e-6f) {
                 radar16[1]  = std::hypot(radar16[1],  subRms * sG);
                 radar16[15] = std::hypot(radar16[15], subRms * sG);
             }
             for (int q = 0; q < 16; ++q) {
-                const float w = subBloomSH_[q] * subAlign;
+                const float w = subBloomSH_[q] * kSubAlign;
                 if (std::abs(w) < 1e-7f) continue;
                 float* dst = shAmb_[q].data();
                 for (int i = 0; i < kBlockSize; ++i) {
@@ -576,7 +556,7 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
                 }
             }
         }
-        trimDb += modeTrimDb_[static_cast<int>(EngineMode::WideStage3OA)][rIdx] + ambTrimDb3;
+        trimDb += modeTrimDb_[static_cast<int>(EngineMode::WideStage3OA)][rIdx];
     }
 
     // Apply calibrated mode gain + clickless 10 ms transition fade + 10 ms spatialEnabled A/B crossfade

@@ -11,26 +11,24 @@ namespace spatial {
 
 class Obr3OAPool;
 
-// Pure-FP11 Löwdin Symmetric Orthogonal Full-Arc First-Principles Stereo Upmixer (7-Stream Stationary Basis).
+// Pure-FP11.2 First-Principles Unified 3-Zone Spherical Arc Stereo Upmixer (7-Stream Stationary Basis).
 //
-// Mathematical backbone (Zero Magic Constants):
-//   Layer 1 (HRTF-Agnostic Clean Spatial Core):
+// Three strictly orthogonal layers (Zero Magic Constants, Zero Inner-Loop Renderer Branching):
+//   Layer 1 (Renderer-Agnostic Signal Decomposition):
 //     1. Zero-padded symmetric Hann x Hann WOLA (16x OLA Music 20ms / 8x OLA Video 9.3ms):
-//        exact linear convolution with -106 dB Music / -79 dB Video modulation floor.
-//     2. Asymmetric 24ms/65ms temporal + O(N) Glasberg-Moore ERB critical-band covariance
-//        smoothing (eliminates HF bin-to-bin musical noise across cymbals/reverb/sibilance).
-//     3. Scale-invariant (T-normalized, FTZ/DAZ proof) 2nd-order unbiased MVDR center +
-//        coherence-gated Cauchy-Schwarz pan release + Gram-Schmidt contralateral cancellation.
-//     4. Löwdin Symmetric Orthogonalization via rationalized Citardauq quadratic root eta*
-//        ensuring Re(E[E_L * E_R*]) == 0 (zero anti-phase dipole collapse!) + C^1 Center-Dominance
-//        Core retention (CSR > +3 dB threshold: 100% mono/dialogue lock, full 270-deg pop release).
-//     5. Exact 3OA cross-term Parseval power conservation + full-arc 7-stream projection
-//        {C(0), FL(+30), FR(-30), SL(+82), SR(-82), RL(+135), RR(-135)}.
-//   Layer 2/3 (Renderer-Coupled Physical Projection):
-//     - 7 stationary streams -> exact 16-ch 3D SN3D (OBR 3OA or Home Theater 5.1/7.1) OR
-//       1-to-1 discrete Windows 7.1 (7.1 -> OBR).
-//     - Auto-derived per-room HRIR diffuse-field EQ W_DF(f) + 16x16 pink binaural Gram matrix
-//       stretch equalization from Obr3OAPool (bypassed on Home Theater).
+//        exact linear convolution with -100 dB Music / -73 dB Video modulation floor.
+//     2. Asymmetric 24ms/65ms temporal + O(N) Glasberg-Moore 0.45-ERB triangular covariance smoothing.
+//     3. Pure unbiased MVDR center (no redundant gammaC clamp) + Cauchy-Schwarz excess-coherence
+//        guard (panEx) + front-slope-invariant Blumlein convex arc theta(u) = 30*u + (max-30)*u^(1+gamma).
+//     4. Citardauq Löwdin symmetric orthogonalization (eta*) + C^1 CSR>2 center core + asymmetric
+//        coherent cross-term quadratic conservation bS = 2*dCF*gC*|rCEL+ - rCER+|.
+//   Layer 2 (Unified 3-Zone Spherical Arc Projection — identical for 3OA, 7.1->OBR, Home Theater 5.1/7.1):
+//     - Cached ArcGeometry over {FL(30), SL(theta_S), RL(theta_R)}, zero-parameter sin(theta) diffuse
+//       arc density, unified 3-zone constant-power VBAP v(theta_pt), and single w_L^2 unilateral blend.
+//   Layer 3 (Renderer-Coupled Physical Boundary — ONLY place Headphones vs Home Theater differ):
+//     - Headphones: auto-derived KU100 HRIR anchors (autoSideDeg ~58-61 deg, autoRearDeg ~120-122 deg),
+//       per-room diffuse-field EQ W_DF(f), and 135-deg-referenced 16x16 pink binaural Gram stretch eq.
+//     - Home Theater: exact physical ITU 7.1 speaker angles (90 deg SL, 135 deg RL), W_DF = 1, comp = 1.
 class WideStage3OAUpmixer {
 public:
     static constexpr int kNumSH = 16;
@@ -64,11 +62,15 @@ public:
     // Exact full-3D (az, el) 3OA ACN/SN3D weights.
     static void computeFullSH3(float azimuthRad, float elevationRad, float outSH[kNumSH]) noexcept;
 
-    // Exact Parseval-normalized (sum_q Y_q^2 == 4.0) frontal vocal bloom (C + +-30 deg).
-    static void computeCenterBloomSH3(float bloomK, float outSH[kNumSH]) noexcept;
+    // Exact Parseval-normalized (sum_q Y_q^2 == 4.0) frontal vocal bloom weights (C + +-30 deg)
+    // and optional 3OA SH vector. Shared across upmixer & SpatialEngine LR4 sub-bass injection.
+    static void computeCenterBloomWeights(float bloomK, float& outCG, float& outSG,
+                                          float outSH[kNumSH] = nullptr) noexcept;
 
-    // Parseval energy conservation natively maintains ambience invariance (0.0 dB external trim).
-    float lastAmbTrimDb() const noexcept { return 0.0f; }
+    static void computeCenterBloomSH3(float bloomK, float outSH[kNumSH]) noexcept {
+        float cG, sG;
+        computeCenterBloomWeights(bloomK, cG, sG, outSH);
+    }
 
 private:
     static constexpr int kNumStreams = 7; // 0=C, 1=FL, 2=FR, 3=SL(L), 4=SR(R), 5=RL, 6=RR
@@ -78,7 +80,33 @@ private:
         float R[kNumStreams];
     };
 
+    // Cached per-parameter 3-zone arc geometry (avoids 5x redundant recomputation per 256-sample block)
+    struct ArcGeometry {
+        bool valid = false;
+        float keyStretch = -1.0f;
+        float keyHeight = -1.0f;
+        float keyLeak = -1.0f;
+        int keyRoom = -1;
+        bool keyApplyObrEq = true;
+        bool keyIs71Mode = false;
+
+        float slDeg = 58.0f;
+        float rlDeg = 120.0f;
+        float invSlSpan = 0.0f;
+        float invRlSpan = 0.0f;
+        float dFL = 0.42f, dSL = 0.79f, dRL = 0.44f;
+        float dFS = 0.25f, dSR = 0.45f, dFR = 0.17f;
+        float dCF = 0.50f, dCS = 0.10f, dCR = 0.05f;
+        float sideStretchComp = 1.0f;
+        int streamSec[kNumStreams] = { 0, 1, 15, 4, 12, 6, 10 };
+        float sh[kNumStreams][kNumSH] = {};
+        float spk7[kNumStreams][7] = {};
+    };
+
     void buildWindows();
+    void updateArcGeometry(const SpatialParams& params, bool applyObrEq, bool is71Mode) noexcept;
+    void runStftHops(const float* inL, const float* inR, int numSamples,
+                     const SpatialParams& params, bool applyObrEq, bool is71Mode) noexcept;
     void processChunk3OA(const float* inL, const float* inR,
                          float* const* outAmbientSH, float* const* outDirectSH,
                          int numSamples, const SpatialParams& params,
@@ -87,14 +115,7 @@ private:
                         float* const* outWin8, int numSamples,
                         const SpatialParams& params,
                         bool applyObrEq) noexcept;
-    void processFrame(const SpatialParams& params, bool applyObrEq, bool is71Mode) noexcept;
-    void computeTargetGeometry(const SpatialParams& params, bool applyObrEq, bool is71Mode,
-                               float& outSlDeg, float& outRearDeg,
-                               float& outDotFS, float& outDotSR, float& outDotFR,
-                               float& outDotCF, float& outDotCS, float& outDotCR,
-                               float& outSideStretchComp,
-                               float outSh[kNumStreams][kNumSH],
-                               float outSpk7[kNumStreams][7]) const noexcept;
+    void processFrame(const SpatialParams& params, bool applyObrEq) noexcept;
 
     double sampleRate_ = 48000.0;
     LatencyMode latencyMode_ = LatencyMode::MusicBalanced;
@@ -113,7 +134,7 @@ private:
     std::vector<float> inRingR_;
     int inFill_ = 0;
 
-    // 5 stationary streams OLA & FIFO buffers
+    // 7 stationary streams OLA & FIFO buffers
     std::array<std::vector<float>, kNumStreams> ola_;
     std::array<std::vector<float>, kNumStreams> fifo_;
     std::array<std::vector<float>, kNumStreams> specStream_;
@@ -140,11 +161,15 @@ private:
     std::vector<BinMat7> matSm_;
     std::vector<uint8_t> matInited_;
 
-    // Precomputed Layer-3 per-room HRIR diffuse-field EQ + 16x16 pink binaural Gram + rear air shelf
+    // Precomputed Layer-3 per-room HRIR calibration (auto-derived in Obr3OAPool) + rear air shelf
     std::array<std::vector<float>, 3> roomWDf_;
-    float roomAutoWingDeg_[3] = { 53.0f, 53.0f, 54.0f };
+    float roomAutoSideDeg_[3] = { 58.0f, 58.0f, 61.0f };
+    float roomAutoRearDeg_[3] = { 120.0f, 122.0f, 120.0f };
     float roomBinauralGram_[3][kNumSH][kNumSH] = {};
     std::vector<float> rearAirShape_;
+
+    // Cached 3-zone arc geometry
+    ArcGeometry arcGeom_;
 
     // Physical-ms EMA coefficients
     float covAtkAlpha_ = 0.05f;

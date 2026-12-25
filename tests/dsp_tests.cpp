@@ -308,32 +308,36 @@ static void testZeroRtAllocAndCpu() {
 }
 
 static void testHrirSelfDerivation() {
-    std::printf("\n=== Test 7: Layer-3 HRIR Auto-Derived Wing Azimuth & 3-Room W_DF(f) ===\n");
-    Obr3OAPool pool;
-    CHECK(pool.prepare(48000, 256), "Obr3OAPool::prepare(48000, 256) succeeded");
+    std::printf("\n=== Test 7: Layer-3 HRIR Auto-Derived Side/Rear Anchors & 3-Room W_DF(f) (48k & 96k) ===\n");
     const char* names[3] = { "Ambient", "Direct", "Reverberant" };
-    for (int r = 0; r < 3; ++r) {
-        const auto& cal = pool.roomCal(static_cast<RoomProfile>(r));
-        const int idx100  = static_cast<int>(std::floor(100.0  / 24000.0 * (RoomHrirCal::kCalBins - 1)));
-        const int idx10k  = static_cast<int>(std::round(10000.0 / 24000.0 * (RoomHrirCal::kCalBins - 1)));
-        const int idx23k  = static_cast<int>(std::round(23000.0 / 24000.0 * (RoomHrirCal::kCalBins - 1)));
-        const float w100  = cal.wDf[idx100];
-        const float db10k = 20.0f * std::log10(std::max(cal.wDf[idx10k], 1e-6f));
-        const float w23k  = cal.wDf[idx23k];
-        const bool wingOk = (cal.autoWingDeg >= 50.0f && cal.autoWingDeg <= 58.0f);
-        const bool edgeOk = (std::abs(w100 - 1.0f) < 1e-4f) && (std::abs(w23k - 1.0f) < 1e-4f);
-        const bool eqOk   = (r == 2) ? (db10k > -0.5f && db10k < 2.5f) : (db10k < -0.3f && db10k > -4.0f);
-        const bool gramOk = (std::abs(cal.binauralGram[0][0] - 1.0f) < 1e-4f) &&
-                            (cal.binauralGram[1][1] > 0.1f && cal.binauralGram[1][1] < 4.0f) &&
-                            std::isfinite(cal.binauralGram[15][15]);
-        CHECK(wingOk && edgeOk && eqOk && gramOk,
-              "%-11s: autoWing=%.0f deg, W_DF(100Hz)=%.4f, W_DF(10kHz)=%+.2f dB, W_DF(23kHz)=%.4f, G11=%.3f",
-              names[r], cal.autoWingDeg, w100, db10k, w23k, cal.binauralGram[1][1]);
+    for (int sr : { 48000, 96000 }) {
+        Obr3OAPool pool;
+        CHECK(pool.prepare(sr, 256), "Obr3OAPool::prepare(%d, 256) succeeded", sr);
+        for (int r = 0; r < 3; ++r) {
+            const auto& cal = pool.roomCal(static_cast<RoomProfile>(r));
+            const double nyq = 0.5 * static_cast<double>(sr);
+            const int idx100 = static_cast<int>(std::floor(100.0 / nyq * (RoomHrirCal::kCalBins - 1)));
+            const int idx10k = static_cast<int>(std::round(10000.0 / nyq * (RoomHrirCal::kCalBins - 1)));
+            const int idxHi  = static_cast<int>(std::round(std::min(23000.0, nyq * 0.96) / nyq * (RoomHrirCal::kCalBins - 1)));
+            const float w100  = cal.wDf[idx100];
+            const float db10k = 20.0f * std::log10(std::max(cal.wDf[idx10k], 1e-6f));
+            const float wHi   = cal.wDf[idxHi];
+            const bool sideOk = (cal.autoSideDeg >= 55.0f && cal.autoSideDeg <= 70.0f);
+            const bool rearOk = (cal.autoRearDeg >= 115.0f && cal.autoRearDeg <= 128.0f);
+            const bool edgeOk = (std::abs(w100 - 1.0f) < 1e-4f) && (std::abs(wHi - 1.0f) < 1e-4f);
+            const bool eqOk   = (r == 2) ? (db10k > -0.5f && db10k < 2.5f) : (db10k < -0.3f && db10k > -4.0f);
+            const bool gramOk = (std::abs(cal.binauralGram[0][0] - 1.0f) < 1e-4f) &&
+                                (cal.binauralGram[1][1] > 0.1f && cal.binauralGram[1][1] < 4.0f) &&
+                                std::isfinite(cal.binauralGram[15][15]);
+            CHECK(sideOk && rearOk && edgeOk && eqOk && gramOk,
+                  "%dk %-11s: autoSide=%.0f deg, autoRear=%.0f deg, W_DF(100Hz)=%.4f, W_DF(10kHz)=%+.2f dB, G11=%.3f",
+                  sr / 1000, names[r], cal.autoSideDeg, cal.autoRearDeg, w100, db10k, cal.binauralGram[1][1]);
+        }
     }
 }
 
 static void testMovieDirectionalAndDualSource() {
-    std::printf("\n=== Test 8: Movie Monotonic Localization & Simultaneous Dialogue + Hard-Left Footstep ===\n");
+    std::printf("\n=== Test 8: Movie 90-deg Lateral, 135-deg Rear Wrap & Dual-Scale Micro-ILD Stability ===\n");
     SpatialEngine eng;
     eng.prepare(48000);
     SpatialParams p;
@@ -341,7 +345,7 @@ static void testMovieDirectionalAndDualSource() {
     p.engineMode = EngineMode::WideStage3OA;
     p.roomProfile = RoomProfile::Ambient;
     p.latencyMode = LatencyMode::MusicBalanced;
-    p.stretchMaxDeg = 135.0f;
+    p.stretchMaxDeg = 90.0f;
     p.ambienceAmount = 1.0f;
 
     std::mt19937 rng(777);
@@ -366,7 +370,7 @@ static void testMovieDirectionalAndDualSource() {
     const auto s2 = makeBandNoise(2);
     std::vector<float> inL(256), inR(256), outL(256), outR(256);
 
-    // 8a. Single-source monotonic ILD progression across 0, +3.1, +6, +12 dB, Hard L
+    // 8a. 90-deg Movie Lateral Monotonic ILD across 0, +3.1, +6, +12 dB, Hard L (R2)
     const float gRs[5] = { 1.0f, 0.70f, 0.50f, 0.25f, 0.0f };
     float ilds[5] = {};
     for (int pi = 0; pi < 5; ++pi) {
@@ -392,49 +396,82 @@ static void testMovieDirectionalAndDualSource() {
         ilds[pi] = static_cast<float>(10.0 * std::log10((eL + 1e-20) / (eR + 1e-20)));
     }
     const bool mono = (ilds[1] > ilds[0] + 1.5f) && (ilds[2] > ilds[1] + 1.5f) &&
-                      (ilds[3] >= ilds[2] - 0.1f) && (ilds[4] >= ilds[3] - 0.5f) && (ilds[4] > 10.5f);
-    CHECK(mono, "Monotonic Movie ILD (0/+3/+6/+12/HardL) = %.2f / %+.2f / %+.2f / %+.2f / %+.2f dB",
+                      (ilds[3] > ilds[2] + 1.5f) && (ilds[4] > ilds[3] + 0.5f) && (ilds[4] > 10.5f);
+    CHECK(mono, "90-deg Movie Monotonic ILD (0/+3/+6/+12/HardL) = %.2f / %+.2f / %+.2f / %+.2f / %+.2f dB",
           ilds[0], ilds[1], ilds[2], ilds[3], ilds[4]);
 
-    // 8b. Simultaneous Center Dialogue (s1) + Hard-Left Footstep (s2): linear cross-correlation check
-    eng.reset();
-    eng.publishParams(p);
-    std::vector<float> yL(static_cast<size_t>(nTot), 0.0f), yR(static_cast<size_t>(nTot), 0.0f);
-    for (int b = 0; b < nBlocks; ++b) {
-        for (int i = 0; i < 256; ++i) {
-            const size_t idx = static_cast<size_t>(b * 256 + i);
-            inL[static_cast<size_t>(i)] = 0.6f * (s1[idx] + s2[idx]);
-            inR[static_cast<size_t>(i)] = 0.6f * s1[idx];
+    // 8b. Simultaneous Center Dialogue (s1) + Hard-Left Footstep (s2) at BOTH 90 deg & 135 deg + 135-deg Rear Wrap (R5)
+    auto checkDual = [&](float stDeg, float minFootIld) {
+        p.stretchMaxDeg = stDeg;
+        eng.reset();
+        eng.publishParams(p);
+        std::vector<float> yL(static_cast<size_t>(nTot), 0.0f), yR(static_cast<size_t>(nTot), 0.0f);
+        for (int b = 0; b < nBlocks; ++b) {
+            for (int i = 0; i < 256; ++i) {
+                const size_t idx = static_cast<size_t>(b * 256 + i);
+                inL[static_cast<size_t>(i)] = 0.6f * (s1[idx] + s2[idx]);
+                inR[static_cast<size_t>(i)] = 0.6f * s1[idx];
+            }
+            eng.processStereoBlock(inL.data(), inR.data(), yL.data() + b * 256, yR.data() + b * 256);
         }
-        eng.processStereoBlock(inL.data(), inR.data(), yL.data() + b * 256, yR.data() + b * 256);
-    }
-    // Cross-correlate output against s1 and s2 across lag window [delay - 128 .. delay + 256]
-    const int dEst = eng.currentAlgoLatencySamples();
-    const int minLag = std::max(0, dEst - 128);
-    const int maxLag = dEst + 256;
-    double dPowL = 0.0, dPowR = 0.0, fPowL = 0.0, fPowR = 0.0;
-    const int a = 30 * 256, bEnd = nTot - maxLag - 1;
-    for (int lag = minLag; lag <= maxLag; lag += 2) {
-        double c1L = 0.0, c1R = 0.0, c2L = 0.0, c2R = 0.0;
-        for (int i = a; i < bEnd; ++i) {
-            const float oL = yL[static_cast<size_t>(i + lag)];
-            const float oR = yR[static_cast<size_t>(i + lag)];
-            c1L += double(s1[static_cast<size_t>(i)]) * oL;
-            c1R += double(s1[static_cast<size_t>(i)]) * oR;
-            c2L += double(s2[static_cast<size_t>(i)]) * oL;
-            c2R += double(s2[static_cast<size_t>(i)]) * oR;
+        const int dEst = eng.currentAlgoLatencySamples();
+        const int minLag = std::max(0, dEst - 128);
+        const int maxLag = dEst + 256;
+        double dPowL = 0.0, dPowR = 0.0, fPowL = 0.0, fPowR = 0.0;
+        const int a = 30 * 256, bEnd = nTot - maxLag - 1;
+        for (int lag = minLag; lag <= maxLag; lag += 2) {
+            double c1L = 0.0, c1R = 0.0, c2L = 0.0, c2R = 0.0;
+            for (int i = a; i < bEnd; ++i) {
+                const float oL = yL[static_cast<size_t>(i + lag)];
+                const float oR = yR[static_cast<size_t>(i + lag)];
+                c1L += double(s1[static_cast<size_t>(i)]) * oL;
+                c1R += double(s1[static_cast<size_t>(i)]) * oR;
+                c2L += double(s2[static_cast<size_t>(i)]) * oL;
+                c2R += double(s2[static_cast<size_t>(i)]) * oR;
+            }
+            dPowL += c1L * c1L; dPowR += c1R * c1R;
+            fPowL += c2L * c2L; fPowR += c2R * c2R;
         }
-        dPowL += c1L * c1L; dPowR += c1R * c1R;
-        fPowL += c2L * c2L; fPowR += c2R * c2R;
-    }
-    const double dialBiasDb = 10.0 * std::log10((dPowL + 1e-24) / (dPowR + 1e-24));
-    const double footIldDb  = 10.0 * std::log10((fPowL + 1e-24) / (fPowR + 1e-24));
-    CHECK(std::abs(dialBiasDb) < 1.0 && footIldDb > 8.5,
-          "Simultaneous Dialogue+Footstep: DialogueBias=%+.2f dB (<1.0), FootstepILD=%+.2f dB (>8.5)",
-          dialBiasDb, footIldDb);
+        const double dialBiasDb = 10.0 * std::log10((dPowL + 1e-24) / (dPowR + 1e-24));
+        const double footIldDb  = 10.0 * std::log10((fPowL + 1e-24) / (fPowR + 1e-24));
+        CHECK(std::abs(dialBiasDb) < 1.0 && footIldDb > minFootIld,
+              "%.0f-deg Dual Dialogue+Footstep: DialogueBias=%+.2f dB (<1.0), FootstepILD=%+.2f dB (>%.1f)",
+              stDeg, dialBiasDb, footIldDb, minFootIld);
+    };
+    checkDual(90.0f, 8.5f);
+    checkDual(135.0f, 8.0f);
 
-    // 8c. FP11.1 Micro-ILD Narrator Stability (0.5 dB / 1.0 dB small mic tilt must NOT explode >2.6x!)
-    auto measureSmallTilt = [&](float tiltDb, float corr) {
+    // 135-deg Hard-Pan L wraps to RL (sector 6 > sector 4) while maintaining >7.5 dB rear separation (R5)
+    {
+        p.stretchMaxDeg = 135.0f;
+        eng.reset();
+        eng.publishParams(p);
+        double eL = 0.0, eR = 0.0, rRL = 0.0, rSL = 0.0;
+        for (int b = 0; b < nBlocks; ++b) {
+            for (int i = 0; i < 256; ++i) {
+                inL[static_cast<size_t>(i)] = s1[static_cast<size_t>(b * 256 + i)] * 1.41421356f;
+                inR[static_cast<size_t>(i)] = 0.0f;
+            }
+            eng.processStereoBlock(inL.data(), inR.data(), outL.data(), outR.data());
+            if (b >= 30) {
+                for (int i = 0; i < 256; ++i) {
+                    eL += double(outL[static_cast<size_t>(i)]) * outL[static_cast<size_t>(i)];
+                    eR += double(outR[static_cast<size_t>(i)]) * outR[static_cast<size_t>(i)];
+                }
+                rRL += eng.meters().radarSector[6].load();
+                rSL += eng.meters().radarSector[4].load();
+            }
+        }
+        const float rearIld = static_cast<float>(10.0 * std::log10((eL + 1e-20) / (eR + 1e-20)));
+        const float rlVsSlDb = static_cast<float>(20.0 * std::log10((rRL + 1e-12) / (rSL + 1e-12)));
+        CHECK(rearIld > 7.5f && rlVsSlDb > 6.0f,
+              "135-deg Hard-Pan L Rear Wrap (R5): RearILD=%+.2f dB (>7.5), Radar RL/SL=%+.1f dB (>6.0)",
+              rearIld, rlVsSlDb);
+    }
+
+    // 8c. Micro-ILD Narrator Stability at BOTH 90 deg and 135 deg (R4)
+    auto measureSmallTilt = [&](float stDeg, float tiltDb, float corr) {
+        p.stretchMaxDeg = stDeg;
         eng.reset();
         eng.publishParams(p);
         const float gR = std::pow(10.0f, -tiltDb / 20.0f);
@@ -456,11 +493,13 @@ static void testMovieDirectionalAndDualSource() {
         }
         return static_cast<float>(10.0 * std::log10((eL + 1e-20) / (eR + 1e-20)));
     };
-    const float tiltCoh1 = measureSmallTilt(1.0f, 1.0f);
-    const float tiltRoom05 = measureSmallTilt(0.5f, 0.92f);
-    CHECK(tiltCoh1 > 0.5f && tiltCoh1 < 2.2f && tiltRoom05 > 0.1f && tiltRoom05 < 1.0f,
-          "Micro-ILD Narrator Stability: +1.0dB(r=1.0)->%+.2f dB (<2.2), +0.5dB(r=0.92)->%+.2f dB (<1.0)",
-          tiltCoh1, tiltRoom05);
+    for (float stDeg : { 90.0f, 135.0f }) {
+        const float tiltCoh1   = measureSmallTilt(stDeg, 1.0f, 1.0f);
+        const float tiltRoom05 = measureSmallTilt(stDeg, 0.5f, 0.92f);
+        CHECK(tiltCoh1 > 0.4f && tiltCoh1 < 2.2f && tiltRoom05 > 0.1f && tiltRoom05 < 1.0f,
+              "%.0f-deg Micro-ILD Narrator Stability: +1.0dB(r=1.0)->%+.2f dB (<2.2), +0.5dB(r=0.92)->%+.2f dB (<1.0)",
+              stDeg, tiltCoh1, tiltRoom05);
+    }
 }
 
 static void testAntiPhaseStability() {

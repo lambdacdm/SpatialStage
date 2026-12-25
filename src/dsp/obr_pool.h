@@ -21,14 +21,16 @@ namespace spatial {
 //  - Static precomputed ACN/SN3D encoding matrices for Stereo20, Native 5.1, and Native 7.1
 //    (automatically remapping Windows 7.1 RL/RR <-> IAMF SL/SR order!).
 // Layer-3 Renderer-Only HRIR Calibration auto-derived once at prepare() from OBR SH-HRIR assets:
-//  - autoWingDeg: azimuth in [45..75 deg] maximizing 300-3000 Hz binaural ILD (53-54 deg on KU100)
+//  - autoSideDeg: frontal-hemisphere azimuth in [50..80 deg] maximizing ILD(1-8k) * |ITD| (~58-61 deg on KU100)
+//  - autoRearDeg: rear-hemisphere azimuth in [105..145 deg] maximizing ILD(1-8k) * |ITD| * FB_diff (~120-122 deg on KU100)
 //  - wDf[kCalBins]: textbook SN3D 3OA isotropic diffuse-field equalization W_DF(f) with C^1
 //    smoothstep ramps to unity below 100-200 Hz (LR4 crossover lock) and above 18-22 kHz (96k safe)
 //  - binauralGram[16][16]: pink (1/f * W_DF^2) weighted 150-6000 Hz binaural HRIR Gram matrix
 //    normalized by G[0][0], enabling exact HRIR-coupled stretch equal-loudness (30..135 deg)
 struct RoomHrirCal {
     static constexpr int kCalBins = 2049;
-    float autoWingDeg = 53.0f;
+    float autoSideDeg = 58.0f;
+    float autoRearDeg = 120.0f;
     float wDf[kCalBins];
     float binauralGram[16][16];
 
