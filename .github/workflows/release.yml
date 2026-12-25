@@ -30,11 +30,33 @@ jobs:
         with:
           arch: x64
 
-      - name: Configure & Build Release (Ninja, 3OA-only, clean public build)
-        shell: cmd
+      - name: Configure CMake (Ninja, 3OA-only, clean public build)
+        shell: pwsh
         run: |
-          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DOBR_EMBED_3OA_ONLY=ON -DSPATIALSTAGE_INTERNAL_AB_BENCH=OFF
+          if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) {
+            $vsNinja = Get-ChildItem "C:\Program Files\Microsoft Visual Studio" -Recurse -Filter ninja.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($vsNinja) {
+              $env:PATH = "$($vsNinja.DirectoryName);$env:PATH"
+              $vsNinja.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Append
+            } else {
+              choco install ninja -y
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+          }
+          cmake --version
+          ninja --version
+          cmake -B build -G Ninja `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 `
+            -DOBR_EMBED_3OA_ONLY=ON `
+            -DSPATIALSTAGE_INTERNAL_AB_BENCH=OFF
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build Release Binaries
+        shell: pwsh
+        run: |
           cmake --build build -j
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Run Deterministic DSP & Audio Bridge Test Suites
         shell: pwsh
@@ -45,8 +67,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\build\audio_bridge_tests.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          .\build\SpatialStage.exe --smoke-test
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $p = Start-Process -FilePath .\build\SpatialStage.exe -ArgumentList '--smoke-test' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { exit $p.ExitCode }
 
       - name: Package Portable Windows x64 Release Zip & SHA256
         id: pkg
@@ -104,7 +126,18 @@ jobs:
             "- SHA256 (``$zip``): ``$sha``"
           ) -join "`n"
           $notes | Out-File -FilePath release_notes.md -Encoding utf8
-          gh release create $tag $zip "$zip.sha256" paper/spatialstage_fp11_2.pdf `
-            --title "SpatialStage $tag (Windows x64)" `
-            --notes-file release_notes.md
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $ErrorActionPreference = "Continue"
+          gh release view $tag *> $null
+          $exists = ($LASTEXITCODE -eq 0)
+          $ErrorActionPreference = "Stop"
+          if ($exists) {
+            gh release upload $tag $zip "$zip.sha256" paper/spatialstage_fp11_2.pdf --clobber
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            gh release edit $tag --title "SpatialStage $tag (Windows x64)" --notes-file release_notes.md
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else {
+            gh release create $tag $zip "$zip.sha256" paper/spatialstage_fp11_2.pdf `
+              --title "SpatialStage $tag (Windows x64)" `
+              --notes-file release_notes.md
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }

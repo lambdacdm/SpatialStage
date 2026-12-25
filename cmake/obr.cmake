@@ -18,15 +18,14 @@ FetchContent_Declare(
     GIT_SHALLOW TRUE
 )
 
-# Eigen (MPL-2.0 only enforced via EIGEN_MPL2_ONLY)
-set(EIGEN_BUILD_TESTING OFF CACHE BOOL "" FORCE)
-set(EIGEN_BUILD_DOC OFF CACHE BOOL "" FORCE)
-set(EIGEN_BUILD_PKGCONFIG OFF CACHE BOOL "" FORCE)
+# Eigen (header-only, MPL-2.0 only enforced via EIGEN_MPL2_ONLY)
+# SOURCE_SUBDIR Eigen skips Eigen's legacy CMakeLists.txt (exec_program removed in CMake 4.x)
 FetchContent_Declare(
     eigen
     GIT_REPOSITORY https://gitlab.com/libeigen/eigen.git
     GIT_TAG 3147391d946bb4b6c68edd901f2add6ac1f31f8c
     GIT_SHALLOW FALSE
+    SOURCE_SUBDIR Eigen
 )
 
 # PFFFT (BSD-like FFTPACKv5, SIMD SSE + runtime AVX2 dispatch)

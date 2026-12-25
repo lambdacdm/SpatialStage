@@ -81,7 +81,7 @@ bool CreateDeviceD3D(HWND hWnd) {
                                                 featureLevelArray, 2, D3D11_SDK_VERSION,
                                                 &sd, &g_pSwapChain, &g_pd3dDevice, &featureLevel,
                                                 &g_pd3dDeviceContext);
-    if (res == DXGI_ERROR_UNSUPPORTED) {
+    if (FAILED(res)) {
         res = D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0,
                                             featureLevelArray, 2, D3D11_SDK_VERSION,
                                             &sd, &g_pSwapChain, &g_pd3dDevice, &featureLevel,
