@@ -412,9 +412,9 @@ void SpatialStageApp::renderPageAppsGlobal(float width, float height) {
                     ImGui::SetCursorPos(ImVec2(rw - tw - dp(8), rowTopLocal + (rowH - ImGui::GetTextLineHeight()) * 0.5f));
                     ImGui::TextColored(ImVec4(0.20f, 0.86f, 0.58f, 1.0f), "全局已接入");
                 } else if (uiSnap_.routerPolicyDegraded) {
-                    const float tw = ImGui::CalcTextSize("请开全局接管").x;
+                    const float tw = ImGui::CalcTextSize("请开全局应用").x;
                     ImGui::SetCursorPos(ImVec2(rw - tw - dp(8), rowTopLocal + (rowH - ImGui::GetTextLineHeight()) * 0.5f));
-                    ImGui::TextColored(ImVec4(0.96f, 0.74f, 0.28f, 0.92f), "请开全局接管");
+                    ImGui::TextColored(ImVec4(0.96f, 0.74f, 0.28f, 0.92f), "请开全局应用");
                 } else {
                     ImGui::SetCursorPos(ImVec2(rw - appTogW - dp(6), rowTopLocal + (rowH - dp(27.0f)) * 0.5f));
                     ImGui::PushID(static_cast<int>(i + 500));
@@ -517,7 +517,6 @@ void SpatialStageApp::renderPageAdvanced(float width, float height) {
     if (DolbyOutlineButton("恢复默认##adv_reset", ImVec2(resetBtnW, dp(36.0f)), dpiScale_)) {
         resetCurrentSceneToDefault();
         preferred71Engine_ = EngineMode::WideStage71OBR;
-        preferredLevelerStrength_ = LevelerStrength::Light;
         config_.params.inputOverride = InputOverride::Auto;
         config_.params.userTrimDb = 0.0f;
         config_.params.lfeTrimMinus10Db = false;
@@ -599,7 +598,25 @@ void SpatialStageApp::renderPageAdvanced(float width, float height) {
     ImGui::Dummy(ImVec2(0, dp(10)));
 #endif
 
-    // 3) Latency & Resolution Mode
+    // 3) Virtual Listening Room (音乐室 | 无反射监听 | 混响大厅) — Synced with main page & active in Native 7.1!
+    const bool roomLocked = isHt;
+    if (roomLocked) ImGui::BeginDisabled();
+    ImGui::PushFont(fonts_.regular, 19.5f);
+    ImGui::TextColored(ImVec4(0.84f, 0.89f, 0.96f, 1.0f), "虚拟听音室");
+    ImGui::PopFont();
+    ImGui::PushFont(fonts_.regular, 18.0f);
+    const char* advRoomLbls[3] = { "音乐室", "无反射监听", "混响大厅" };
+    int advRoomIdx = static_cast<int>(config_.params.roomProfile);
+    if (DolbySegmented("##adv_room", advRoomLbls, 3, &advRoomIdx, lw, dp(38), dpiScale_)) {
+        config_.params.roomProfile = static_cast<RoomProfile>(advRoomIdx);
+        changed = true;
+    }
+    ImGui::PopFont();
+    if (roomLocked) ImGui::EndDisabled();
+
+    ImGui::Dummy(ImVec2(0, dp(10)));
+
+    // 4) Latency & Resolution Mode
     const bool latDisabled = isNative || (config_.params.engineMode == EngineMode::VirtualStereo20) ||
                              (config_.params.engineMode == EngineMode::EaryRef);
     if (latDisabled) ImGui::BeginDisabled();
@@ -618,7 +635,7 @@ void SpatialStageApp::renderPageAdvanced(float width, float height) {
 
     ImGui::Dummy(ImVec2(0, dp(10)));
 
-    // 4) Input Channel Mode (ALWAYS active so user can override Native 7.1 detection if desired)
+    // 5) Input Channel Mode (ALWAYS active so user can override Native 7.1 detection if desired)
     ImGui::PushFont(fonts_.regular, 19.5f);
     ImGui::TextColored(ImVec4(0.84f, 0.89f, 0.96f, 1.0f), "输入声道模式");
     ImGui::PopFont();
@@ -627,24 +644,6 @@ void SpatialStageApp::renderPageAdvanced(float width, float height) {
     int inIdx = static_cast<int>(config_.params.inputOverride);
     if (DolbySegmented("##adv_in", inItems, 3, &inIdx, lw, dp(38), dpiScale_)) {
         config_.params.inputOverride = static_cast<InputOverride>(inIdx);
-        changed = true;
-    }
-    ImGui::PopFont();
-
-    ImGui::Dummy(ImVec2(0, dp(10)));
-
-    // 5) Volume Leveler Strength
-    ImGui::PushFont(fonts_.regular, 19.5f);
-    ImGui::TextColored(ImVec4(0.84f, 0.89f, 0.96f, 1.0f), "音量调节器强度");
-    ImGui::PopFont();
-    ImGui::PushFont(fonts_.regular, 18.0f);
-    const char* lvItems[4] = { "关闭", "轻度", "中度", "强力" };
-    int lvIdx = static_cast<int>(config_.params.levelerStrength);
-    if (DolbySegmented("##adv_lv_str", lvItems, 4, &lvIdx, lw, dp(38), dpiScale_)) {
-        config_.params.levelerStrength = static_cast<LevelerStrength>(lvIdx);
-        if (config_.params.levelerStrength != LevelerStrength::Off) {
-            preferredLevelerStrength_ = config_.params.levelerStrength;
-        }
         changed = true;
     }
     ImGui::PopFont();
@@ -901,7 +900,7 @@ void SpatialStageApp::renderPageSettings(float width, float height) {
         ImGui::Dummy(ImVec2(0, dp(10)));
 
         ImGui::PushFont(fonts_.regular, 19.0f);
-        ImGui::Text("全局开关快捷键");
+        ImGui::Text("环绕声虚拟开关快捷键");
         ImGui::SameLine();
         ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, 17.5f);
         const std::string hkNow = TrayAndHotkey::formatHotkeyLabel(config_.hotkeyModifiers, config_.hotkeyVk);
@@ -958,17 +957,20 @@ void SpatialStageApp::renderPageSettings(float width, float height) {
 
     // ---- RIGHT TOP CARD: 新手上手指南（与主界面一致的极简 2 步 + 采样率备注） ----
     const float cardGapV = dp(14.0f);
-    const float guideH = std::max(dp(220.0f), std::floor((availH - cardGapV) * 0.54f));
+    const float guideH = std::max(dp(250.0f), std::floor((availH - cardGapV) * 0.59f));
     const float aboutH = std::max(dp(150.0f), availH - cardGapV - guideH);
 
     beginGlassCard("##set_guide_card", ImVec2(rightX, colY), ImVec2(rightW, guideH));
     {
+        const float leftPad = ImGui::GetCursorPosX();
         const float rw = ImGui::GetContentRegionAvail().x;
         ImDrawList* gdl = ImGui::GetWindowDrawList();
         ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, 21.5f);
         ImGui::Text("新手上手指南");
+        const ImVec2 hdrMin = ImGui::GetItemRectMin();
+        const ImVec2 hdrMax = ImGui::GetItemRectMax();
+        const float afterHdrY = ImGui::GetCursorPosY();
         ImGui::PopFont();
-        ImGui::SameLine(0, dp(12));
 
         ImGui::PushFont(fonts_.regular, 16.0f);
         const bool drvReady = uiSnap_.audioInitialized && uiSnap_.preflight.hasVirtualSink &&
@@ -978,19 +980,22 @@ void SpatialStageApp::renderPageSettings(float width, float height) {
                              : (uiSnap_.preflight.hasVirtualSink ? "虚拟通道待配置" : "需安装虚拟声卡"));
         const ImU32 drvCol = !uiSnap_.audioInitialized ? kColTextSecondary
                            : (drvReady ? kColGreen : kColAmber);
-        DrawStatusPill(gdl, ImVec2(ImGui::GetCursorScreenPos().x, ImGui::GetCursorScreenPos().y + dp(2)),
-                       drvBadge, drvCol, dpiScale_);
+        const float pillH = ImGui::GetTextLineHeight() + dp(7.0f);
+        const float pillY = hdrMin.y + ((hdrMax.y - hdrMin.y) - pillH) * 0.5f;
+        DrawStatusPill(gdl, ImVec2(hdrMax.x + dp(12.0f), pillY), drvBadge, drvCol, dpiScale_);
         ImGui::PopFont();
 
-        ImGui::Dummy(ImVec2(0, dp(12)));
+        ImGui::SetCursorPos(ImVec2(leftPad, afterHdrY + dp(16.0f)));
         ImGui::PushFont(fonts_.regular, 19.0f);
         const float badgeD = dp(24.0f);
-        const float txtX = dp(20.0f) + badgeD + dp(10.0f);
-        const float txtWrap = dp(20.0f) + rw;
+        const float txtX = leftPad + badgeD + dp(10.0f);
+        const float txtMaxW = std::max(dp(120.0f), rw - badgeD - dp(10.0f));
+        const float stepLineH = ImGui::GetTextLineHeight();
         auto drawGuideStep = [&](const char* num, const char* body) {
             const float rowY = ImGui::GetCursorPosY();
+            ImGui::SetCursorPos(ImVec2(leftPad, rowY));
             const ImVec2 sp = ImGui::GetCursorScreenPos();
-            const ImVec2 c(sp.x + badgeD * 0.5f, sp.y + dp(12.0f));
+            const ImVec2 c(sp.x + badgeD * 0.5f, sp.y + stepLineH * 0.5f);
             gdl->AddCircleFilled(c, badgeD * 0.5f, IM_COL32(38, 216, 246, 36), 20);
             gdl->AddCircle(c, badgeD * 0.5f, IM_COL32(38, 216, 246, 170), 20, 1.0f);
             ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, 15.0f);
@@ -999,20 +1004,20 @@ void SpatialStageApp::renderPageSettings(float width, float height) {
             ImGui::PopFont();
 
             ImGui::SetCursorPos(ImVec2(txtX, rowY));
-            ImGui::PushTextWrapPos(txtWrap);
-            ImGui::TextColored(ImVec4(0.86f, 0.91f, 0.98f, 1.0f), "%s", body);
-            ImGui::PopTextWrapPos();
-            ImGui::Dummy(ImVec2(0, dp(10)));
+            DrawWrappedTextUtf8(body, txtMaxW, ImVec4(0.86f, 0.91f, 0.98f, 1.0f), dp(3.0f));
+            ImGui::Dummy(ImVec2(0, dp(11)));
         };
 
         drawGuideStep("1", "下载并安装免费 VB-Cable：前往官网安装（也可使用 Voicemeeter），装完无需常驻打开。");
         drawGuideStep("2", "安装后点击「刷新检测」即可开声；若玩原生 7.1 游戏，可在声音面板「配置」中选 7.1 环绕。");
 
+        ImGui::SetCursorPosX(leftPad);
         ImGui::PushFont(fonts_.regular, 17.0f);
         ImGui::TextDisabled("注：推荐使用 48000 Hz 采样率。");
         ImGui::PopFont();
 
         ImGui::Dummy(ImVec2(0, dp(12)));
+        ImGui::SetCursorPosX(leftPad);
         ImGui::PushFont(fonts_.regular, 18.0f);
         const float bGap = dp(10.0f);
         const float bHalf = std::floor((rw - bGap) * 0.5f);
@@ -1031,6 +1036,7 @@ void SpatialStageApp::renderPageSettings(float width, float height) {
     // ---- RIGHT BOTTOM CARD: 关于与检查更新 ----
     beginGlassCard("##set_about_card", ImVec2(rightX, colY + guideH + cardGapV), ImVec2(rightW, aboutH));
     {
+        const float leftPad = ImGui::GetCursorPosX();
         const float rw = ImGui::GetContentRegionAvail().x;
         ImDrawList* adl = ImGui::GetWindowDrawList();
         const std::string verStr = appVersionString();
@@ -1038,14 +1044,17 @@ void SpatialStageApp::renderPageSettings(float width, float height) {
 
         ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, 21.5f);
         ImGui::Text("关于 SpatialStage");
+        const ImVec2 hdrMin = ImGui::GetItemRectMin();
+        const ImVec2 hdrMax = ImGui::GetItemRectMax();
+        const float afterHdrY = ImGui::GetCursorPosY();
         ImGui::PopFont();
-        ImGui::SameLine(0, dp(12));
         ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, 16.0f);
-        DrawStatusPill(adl, ImVec2(ImGui::GetCursorScreenPos().x, ImGui::GetCursorScreenPos().y + dp(2)),
-                       verStr.c_str(), kColCyan, dpiScale_);
+        const float pillH = ImGui::GetTextLineHeight() + dp(7.0f);
+        const float pillY = hdrMin.y + ((hdrMax.y - hdrMin.y) - pillH) * 0.5f;
+        DrawStatusPill(adl, ImVec2(hdrMax.x + dp(12.0f), pillY), verStr.c_str(), kColCyan, dpiScale_);
         ImGui::PopFont();
 
-        ImGui::Dummy(ImVec2(0, dp(6)));
+        ImGui::SetCursorPos(ImVec2(leftPad, afterHdrY + dp(8.0f)));
         ImGui::PushFont(fonts_.regular, 17.5f);
         ImGui::TextDisabled("开源实时空间环绕声与双耳渲染引擎 · MIT 协议");
 
@@ -1078,9 +1087,7 @@ void SpatialStageApp::renderPageSettings(float width, float height) {
             else if (upd.status == UpdateCheckStatus::Error || upd.status == UpdateCheckStatus::RateLimited) {
                 msgCol = ImVec4(0.98f, 0.78f, 0.30f, 1.0f);
             }
-            ImGui::PushTextWrapPos(dp(20) + rw);
-            ImGui::TextColored(msgCol, "%s", upd.message.c_str());
-            ImGui::PopTextWrapPos();
+            DrawWrappedTextUtf8(upd.message.c_str(), rw, msgCol, dp(2.0f));
         }
 
         ImGui::Dummy(ImVec2(0, dp(10)));

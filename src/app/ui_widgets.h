@@ -109,4 +109,9 @@ void DolbyTooltipFmt(float s, const char* fmt, ...);
 // UTF-8 codepoint-boundary-safe text truncation (guarantees zero footer/row overflow!)
 std::string TruncateUtf8ToWidth(const std::string& text, float maxWidth);
 
+// CJK + English mixed typography-aware UTF-8 line wrapper (breaks cleanly between CJK chars
+// without splitting English words like "VB-Cable" or stranding punctuation at line start/end).
+// Advances ImGui layout cursor by exact rendered height and returns total height drawn.
+float DrawWrappedTextUtf8(const char* text, float maxWidth, ImVec4 color, float lineGap = 2.0f);
+
 }  // namespace spatial::ui

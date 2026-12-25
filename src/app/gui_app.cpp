@@ -134,9 +134,6 @@ bool SpatialStageApp::initialize(HWND hwnd, HINSTANCE hInst, float dpiScale,
     }
     preferred71Engine_ = EngineMode::WideStage71OBR;
 #endif
-    if (config_.params.levelerStrength != LevelerStrength::Off) {
-        preferredLevelerStrength_ = config_.params.levelerStrength;
-    }
     engine_.prepare(48000);
     engine_.publishParams(config_.params);
 
@@ -1335,9 +1332,9 @@ void SpatialStageApp::renderSlimBanners() {
         drawBanner("##pol_ban", IM_COL32(68, 44, 20, 205), IM_COL32(251, 191, 36, 150),
                    ImVec4(1.0f, 0.88f, 0.58f, 1.0f),
                    uiSnap_.routerPolicyReason.empty()
-                       ? "单应用路由暂不可用，请开启「全局接管」继续使用空间音效（通话/DAW 直通保护暂不可用）。"
+                       ? "单应用路由暂不可用，请开启「全局应用」继续使用空间音效（通话/DAW 直通保护暂不可用）。"
                        : uiSnap_.routerPolicyReason,
-                   uiSnap_.globalModeRunning ? "" : "开启全局接管",
+                   uiSnap_.globalModeRunning ? "" : "开启全局应用",
                    [this]() { requestGlobalSpatialMode(true, true); }, &dismissPolicyWarn_);
     }
     if (hotkeyConflict_) {

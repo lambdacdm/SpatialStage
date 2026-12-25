@@ -997,11 +997,8 @@ void DolbyTooltip(const char* text, float s, float maxWidth) {
                 dl->AddCircleFilled(ImVec2(dotBase.x + std::round(4.5f * s), dotBase.y + lineH * 0.52f),
                                     std::round(2.5f * s), ApplyStyleAlpha(kColCyan), 12);
                 ImGui::SetCursorPosX(groupStartX + indent);
-                ImGui::PushTextWrapPos(groupStartX + wrapW);
-                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.84f, 0.90f, 0.97f, 0.98f));
-                ImGui::TextUnformatted(line.c_str() + 4, line.c_str() + line.size());
-                ImGui::PopStyleColor();
-                ImGui::PopTextWrapPos();
+                DrawWrappedTextUtf8(line.c_str() + 4, std::max(40.0f, wrapW - indent),
+                                    ImVec4(0.84f, 0.90f, 0.97f, 0.98f), std::round(2.0f * s));
                 ImGui::PopFont();
             } else {
                 const bool isHeader = multiLine && (i == 0);
@@ -1011,11 +1008,7 @@ void DolbyTooltip(const char* text, float s, float maxWidth) {
                                                           : ImVec4(0.93f, 0.96f, 1.00f, 1.00f));
                 ImGui::PushFont(regularFont, fSize);
                 ImGui::SetCursorPosX(groupStartX);
-                ImGui::PushTextWrapPos(groupStartX + wrapW);
-                ImGui::PushStyleColor(ImGuiCol_Text, tCol);
-                ImGui::TextUnformatted(line.c_str(), line.c_str() + line.size());
-                ImGui::PopStyleColor();
-                ImGui::PopTextWrapPos();
+                DrawWrappedTextUtf8(line.c_str(), wrapW, tCol, std::round(2.0f * s));
                 ImGui::PopFont();
             }
         }
@@ -1086,6 +1079,199 @@ std::string TruncateUtf8ToWidth(const std::string& text, float maxWidth) {
         }
     }
     return "...";
+}
+
+namespace {
+
+inline const char* decodeUtf8Cp(const char* p, const char* end, uint32_t& cp) noexcept {
+    if (p >= end) { cp = 0; return end; }
+    const unsigned char c0 = static_cast<unsigned char>(*p);
+    if (c0 < 0x80u) { cp = c0; return p + 1; }
+    if ((c0 & 0xE0u) == 0xC0u && p + 1 < end) {
+        cp = ((c0 & 0x1Fu) << 6) | (static_cast<unsigned char>(p[1]) & 0x3Fu);
+        return p + 2;
+    }
+    if ((c0 & 0xF0u) == 0xE0u && p + 2 < end) {
+        cp = ((c0 & 0x0Fu) << 12) |
+             ((static_cast<unsigned char>(p[1]) & 0x3Fu) << 6) |
+             (static_cast<unsigned char>(p[2]) & 0x3Fu);
+        return p + 3;
+    }
+    if ((c0 & 0xF8u) == 0xF0u && p + 3 < end) {
+        cp = ((c0 & 0x07u) << 18) |
+             ((static_cast<unsigned char>(p[1]) & 0x3Fu) << 12) |
+             ((static_cast<unsigned char>(p[2]) & 0x3Fu) << 6) |
+             (static_cast<unsigned char>(p[3]) & 0x3Fu);
+        return p + 4;
+    }
+    cp = c0;
+    return p + 1;
+}
+
+inline bool isNoLineStartPunct(uint32_t cp) noexcept {
+    switch (cp) {
+        case ',': case '.': case ';': case ':': case '!': case '?':
+        case ')': case ']': case '}': case '%':
+        case 0x00B7u:  // ·
+        case 0x2019u:  // ’
+        case 0x201Du:  // ”
+        case 0x3001u:  // 、
+        case 0x3002u:  // 。
+        case 0x300Bu:  // 》
+        case 0x300Du:  // 」
+        case 0x300Fu:  // 』
+        case 0x3011u:  // 】
+        case 0xFF01u:  // ！
+        case 0xFF09u:  // ）
+        case 0xFF0Cu:  // ，
+        case 0xFF1Au:  // ：
+        case 0xFF1Bu:  // ；
+        case 0xFF1Fu:  // ？
+            return true;
+        default:
+            return false;
+    }
+}
+
+inline bool isNoLineEndPunct(uint32_t cp) noexcept {
+    switch (cp) {
+        case '(': case '[': case '{':
+        case 0x2018u:  // ‘
+        case 0x201Cu:  // “
+        case 0x300Au:  // 《
+        case 0x300Cu:  // 「
+        case 0x300Eu:  // 『
+        case 0x3010u:  // 【
+        case 0xFF08u:  // （
+            return true;
+        default:
+            return false;
+    }
+}
+
+inline bool isAsciiWordChar(uint32_t cp) noexcept {
+    return (cp >= '0' && cp <= '9') ||
+           (cp >= 'A' && cp <= 'Z') ||
+           (cp >= 'a' && cp <= 'z') ||
+           cp == '-' || cp == '_' || cp == '.' || cp == '+' || cp == '/';
+}
+
+}  // namespace
+
+float DrawWrappedTextUtf8(const char* text, float maxWidth, ImVec4 color, float lineGap) {
+    const float lineH = ImGui::GetTextLineHeight();
+    if (!text || !*text) {
+        ImGui::Dummy(ImVec2(1.0f, lineH));
+        return lineH;
+    }
+    const float limitW = std::max(24.0f, maxWidth);
+    const char* const strEnd = text + std::strlen(text);
+
+    struct Span { const char* b; const char* e; bool isSpace; };
+    std::vector<std::string> wrappedLines;
+    std::vector<Span> tokens;
+
+    const char* p = text;
+    while (p <= strEnd) {
+        const char* nl = p;
+        while (nl < strEnd && *nl != '\n') ++nl;
+
+        tokens.clear();
+        const char* q = p;
+        while (q < nl) {
+            uint32_t cp = 0;
+            const char* nxt = decodeUtf8Cp(q, nl, cp);
+            if (cp == ' ' || cp == '\t') {
+                const char* sb = q;
+                while (nxt < nl) {
+                    uint32_t cp2 = 0;
+                    const char* n2 = decodeUtf8Cp(nxt, nl, cp2);
+                    if (cp2 != ' ' && cp2 != '\t') break;
+                    nxt = n2;
+                }
+                tokens.push_back({ sb, nxt, true });
+                q = nxt;
+                continue;
+            }
+
+            const char* tb = q;
+            // Absorb leading opening brackets/quotes so they never dangle at end of line
+            while (q < nl) {
+                uint32_t cOpening = 0;
+                const char* nOpening = decodeUtf8Cp(q, nl, cOpening);
+                if (!isNoLineEndPunct(cOpening)) break;
+                q = nOpening;
+            }
+            if (q < nl) {
+                uint32_t cBody = 0;
+                const char* nBody = decodeUtf8Cp(q, nl, cBody);
+                if (isAsciiWordChar(cBody)) {
+                    q = nBody;
+                    while (q < nl) {
+                        uint32_t cW = 0;
+                        const char* nW = decodeUtf8Cp(q, nl, cW);
+                        if (!isAsciiWordChar(cW)) break;
+                        q = nW;
+                    }
+                } else {
+                    q = nBody;
+                }
+            }
+            // Absorb trailing closing/stop punctuation so it never starts a wrapped line
+            while (q < nl) {
+                uint32_t cClose = 0;
+                const char* nClose = decodeUtf8Cp(q, nl, cClose);
+                if (!isNoLineStartPunct(cClose)) break;
+                q = nClose;
+            }
+            tokens.push_back({ tb, q, false });
+        }
+
+        if (tokens.empty()) {
+            wrappedLines.emplace_back();
+        } else {
+            std::string cur;
+            for (const auto& tk : tokens) {
+                if (cur.empty() && tk.isSpace) continue;
+                std::string cand = cur;
+                cand.append(tk.b, static_cast<size_t>(tk.e - tk.b));
+                if (!cur.empty() && !tk.isSpace &&
+                    ImGui::CalcTextSize(cand.c_str(), cand.c_str() + cand.size()).x > limitW) {
+                    while (!cur.empty() && (cur.back() == ' ' || cur.back() == '\t')) cur.pop_back();
+                    wrappedLines.push_back(std::move(cur));
+                    cur.assign(tk.b, static_cast<size_t>(tk.e - tk.b));
+                } else {
+                    cur = std::move(cand);
+                }
+            }
+            while (!cur.empty() && (cur.back() == ' ' || cur.back() == '\t')) cur.pop_back();
+            wrappedLines.push_back(std::move(cur));
+        }
+
+        if (nl >= strEnd) break;
+        p = nl + 1;
+    }
+
+    const ImVec2 startScr = ImGui::GetCursorScreenPos();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImU32 colU32 = ApplyStyleAlpha(ImGui::ColorConvertFloat4ToU32(color));
+    const float stepY = lineH + lineGap;
+    float maxDrawnW = 1.0f;
+    for (size_t i = 0; i < wrappedLines.size(); ++i) {
+        const auto& ln = wrappedLines[i];
+        if (!ln.empty()) {
+            const float w = ImGui::CalcTextSize(ln.c_str(), ln.c_str() + ln.size()).x;
+            if (w > maxDrawnW) maxDrawnW = w;
+            dl->AddText(ImVec2(startScr.x, startScr.y + static_cast<float>(i) * stepY),
+                        colU32, ln.c_str(), ln.c_str() + ln.size());
+        }
+    }
+    const float totalH = wrappedLines.empty()
+                             ? lineH
+                             : (static_cast<float>(wrappedLines.size()) * lineH +
+                                static_cast<float>(wrappedLines.size() - 1) * lineGap);
+    ImGui::Dummy(ImVec2(maxDrawnW, totalH));
+    return totalH;
 }
 
 }  // namespace spatial::ui

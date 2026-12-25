@@ -851,6 +851,85 @@ static void testPostBinauralHpCalEqIsolationAndBitExactMusic() {
           autoPre, rtAllocs);
 }
 
+// -----------------------------------------------------------------------------
+// Test 14: Dolby-Style Perceptual Volume Leveler (Bit-Exact Off, Full/Louder Lift,
+//          Burst Taming, Noise-Floor/Silence Freeze, Stereo ILD Preservation, Peak Guard)
+// -----------------------------------------------------------------------------
+static void testDolbyVolumeLeveler() {
+    std::printf("\n=== Test 14: Dolby-Style Volume Leveler ===\n");
+    constexpr double kFs = 48000.0;
+    VolumeLeveler lv;
+    lv.prepare(kFs);
+
+    // 1. Bit-exact zero modification when Off
+    {
+        std::vector<float> wL(4800), wR(4800), dL(4800), dR(4800);
+        for (int i = 0; i < 4800; ++i) {
+            const float s = 0.15f * std::sin(2.0f * kPi * 1000.0f * float(i) / float(kFs));
+            wL[static_cast<size_t>(i)] = dL[static_cast<size_t>(i)] = s;
+            wR[static_cast<size_t>(i)] = dR[static_cast<size_t>(i)] = s * 0.5f;
+        }
+        lv.process(wL.data(), wR.data(), dL.data(), dR.data(), 4800, LevelerStrength::Off);
+        double maxDiff = 0.0;
+        for (int i = 0; i < 4800; ++i) {
+            maxDiff = std::max(maxDiff, std::abs(double(wL[static_cast<size_t>(i)]) - double(dL[static_cast<size_t>(i)])));
+            maxDiff = std::max(maxDiff, std::abs(double(wR[static_cast<size_t>(i)]) - double(dR[static_cast<size_t>(i)])));
+        }
+        CHECK(maxDiff == 0.0, "VolumeLeveler OFF is 100%% bit-exact transparent (maxDiff=%.3e)", maxDiff);
+    }
+
+    auto measureGainForAmp = [&](float amp, float lrRatio = 1.0f) {
+        VolumeLeveler t;
+        t.prepare(kFs);
+        constexpr int kN = 96000;  // 2.0 s settle
+        std::vector<float> wL(kN), wR(kN), dL(kN), dR(kN);
+        for (int i = 0; i < kN; ++i) {
+            const float s = amp * std::sin(2.0f * kPi * 1000.0f * float(i) / float(kFs));
+            wL[static_cast<size_t>(i)] = dL[static_cast<size_t>(i)] = s;
+            wR[static_cast<size_t>(i)] = dR[static_cast<size_t>(i)] = s * lrRatio;
+        }
+        t.process(wL.data(), wR.data(), dL.data(), dR.data(), kN, LevelerStrength::Medium);
+        double inSq = 0.0, outSq = 0.0, outLSq = 0.0, outRSq = 0.0;
+        float maxPk = 0.0f;
+        for (int i = kN / 2; i < kN; ++i) {
+            const size_t k = static_cast<size_t>(i);
+            inSq   += double(dL[k]) * dL[k] + double(dR[k]) * dR[k];
+            outSq  += double(wL[k]) * wL[k] + double(wR[k]) * wR[k];
+            outLSq += double(wL[k]) * wL[k];
+            outRSq += double(wR[k]) * wR[k];
+            maxPk = std::max(maxPk, std::max(std::abs(wL[k]), std::abs(wR[k])));
+        }
+        struct Res { double gainDb; double outIldDb; float maxPk; };
+        return Res{
+            10.0 * std::log10(std::max(outSq, 1e-18) / std::max(inSq, 1e-18)),
+            10.0 * std::log10(std::max(outLSq, 1e-18) / std::max(outRSq, 1e-18)),
+            maxPk
+        };
+    };
+
+    // 2. Quiet dialogue (~ -26 LUFS) lifted cleanly; normal music (~ -15 LUFS) sounds noticeably fuller/louder;
+    //    loud blast (~ -4 LUFS) smoothly tamed without clipping; stereo ILD preserved identically!
+    const auto rQuiet  = measureGainForAmp(0.05f, 1.0f);   // ~ -26 LUFS stereo 1 kHz
+    const auto rStream = measureGainForAmp(0.18f, 1.0f);   // ~ -14.9 LUFS streaming pop
+    const auto rPanned = measureGainForAmp(0.14f, 0.5f);   // ~ -19.1 LUFS stereo with +6.02 dB L/R ILD
+    const auto rLoud   = measureGainForAmp(0.65f, 1.0f);   // ~ -3.8 LUFS loud blast
+    const auto rHiss   = measureGainForAmp(0.002f, 1.0f);  // ~ -54 LUFS background hiss
+
+    CHECK(rQuiet.gainDb >= 7.0 && rQuiet.gainDb <= 9.2,
+          "Quiet movie/dialogue (~-26 LUFS) smoothly lifted: %+.2f dB", rQuiet.gainDb);
+    CHECK(rStream.gainDb >= 1.5 && rStream.gainDb <= 3.5,
+          "Normal streaming music (~-15 LUFS) feels noticeably fuller/louder like Dolby: %+.2f dB", rStream.gainDb);
+    CHECK(rPanned.gainDb >= 4.0 && rPanned.gainDb <= 6.2,
+          "High-DR music (~-19 LUFS) boosted smoothly without overshoot: %+.2f dB", rPanned.gainDb);
+    CHECK(std::abs(rPanned.outIldDb - 6.0206) < 0.02,
+          "Stereo-linked processing preserves 3D binaural ILD exactly (%.3f dB vs 6.021 dB)", rPanned.outIldDb);
+    CHECK(rLoud.gainDb < -2.5 && rLoud.maxPk < 0.90f,
+          "Loud blast (~-3.8 LUFS) tamed cleanly without clipping: gain=%+.2f dB, peak=%.3f (<0.90)",
+          rLoud.gainDb, rLoud.maxPk);
+    CHECK(rHiss.gainDb < 2.0,
+          "Noise-floor guard prevents boosting -54 LUFS hiss/hum: %+.2f dB (<+2.0 dB)", rHiss.gainDb);
+}
+
 int main() {
     testShAccuracy();
     testStftLatencyAndCola();
@@ -865,6 +944,7 @@ int main() {
     testNative71LfeDryAndPhaseAlignment();
     testNative71SurroundTrimAndDialogueBoost();
     testPostBinauralHpCalEqIsolationAndBitExactMusic();
+    testDolbyVolumeLeveler();
 
     std::printf("\n============================================\n");
     std::printf("Phase 1+P0 DSP Objective Tests: %s (failures=%d)\n",

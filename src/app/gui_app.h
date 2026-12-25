@@ -230,7 +230,6 @@ private:
     int capsuleEpoch_ = 0;
     int appsSubTab_ = 0;
     EngineMode preferred71Engine_ = EngineMode::WideStage71OBR;
-    LevelerStrength preferredLevelerStrength_ = LevelerStrength::Light;
 
     // Blue (2.0) <-> Green (5.1/7.1) parallel state machine (runs in tickPeriodic even when minimized!)
     bool uiIsGreenMode_ = false;

@@ -485,7 +485,7 @@ bool AppRouter::probePolicyInterface(int32_t* outHr,
     if (!acquirePolicyFactory(factory)) {
         if (outHr) *outHr = REGDB_E_CLASSNOTREG;
         if (outReason) {
-            *outReason = "当前系统未暴露单应用音频策略接口，请使用「全局接管」（通话/DAW 直通保护暂不可用）。";
+            *outReason = "当前系统未暴露单应用音频策略接口，请使用「全局应用」（通话/DAW 直通保护暂不可用）。";
         }
         return false;
     }
@@ -503,7 +503,7 @@ bool AppRouter::probePolicyInterface(int32_t* outHr,
     if (probe.faulted) {
         s_policyFaulted.store(true, std::memory_order_release);
         if (outReason) {
-            *outReason = "检测到 Windows 音频策略接口变更，已安全降级：请使用「全局接管」（通话/DAW 直通保护暂不可用）。";
+            *outReason = "检测到 Windows 音频策略接口变更，已安全降级：请使用「全局应用」（通话/DAW 直通保护暂不可用）。";
         }
         return false;
     }
@@ -513,7 +513,7 @@ bool AppRouter::probePolicyInterface(int32_t* outHr,
         return true;
     }
     if (outReason) {
-        *outReason = "单应用音频策略自检返回异常，已安全降级至「全局接管」模式。";
+        *outReason = "单应用音频策略自检返回异常，已安全降级至「全局应用」模式。";
     }
     return false;
 }
@@ -602,7 +602,7 @@ bool AppRouter::routeProcess(uint32_t pid, const std::wstring& exeName,
             factoryReady_.store(false, std::memory_order_release);
             policyDegraded_.store(true, std::memory_order_release);
             std::lock_guard<std::mutex> lk(mu_);
-            policyDegradedReason_ = "单应用路由调用触发安全熔断，已降级：请使用「全局接管」（通话/DAW 直通保护暂不可用）。";
+            policyDegradedReason_ = "单应用路由调用触发安全熔断，已降级：请使用「全局应用」（通话/DAW 直通保护暂不可用）。";
         }
         return false;
     }
