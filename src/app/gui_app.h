@@ -151,6 +151,7 @@ private:
     float dp(float v) const noexcept { return std::round(v * dpiScale_); }
     void applyTheme();
     void pushParamsAndSave(bool saveToDisk = false);
+    void markCustomSoundstageEdited();
     bool openPeqFileDialog();
 
     // Background MTA Control Worker Thread (ALL CoreAudio/WASAPI/WinRT COM lives strictly here!)

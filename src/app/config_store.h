@@ -21,6 +21,8 @@ enum class PresetId : int {
 struct AppConfig {
     PresetId activePreset = PresetId::MusicWideStage;
     SpatialParams params{};
+    SpatialParams customParams{};
+    bool hasCustomParams = false;
 
     // Saved endpoint preferences (hot-plug lock!)
     std::wstring preferredVirtualSinkId;
@@ -51,6 +53,7 @@ public:
     static std::wstring getConfigPath();
 
     static void applyPreset(PresetId preset, SpatialParams& params);
+    static void copySoundstagePresetFields(SpatialParams& dst, const SpatialParams& src) noexcept;
     static const char* presetDisplayName(PresetId preset);
 
     static bool load(AppConfig& cfg);

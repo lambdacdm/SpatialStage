@@ -737,11 +737,30 @@ void SpatialStageApp::toggleSpatialEnabled(bool showOsd) {
     }
 }
 
+void SpatialStageApp::markCustomSoundstageEdited() {
+    config_.activePreset = PresetId::Custom;
+    ConfigStore::copySoundstagePresetFields(config_.customParams, config_.params);
+    config_.hasCustomParams = true;
+}
+
 void SpatialStageApp::selectPreset(PresetId preset, bool showOsd) {
+    // Save current Custom tweaks before switching away to Music/Movie/Game
+    if (config_.activePreset == PresetId::Custom && preset != PresetId::Custom) {
+        ConfigStore::copySoundstagePresetFields(config_.customParams, config_.params);
+        config_.hasCustomParams = true;
+    }
+
     config_.activePreset = preset;
-    ConfigStore::applyPreset(preset, config_.params);
-    if (config_.params.levelerStrength != LevelerStrength::Off) {
-        preferredLevelerStrength_ = config_.params.levelerStrength;
+    if (preset == PresetId::Custom) {
+        if (config_.hasCustomParams) {
+            ConfigStore::copySoundstagePresetFields(config_.params, config_.customParams);
+        }
+    } else {
+        ConfigStore::applyPreset(preset, config_.params);
+    }
+    if (config_.params.engineMode == EngineMode::WideStage71OBR ||
+        config_.params.engineMode == EngineMode::EaryRef) {
+        preferred71Engine_ = config_.params.engineMode;
     }
     pushParamsAndSave(true);
 
@@ -1006,12 +1025,12 @@ bool SpatialStageApp::drawSpatialRadar(float width, float height) {
     if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
         if (hoverAxis == DomeDragAxis::Width && canDragWidth) {
             config_.params.stretchMaxDeg = 135.0f;
-            config_.activePreset = PresetId::Custom;
+            markCustomSoundstageEdited();
             changed = true;
             domeDragAxis_ = DomeDragAxis::None;
         } else if (hoverAxis == DomeDragAxis::Ambience && canDragAmb) {
             config_.params.ambienceAmount = 1.0f;
-            config_.activePreset = PresetId::Custom;
+            markCustomSoundstageEdited();
             changed = true;
             domeDragAxis_ = DomeDragAxis::None;
         }
@@ -1033,7 +1052,7 @@ bool SpatialStageApp::drawSpatialRadar(float width, float height) {
             }
             if (std::abs(snapped - config_.params.stretchMaxDeg) > 0.05f) {
                 config_.params.stretchMaxDeg = snapped;
-                config_.activePreset = PresetId::Custom;
+                markCustomSoundstageEdited();
                 changed = true;
             }
         } else if (domeDragAxis_ == DomeDragAxis::Ambience && canDragAmb) {
@@ -1043,7 +1062,7 @@ bool SpatialStageApp::drawSpatialRadar(float width, float height) {
             const float nextAmb = pct * 0.01f;
             if (std::abs(nextAmb - config_.params.ambienceAmount) > 0.002f) {
                 config_.params.ambienceAmount = nextAmb;
-                config_.activePreset = PresetId::Custom;
+                markCustomSoundstageEdited();
                 changed = true;
             }
         }
@@ -2175,11 +2194,8 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
                                &config_.params.stretchMaxDeg, 30.0f, 135.0f, 135.0f, 5.0f,
                                widthInputBuf_, sizeof(widthInputBuf_), kColCyan, dpiScale_,
                                &hoverReadoutWidth_, &actualW1)) {
-            config_.activePreset = PresetId::Custom;
+            markCustomSoundstageEdited();
             changed = true;
-        }
-        if (!ImGui::IsAnyItemActive() && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-            DolbyTooltip("滚轮微调 · 右键重置", dpiScale_);
         }
 
         if (canAmb) {
@@ -2190,11 +2206,8 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
                                    ambInputBuf_, sizeof(ambInputBuf_), kColViolet, dpiScale_,
                                    &hoverReadoutAmb_)) {
                 config_.params.ambienceAmount = std::clamp(ambPct * 0.01f, 0.0f, 1.5f);
-                config_.activePreset = PresetId::Custom;
+                markCustomSoundstageEdited();
                 changed = true;
-            }
-            if (!ImGui::IsAnyItemActive() && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-                DolbyTooltip("滚轮微调 · 右键重置", dpiScale_);
             }
         }
         ImGui::PopFont();
@@ -2309,6 +2322,7 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
         if (modeUiIdx == 0)      config_.params.engineMode = EngineMode::WideStage3OA;
         else if (modeUiIdx == 1) config_.params.engineMode = preferred71Engine_;
         else                     config_.params.engineMode = EngineMode::VirtualStereo20;
+        markCustomSoundstageEdited();
         changed = true;
     }
     ImGui::PopFont();
@@ -2342,7 +2356,7 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
         if (DolbyRoomCard(roomSpecs[i].title, roomSpecs[i].icon, roomSpecs[i].title, roomSpecs[i].badge,
                           config_.params.roomProfile == roomSpecs[i].prof, cardW, roomCardH, dpiScale_)) {
             config_.params.roomProfile = roomSpecs[i].prof;
-            config_.activePreset = PresetId::Custom;
+            markCustomSoundstageEdited();
             changed = true;
         }
         ImGui::PopFont();
@@ -2366,6 +2380,9 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
     const float eqColX = rightX + rightW * 0.42f;
     ImGui::PushFont(fonts_.regular, 20.0f);
     ImGui::TextColored(ImVec4(0.84f, 0.89f, 0.96f, 1.0f), "音量调节器");
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+        DolbyTooltip("自动平滑曲目响度", dpiScale_);
+    }
     ImGui::SameLine();
     ImGui::SetCursorPosX(eqColX);
     ImGui::TextColored(ImVec4(0.84f, 0.89f, 0.96f, 1.0f), "均衡器 (EQ)");
@@ -2378,9 +2395,6 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
     if (DolbyToggle("##quick_lv", &lvOn, "开", "关", dpiScale_)) {
         config_.params.levelerStrength = lvOn ? preferredLevelerStrength_ : LevelerStrength::Off;
         changed = true;
-    }
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-        DolbyTooltip("自动平滑曲目响度", dpiScale_);
     }
 
     ImGui::SameLine();
@@ -2913,6 +2927,8 @@ void SpatialStageApp::renderPageAdvanced(float width, float height) {
         p.userTrimDb = 0.0f;
         p.lfeTrimMinus10Db = false;
         config_.activePreset = PresetId::MusicWideStage;
+        ConfigStore::copySoundstagePresetFields(config_.customParams, p);
+        config_.hasCustomParams = false;
         changed = true;
     }
     ImGui::PopFont();
@@ -2955,6 +2971,7 @@ void SpatialStageApp::renderPageAdvanced(float width, float height) {
         if (advModeIdx == 0)      config_.params.engineMode = EngineMode::WideStage3OA;
         else if (advModeIdx == 1) config_.params.engineMode = preferred71Engine_;
         else                      config_.params.engineMode = EngineMode::VirtualStereo20;
+        markCustomSoundstageEdited();
         changed = true;
     }
     ImGui::PopFont();
@@ -2983,6 +3000,7 @@ void SpatialStageApp::renderPageAdvanced(float width, float height) {
         preferred71Engine_ = (algIdx == 1) ? EngineMode::EaryRef : EngineMode::WideStage71OBR;
         if (in71Mode) {
             config_.params.engineMode = preferred71Engine_;
+            markCustomSoundstageEdited();
             changed = true;
         }
     }
@@ -3003,7 +3021,7 @@ void SpatialStageApp::renderPageAdvanced(float width, float height) {
     int latIdx = static_cast<int>(config_.params.latencyMode);
     if (DolbySegmented("##adv_lat", latLbls, 3, &latIdx, lw, dp(38), dpiScale_)) {
         config_.params.latencyMode = static_cast<LatencyMode>(latIdx);
-        config_.activePreset = PresetId::Custom;
+        markCustomSoundstageEdited();
         changed = true;
     }
     ImGui::PopFont();
@@ -3047,7 +3065,7 @@ void SpatialStageApp::renderPageAdvanced(float width, float height) {
     ImGui::Dummy(ImVec2(0, dp(10)));
 
     // 6) Detailed Acoustic Fine-Tuning Sliders
-    auto advSlider = [&](const char* lbl, const char* tip, float* val, float vmin, float vmax, float vdef, const char* fmt, bool pctScale) {
+    auto advSlider = [&](const char* lbl, const char* tip, float* val, float vmin, float vmax, float vdef, const char* fmt, bool pctScale, bool affectsPreset = true) {
         ImGui::PushFont(fonts_.regular, 19.0f);
         ImGui::Text("%s", lbl);
         ImGui::PopFont();
@@ -3062,7 +3080,7 @@ void SpatialStageApp::renderPageAdvanced(float width, float height) {
         ImGui::TextColored(ImVec4(0.15f, 0.85f, 0.96f, 1.0f), "%s", vb);
         ImGui::PopFont();
         if (DolbyHSlider(lbl, lw, val, vmin, vmax, vdef, dpiScale_)) {
-            config_.activePreset = PresetId::Custom;
+            if (affectsPreset) markCustomSoundstageEdited();
             changed = true;
         }
         ImGui::Dummy(ImVec2(0, dp(5)));
@@ -3095,6 +3113,7 @@ void SpatialStageApp::renderPageAdvanced(float width, float height) {
         ImGui::PushFont(fonts_.regular, 18.5f);
         if (DolbyToggle("##bass_bp", &config_.params.bassBypassEnabled,
                         "低频纯净保护（100Hz LR4 直达）：已开", "低频纯净保护（100Hz LR4 直达）：已关", dpiScale_)) {
+            markCustomSoundstageEdited();
             changed = true;
         }
         ImGui::PopFont();
@@ -3102,7 +3121,7 @@ void SpatialStageApp::renderPageAdvanced(float width, float height) {
     }
 
     ImGui::Dummy(ImVec2(0, dp(10)));
-    advSlider("输出音量微调", nullptr, &config_.params.userTrimDb, -12.0f, 6.0f, 0.0f, "%+.1f dB", false);
+    advSlider("输出音量微调", nullptr, &config_.params.userTrimDb, -12.0f, 6.0f, 0.0f, "%+.1f dB", false, false);
 
     if (isHt) {
         ImGui::PushFont(fonts_.regular, 18.5f);

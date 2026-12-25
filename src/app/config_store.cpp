@@ -44,20 +44,42 @@ const char* ConfigStore::presetDisplayName(PresetId preset) {
     }
 }
 
+void ConfigStore::copySoundstagePresetFields(SpatialParams& dst, const SpatialParams& src) noexcept {
+    dst.engineMode = src.engineMode;
+    dst.roomProfile = src.roomProfile;
+    dst.latencyMode = src.latencyMode;
+    dst.stretchMaxDeg = src.stretchMaxDeg;
+    dst.stretchCurve = src.stretchCurve;
+    dst.ambienceAmount = src.ambienceAmount;
+    dst.heightAmount = src.heightAmount;
+    dst.leakCenter = src.leakCenter;
+    dst.vocalDirectMix = src.vocalDirectMix;
+    dst.diffuseAmbientSend = src.diffuseAmbientSend;
+    dst.rearAirDb = src.rearAirDb;
+    dst.bassBypassEnabled = src.bassBypassEnabled;
+    dst.bassBypassHz = src.bassBypassHz;
+    dst.earyLeakCenter = src.earyLeakCenter;
+    dst.earyCrosstalk = src.earyCrosstalk;
+    dst.earyRearBias = src.earyRearBias;
+    dst.earyLfeCutoffHz = src.earyLfeCutoffHz;
+    dst.earyLfeLevelDb = src.earyLfeLevelDb;
+}
+
 void ConfigStore::applyPreset(PresetId preset, SpatialParams& p) {
-    // Preserve user's EQ toggle/curve, output target, and bypass state across spatial presets
+    // Preserve independent tools & global settings (EQ, Volume Leveler, output target, trim, bypass)
     const bool keepEq = p.eqEnabled;
     const bool keepCustomPeq = p.useCustomPeq;
     const float keepEqStr = p.eqStrength;
     const float keepBass = p.bassShelfDb;
     const float keepTreble = p.trebleShelfDb;
+    const LevelerStrength keepLeveler = p.levelerStrength;
     const OutputTarget keepTarget = p.outputTarget;
     const bool keepLfe = p.lfeTrimMinus10Db;
     const float keepTrim = p.userTrimDb;
-    const EngineMode keepEngine = p.engineMode;
 
     switch (preset) {
         case PresetId::MusicWideStage:
+            p.engineMode = EngineMode::WideStage3OA;
             p.roomProfile = RoomProfile::Ambient;
             p.latencyMode = LatencyMode::MusicBalanced;
             p.stretchMaxDeg = 135.0f;
@@ -70,10 +92,10 @@ void ConfigStore::applyPreset(PresetId preset, SpatialParams& p) {
             p.rearAirDb = 0.00f;
             p.bassBypassEnabled = true;
             p.bassBypassHz = 100.0f;
-            p.levelerStrength = LevelerStrength::Off;
             break;
 
         case PresetId::MusicConcertHall:
+            p.engineMode = EngineMode::WideStage3OA;
             p.roomProfile = RoomProfile::Ambient;
             p.latencyMode = LatencyMode::MusicHighRes;
             p.stretchMaxDeg = 45.0f;
@@ -86,10 +108,10 @@ void ConfigStore::applyPreset(PresetId preset, SpatialParams& p) {
             p.rearAirDb = 0.00f;
             p.bassBypassEnabled = true;
             p.bassBypassHz = 100.0f;
-            p.levelerStrength = LevelerStrength::Off;
             break;
 
         case PresetId::MusicFull360:
+            p.engineMode = EngineMode::WideStage3OA;
             p.roomProfile = RoomProfile::Ambient;
             p.latencyMode = LatencyMode::MusicBalanced;
             p.stretchMaxDeg = 135.0f;
@@ -102,10 +124,10 @@ void ConfigStore::applyPreset(PresetId preset, SpatialParams& p) {
             p.rearAirDb = 0.00f;
             p.bassBypassEnabled = true;
             p.bassBypassHz = 100.0f;
-            p.levelerStrength = LevelerStrength::Off;
             break;
 
         case PresetId::MovieLowLatency:
+            p.engineMode = EngineMode::WideStage3OA;
             p.roomProfile = RoomProfile::Ambient;
             p.latencyMode = LatencyMode::VideoLowLatency;
             p.stretchMaxDeg = 90.0f;
@@ -118,10 +140,10 @@ void ConfigStore::applyPreset(PresetId preset, SpatialParams& p) {
             p.rearAirDb = 0.00f;
             p.bassBypassEnabled = true;
             p.bassBypassHz = 100.0f;
-            p.levelerStrength = LevelerStrength::Light;
             break;
 
         case PresetId::Game71Precision:
+            p.engineMode = EngineMode::WideStage3OA;
             p.roomProfile = RoomProfile::Direct;
             p.latencyMode = LatencyMode::VideoLowLatency;
             p.stretchMaxDeg = 135.0f;
@@ -134,7 +156,6 @@ void ConfigStore::applyPreset(PresetId preset, SpatialParams& p) {
             p.rearAirDb = 0.00f;
             p.bassBypassEnabled = true;
             p.bassBypassHz = 100.0f;
-            p.levelerStrength = LevelerStrength::Off;
             break;
 
         case PresetId::Custom:
@@ -142,13 +163,12 @@ void ConfigStore::applyPreset(PresetId preset, SpatialParams& p) {
             break;
     }
 
-    p.engineMode = keepEngine;
-
     p.eqEnabled = keepEq;
     p.useCustomPeq = keepCustomPeq;
     p.eqStrength = keepEqStr;
     p.bassShelfDb = keepBass;
     p.trebleShelfDb = keepTreble;
+    p.levelerStrength = keepLeveler;
     p.outputTarget = keepTarget;
     p.lfeTrimMinus10Db = keepLfe;
     p.userTrimDb = keepTrim;
@@ -229,19 +249,48 @@ bool ConfigStore::save(const AppConfig& cfg) {
     f << "showEqExpanded=" << (cfg.showEqExpanded ? 1 : 0) << "\n";
     f << "autoRouteApps=" << joinWList(cfg.autoRouteApps) << "\n";
     f << "gameProfiles71=" << joinWList(cfg.gameProfiles71) << "\n";
+
+    // Persist dedicated Custom preset snapshot so switching Music/Movie/Game -> Custom restores user's tweaks!
+    if (cfg.hasCustomParams) {
+        const auto& cp = cfg.customParams;
+        f << "custom_saved=1\n";
+        f << "custom_engineMode=" << static_cast<int>(cp.engineMode) << "\n";
+        f << "custom_roomProfile=" << static_cast<int>(cp.roomProfile) << "\n";
+        f << "custom_latencyMode=" << static_cast<int>(cp.latencyMode) << "\n";
+        f << "custom_stretchMaxDeg=" << cp.stretchMaxDeg << "\n";
+        f << "custom_stretchCurve=" << cp.stretchCurve << "\n";
+        f << "custom_ambienceAmount=" << cp.ambienceAmount << "\n";
+        f << "custom_heightAmount=" << cp.heightAmount << "\n";
+        f << "custom_leakCenter=" << cp.leakCenter << "\n";
+        f << "custom_vocalDirectMix=" << cp.vocalDirectMix << "\n";
+        f << "custom_diffuseAmbientSend=" << cp.diffuseAmbientSend << "\n";
+        f << "custom_rearAirDb=" << cp.rearAirDb << "\n";
+        f << "custom_bassBypassEnabled=" << (cp.bassBypassEnabled ? 1 : 0) << "\n";
+        f << "custom_bassBypassHz=" << cp.bassBypassHz << "\n";
+        f << "custom_earyLeakCenter=" << cp.earyLeakCenter << "\n";
+        f << "custom_earyCrosstalk=" << cp.earyCrosstalk << "\n";
+        f << "custom_earyRearBias=" << cp.earyRearBias << "\n";
+        f << "custom_earyLfeCutoffHz=" << cp.earyLfeCutoffHz << "\n";
+        f << "custom_earyLfeLevelDb=" << cp.earyLfeLevelDb << "\n";
+    }
     return true;
 }
 
 bool ConfigStore::load(AppConfig& cfg) {
     std::ifstream f(getConfigPath());
     if (!f) {
+        cfg.activePreset = PresetId::MusicWideStage;
         applyPreset(PresetId::MusicWideStage, cfg.params);
+        copySoundstagePresetFields(cfg.customParams, cfg.params);
+        cfg.hasCustomParams = false;
         cfg.launchAtLogin = isLaunchAtLoginEnabled();
         return false;
     }
 
     std::string line;
     auto& p = cfg.params;
+    auto& cp = cfg.customParams;
+    cfg.hasCustomParams = false;
     int dspTuningVersion = 1;
     while (std::getline(f, line)) {
         const size_t eq = line.find('=');
@@ -304,6 +353,41 @@ bool ConfigStore::load(AppConfig& cfg) {
         else if (k == "showEqExpanded") cfg.showEqExpanded = (asInt() != 0);
         else if (k == "autoRouteApps") cfg.autoRouteApps = splitWList(v);
         else if (k == "gameProfiles71") cfg.gameProfiles71 = splitWList(v);
+        else if (k == "custom_saved") cfg.hasCustomParams = (asInt() != 0);
+        else if (k == "custom_engineMode") {
+            cp.engineMode = static_cast<EngineMode>(std::clamp(asInt(), 0, 3));
+#ifndef SPATIALSTAGE_INTERNAL_AB_BENCH
+            if (cp.engineMode == EngineMode::EaryRef) cp.engineMode = EngineMode::WideStage71OBR;
+#endif
+        }
+        else if (k == "custom_roomProfile") cp.roomProfile = static_cast<RoomProfile>(std::clamp(asInt(), 0, 2));
+        else if (k == "custom_latencyMode") cp.latencyMode = static_cast<LatencyMode>(std::clamp(asInt(), 0, 2));
+        else if (k == "custom_stretchMaxDeg") cp.stretchMaxDeg = std::clamp(asFlt(), 30.0f, 135.0f);
+        else if (k == "custom_stretchCurve") cp.stretchCurve = std::clamp(asFlt(), 0.50f, 1.60f);
+        else if (k == "custom_ambienceAmount") cp.ambienceAmount = std::clamp(asFlt(), 0.0f, 1.5f);
+        else if (k == "custom_heightAmount") cp.heightAmount = std::clamp(asFlt(), 0.0f, 1.0f);
+        else if (k == "custom_leakCenter") cp.leakCenter = std::clamp(asFlt(), 0.0f, 1.5f);
+        else if (k == "custom_vocalDirectMix") cp.vocalDirectMix = std::clamp(asFlt(), 0.0f, 1.0f);
+        else if (k == "custom_diffuseAmbientSend") cp.diffuseAmbientSend = std::clamp(asFlt(), 0.0f, 1.0f);
+        else if (k == "custom_rearAirDb") cp.rearAirDb = std::clamp(asFlt(), 0.0f, 1.5f);
+        else if (k == "custom_bassBypassEnabled") cp.bassBypassEnabled = (asInt() != 0);
+        else if (k == "custom_bassBypassHz") cp.bassBypassHz = std::clamp(asFlt(), 60.0f, 150.0f);
+        else if (k == "custom_earyLeakCenter") cp.earyLeakCenter = std::clamp(asFlt(), 0.0f, 1.5f);
+        else if (k == "custom_earyCrosstalk") cp.earyCrosstalk = std::clamp(asFlt(), 0.0f, 0.5f);
+        else if (k == "custom_earyRearBias") cp.earyRearBias = std::clamp(asFlt(), 0.0f, 1.0f);
+        else if (k == "custom_earyLfeCutoffHz") cp.earyLfeCutoffHz = std::clamp(asFlt(), 40.0f, 200.0f);
+        else if (k == "custom_earyLfeLevelDb") cp.earyLfeLevelDb = std::clamp(asFlt(), -12.1f, 12.0f);
+    }
+
+    // Legacy config migration for Custom snapshot
+    if (!cfg.hasCustomParams) {
+        copySoundstagePresetFields(cfg.customParams, cfg.params);
+        if (cfg.activePreset == PresetId::Custom ||
+            cfg.activePreset == PresetId::MusicConcertHall ||
+            cfg.activePreset == PresetId::MusicFull360) {
+            cfg.activePreset = PresetId::Custom;
+            cfg.hasCustomParams = true;
+        }
     }
 
     // Auto-migrate older config.ini DSP defaults cleanly (v8: MovieLowLatency -> 90 deg lateral focus)
