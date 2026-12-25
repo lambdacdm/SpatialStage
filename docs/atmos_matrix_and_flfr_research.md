@@ -2,7 +2,7 @@
 
 > **归档日期**：2026-12-25  
 > **对应代码基线**：`SpatialStage FP11.2`（`commit 827def3`）  
-> **配套论文**：[spatialstage_fp11_2.pdf](file:///d:/OneDrive/codes/Extension/SpatialStage/paper/spatialstage_fp11_2.pdf)
+> **配套论文**：[`paper/spatialstage_fp11_2.pdf`](../paper/spatialstage_fp11_2.pdf)
 
 ---
 
