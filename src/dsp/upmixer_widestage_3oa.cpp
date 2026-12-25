@@ -146,7 +146,26 @@ inline void evalArcVbap(float theta, float slDeg, float rlDeg,
     }
 }
 
-// 3-speaker constant-power VBAP on left hemisphere {FL(30), SL(90), RL(135)} normalized to 3OA SH power 4.0
+// Exact SN3D 3OA acoustic-power inner product: (1 / c3) * sum_{q=0}^{15} a_q * b_q / (2*n_q + 1),
+// where c3 = 1 + 1/3 + 1/5 + 1/7 = 176/105. Every unit plane wave satisfies <y, y>_SN3D == 1.0,
+// while multi-anchor composite vectors avoid order-0 omnidirectional W inflation (+2.47 dB bloat).
+constexpr double kSn3dInv2n1[16] = {
+    1.0,
+    1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0,
+    1.0 / 5.0, 1.0 / 5.0, 1.0 / 5.0, 1.0 / 5.0, 1.0 / 5.0,
+    1.0 / 7.0, 1.0 / 7.0, 1.0 / 7.0, 1.0 / 7.0, 1.0 / 7.0, 1.0 / 7.0, 1.0 / 7.0
+};
+constexpr double kSn3dNormC3 = 1.0 + 1.0 / 3.0 + 1.0 / 5.0 + 1.0 / 7.0;  // 176/105
+
+inline double shSn3dInnerProduct(const float a[16], const float b[16]) noexcept {
+    double acc = 0.0;
+    for (int q = 0; q < 16; ++q) {
+        acc += static_cast<double>(a[q]) * static_cast<double>(b[q]) * kSn3dInv2n1[q];
+    }
+    return acc / kSn3dNormC3;
+}
+
+// 3-speaker constant-power VBAP on left hemisphere {FL(30), SL(90), RL(135)} normalized to unit SN3D power
 void computeVbap3OA71Left(float deg, float& gFL, float& gSL, float& gRL, float outSH[16]) noexcept {
     const float d = std::clamp(deg, 30.0f, 135.0f);
     if (d <= 90.0f) {
@@ -164,12 +183,11 @@ void computeVbap3OA71Left(float deg, float& gFL, float& gSL, float& gRL, float o
     WideStage3OAUpmixer::computeHorizontalSH3( 30.0f * kDeg2Rad, shFL);
     WideStage3OAUpmixer::computeHorizontalSH3( 90.0f * kDeg2Rad, shSL);
     WideStage3OAUpmixer::computeHorizontalSH3(135.0f * kDeg2Rad, shRL);
-    double sumSq = 0.0;
     for (int q = 0; q < 16; ++q) {
         outSH[q] = gFL * shFL[q] + gSL * shSL[q] + gRL * shRL[q];
-        sumSq += static_cast<double>(outSH[q]) * outSH[q];
     }
-    const float norm = (sumSq > 1e-12) ? static_cast<float>(std::sqrt(4.0 / sumSq)) : 1.0f;
+    const double pwr = shSn3dInnerProduct(outSH, outSH);
+    const float norm = (pwr > 1e-12) ? static_cast<float>(1.0 / std::sqrt(pwr)) : 1.0f;
     gFL *= norm;
     gSL *= norm;
     gRL *= norm;
@@ -177,9 +195,7 @@ void computeVbap3OA71Left(float deg, float& gFL, float& gSL, float& gRL, float o
 }
 
 inline float shNormalizedDot(const float a[16], const float b[16]) noexcept {
-    double acc = 0.0;
-    for (int q = 0; q < 16; ++q) acc += static_cast<double>(a[q]) * b[q];
-    return std::clamp(static_cast<float>(acc * 0.25), -1.0f, 1.0f);
+    return std::clamp(static_cast<float>(shSn3dInnerProduct(a, b)), -1.0f, 1.0f);
 }
 
 inline float evalGramQuad(const float G[16][16], const float y[16]) noexcept {
@@ -256,13 +272,12 @@ void WideStage3OAUpmixer::computeCenterBloomWeights(float bloomK, float& outCG, 
     const float k = std::clamp(bloomK, 0.0f, 1.5f);
     float cG = 1.0f / std::sqrt(1.0f + 2.0f * k);
     float sG = std::sqrt(k) * cG;
-    double sumSq = 0.0;
     float tmpSH[kNumSH];
     for (int q = 0; q < kNumSH; ++q) {
         tmpSH[q] = cG * shC[q] + sG * (shFL[q] + shFR[q]);
-        sumSq += static_cast<double>(tmpSH[q]) * tmpSH[q];
     }
-    const float norm = (sumSq > 1e-12) ? static_cast<float>(std::sqrt(4.0 / sumSq)) : 1.0f;
+    const double pwr = shSn3dInnerProduct(tmpSH, tmpSH);
+    const float norm = (pwr > 1e-12) ? static_cast<float>(1.0 / std::sqrt(pwr)) : 1.0f;
     outCG = cG * norm;
     outSG = sG * norm;
     if (outSH) {
@@ -757,7 +772,8 @@ void WideStage3OAUpmixer::processFrame(const SpatialParams& params, bool applyOb
     const float sideStretchComp = G.sideStretchComp;
 
     const float amb = std::clamp(params.ambienceAmount, 0.0f, 1.5f);
-    const float sideGainDb = (amb <= 1.0f) ? (-4.0f + 4.0f * amb) : (5.0f * (amb - 1.0f));
+    // 0% -> -6.0 dB (effective diffuse noise attenuation), 100% -> 0.0 dB, 150% -> +2.0 dB (headroom-safe cap)
+    const float sideGainDb = (amb <= 1.0f) ? (-6.0f + 6.0f * amb) : (4.0f * (amb - 1.0f));
     const float sideAmpBoost = std::pow(10.0f, sideGainDb * 0.05f);
     const float arcExp = 1.0f + std::clamp(params.stretchCurve, 0.50f, 1.50f);
     const float arcTailDeg = std::max(0.0f, rlDeg - 30.0f);
@@ -868,7 +884,7 @@ void WideStage3OAUpmixer::processFrame(const SpatialParams& params, bool applyOb
             const float gS_base = (eSum > 1e-10f && pS_rem > 0.0f && dS > 1e-24f)
                 ? (2.0f * pS_rem) / dS
                 : 0.0f;
-            const float gS_sc = std::clamp(gS_base * sideAmpBoost, 0.0f, 2.8f);
+            const float gS_neu = std::clamp(gS_base, 0.0f, 2.8f);
 
             // (e) Layer-2 Unified Diffuse-vs-Unilateral Projection (zero magic thresholds!)
             //     Both coherent (thetaCoh) and center-removed residual (thetaRes) share the exact same
@@ -911,14 +927,20 @@ void WideStage3OAUpmixer::processFrame(const SpatialParams& params, bool applyOb
                 gFR * gFR + gSR * gSR + gRR * gRR + 2.0f * (dFS * gFR * gSR + dSR * gSR * gRR + dFR * gFR * gRR)));
             gFR *= nR; gSR *= nR; gRR *= nR;
 
-            // Exact 3OA SH Cross-Term Power Normalization (C <-> E_L/E_R only)
+            // Exact 3OA SN3D Cross-Term Power Normalization (neutral amb = 100%, C <-> E_L/E_R only)
             const float dotCL = gFL * dCF + gSL * dCS + gRL * dCR;
             const float dotCR = gFR * dCF + gSR * dCS + gRR * dCR;
-            const float pCrossC = 2.0f * gC_sc * gS_sc * (rCEL * dotCL + rCER * dotCR);
-            const float pOut  = std::max(0.10f, pC_out + (gS_sc * gS_sc) * eSum + pCrossC);
+            const float pCrossC = 2.0f * gC_sc * gS_neu * (rCEL * dotCL + rCER * dotCR);
+            const float pOut  = std::max(0.10f, pC_out + (gS_neu * gS_neu) * eSum + pCrossC);
             const float gN    = std::clamp(std::sqrt(1.0f / pOut), 0.5f, 1.8f);
             const float gC    = gN * gC_sc;
-            const float gS    = gN * gS_sc * sideStretchComp;
+            // Decouple user ambienceAmount outside gN on symmetric diffuse share (1 - max(uL, uR)):
+            //   - Pure diffuse / noise gaps (uMax=0, including r<=0.67): full -6..+2 dB control (fixes 0.00 dB bug)
+            //   - Hard-pan / unilateral sources (uMax=1): +0.00 dB invariant
+            //   - Symmetric uMax preserves exact 0.00 dB L/R dialogue balance during noisy dual-source events!
+            const float uMax  = std::max(uL, uR);
+            const float sAmb  = (1.0f - uMax) * sideAmpBoost + uMax;
+            const float gS    = gN * gS_neu * sideStretchComp * sAmb;
 
             // (f) Layer-3 Diffuse-Field EQ + Optional Rear Air + 30 ms Applied Matrix EMA
             const float wEq   = applyObrEq ? wDfPtr[ku] : 1.0f;

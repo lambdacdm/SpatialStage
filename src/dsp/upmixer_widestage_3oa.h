@@ -62,8 +62,8 @@ public:
     // Exact full-3D (az, el) 3OA ACN/SN3D weights.
     static void computeFullSH3(float azimuthRad, float elevationRad, float outSH[kNumSH]) noexcept;
 
-    // Exact Parseval-normalized (sum_q Y_q^2 == 4.0) frontal vocal bloom weights (C + +-30 deg)
-    // and optional 3OA SH vector. Shared across upmixer & SpatialEngine LR4 sub-bass injection.
+    // Exact SN3D acoustic-power normalized (sum_q Y_q^2/(2n_q+1) == 176/105) frontal vocal bloom
+    // weights (C + +-30 deg) and optional 3OA SH vector. Shared across upmixer & SpatialEngine LR4 sub-bass.
     static void computeCenterBloomWeights(float bloomK, float& outCG, float& outSG,
                                           float outSH[kNumSH] = nullptr) noexcept;
 
@@ -106,8 +106,8 @@ private:
         float invSlSpan = 0.0f;
         float invRlSpan = 0.0f;
         float dFL = 0.42f, dSL = 0.79f, dRL = 0.44f;
-        float dFS = 0.25f, dSR = 0.45f, dFR = 0.17f;
-        float dCF = 0.50f, dCS = 0.10f, dCR = 0.05f;
+        float dFS = 0.886f, dSR = 0.632f, dFR = 0.537f;
+        float dCF = 0.871f, dCS = 0.657f, dCR = 0.520f;
         float sideStretchComp = 1.0f;
         int streamSec[kNumStreams] = { 0, 3, 29, 8, 24, 12, 20 };
         float resThetaLut[kResLutSize] = {};

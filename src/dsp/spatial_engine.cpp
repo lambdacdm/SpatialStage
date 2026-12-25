@@ -37,7 +37,7 @@ bool SpatialEngine::prepare(int sampleRate) {
     eq_.prepare(sampleRate);
     hpCalEq_.prepare(sampleRate);
     leveler_.prepare(sampleRate);
-    limiter_.prepare(sampleRate, 8, -1.0f, 1.0f);
+    limiter_.prepare(sampleRate, 8, -1.0f, 2.0f);
     lfeLpf_.prepare(static_cast<double>(sampleRate), 120.0);
     // 2nd-order Butterworth 120 Hz passband group delay at fc/2 (60 Hz) = 2.207 ms across all sample rates
     lfeLpfGdSamples_ = static_cast<int>(std::lround(0.002207 * static_cast<double>(sampleRate)));
@@ -316,6 +316,9 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
             directDrainBlocks_ = 0;
             nativeDirectDrainBlocks_ = 0;
             hpCalEq_.reset();
+            if (p.outputTarget != lastOutputTarget_) {
+                limiter_.reset();
+            }
         } else if (nativeLfeToggle) {
             lfeLpf_.reset();
             lfeDelayRing_.fill(0.0f);
@@ -348,9 +351,24 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
         }
         const bool allowFeedbackTrip = !detectedNativeSurround_ || (inputMaxPeak > 0.966f);
         limiter_.process(outCh, nOut, kBlockSize, allowFeedbackTrip);
+        float pkOutL = 0.0f, pkOutR = 0.0f;
+        double sqOut = 0.0;
+        for (int i = 0; i < kBlockSize; ++i) {
+            const float l = outCh[0][i];
+            const float r = (nOut >= 2) ? outCh[1][i] : l;
+            pkOutL = std::max(pkOutL, std::abs(l));
+            pkOutR = std::max(pkOutR, std::abs(r));
+            sqOut += 0.5 * (static_cast<double>(l) * l + static_cast<double>(r) * r);
+        }
+        outRmsAcc_ = 0.85f * outRmsAcc_ + 0.15f * static_cast<float>(sqOut / kBlockSize);
         meters_.inPeakL.store(pkInL, std::memory_order_relaxed);
         meters_.inPeakR.store(pkInR, std::memory_order_relaxed);
+        meters_.outPeakL.store(pkOutL, std::memory_order_relaxed);
+        meters_.outPeakR.store(pkOutR, std::memory_order_relaxed);
         meters_.inRmsDb.store(10.0f * std::log10(std::max(inRmsAcc_, 1e-10f)), std::memory_order_relaxed);
+        meters_.outRmsDb.store(10.0f * std::log10(std::max(outRmsAcc_, 1e-10f)), std::memory_order_relaxed);
+        meters_.limiterGrDb.store(limiter_.lastGainReductionDb(), std::memory_order_relaxed);
+        meters_.feedbackTripped.store(limiter_.isFeedbackTripped() ? 1 : 0, std::memory_order_relaxed);
         meters_.hpCalAutoPreampDb.store(0.0f, std::memory_order_relaxed);
         meters_.algoLatencySamples.store(limiter_.latencySamples(), std::memory_order_relaxed);
         return;
@@ -683,12 +701,10 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
 
         if (p.bassBypassEnabled) {
             const float lk = std::clamp(p.leakCenter, 0.0f, 1.5f);
-            float cG, sG;
             if (std::abs(lk - curSubBloomK_) > 1e-4f) {
+                float cG, sG;
                 WideStage3OAUpmixer::computeCenterBloomWeights(lk, cG, sG, subBloomSH_);
                 curSubBloomK_ = lk;
-            } else {
-                WideStage3OAUpmixer::computeCenterBloomWeights(lk, cG, sG);
             }
             // Inject STFT-delay-aligned LR4 low-pass cleanly into the SAME unified room (shAmb_):
             // exact 1/sqrt(2) matches FP11.2 mono Center gain (W_DF == 1.0 at <=100 Hz) with 0.00 dB step!

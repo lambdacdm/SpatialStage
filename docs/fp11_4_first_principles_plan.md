@@ -152,10 +152,25 @@
 
 ## 六、实施前红队复核与验收门禁（遵循工程纪律）
 
+### 6.1 Phase A+B 独立对抗性红队审计闭环（2026-12-25，执行前已完成吸收）
+
+两路独立红队子代理（Phase A 限幅器与实时安全审计 / Phase B SN3D 与氛围解耦审计）共捕获 **4 个 `[FATAL]`、5 个 `[MAJOR]`** 隐患，**全部已纳入下方最终执行规格**：
+
+| 编号 | 级别 | 发现的问题 | 最终闭环方案 |
+|---|---|---|---|
+| **A-F1** | `[FATAL]` | 原 1 阶 IIR `attackCoeff_` 在有限前瞻内数学上必然过冲（剩 `5%` 撞硬钳位，导致 `1,733` 个硬削波采样） | 替换为**滑动最小增益窗 + $C^2$ 三级盒式 FIR 平滑起音**，有限时间精确到达目标增益 |
+| **A-F2** | `[FATAL]` | Catmull-Rom 4x 插值评估 `[n-2, n-1]` 区间而 `delay_` 存 `x[n]`（慢 2 采样）；若朴素设 `W=L, M=L` 仍会在突发样本间峰值过冲 | 严格按定理设 **`W = L + 1`（97 @ 48k）**、三级盒式长度 **`N1=L/3, N2=(L-N1)/2, N3=L-N1-N2`（`M = L - 2`）**，使 `[M-1, W-1] = [L-3, L]` 同时覆盖全部 4 个 Catmull-Rom 插值点 |
+| **A-F3** | `[FATAL]` | `float` 累加盒式滑窗长时运行会积累浮点漂移，破坏正常曲目比特级透明与零过冲 | 全程用 **`int64_t` Q28 整数无除三级盒式和**，`sum3_ == unitySum3_` 永久保证比特级 `1.0f` 零漂移 |
+| **A-M2/M3/M4** | `[MAJOR]` | ① `clearFeedbackTrip()` 跨线程写非原子 `feedbackTripped_`/`feedbackHotCount_` 构成数据竞争 UB；② `bypassAllEffects` 漏更新 `feedbackTripped`/`limiterGrDb`/输出表；③ 缺少 `NaN/Inf` 入口净化 | ① `feedbackTripped_` 与 `clearTripPending_` 改为 `std::atomic<bool>` 由 RT 线程安全复位；② `bypassAllEffects` 补齐状态与测表回写；③ 入口 `std::isfinite` 净化；④ 用 $O(1)$ 循环单调双端队列替代 $O(W)$ 扫描（容量 `nextPow2(W+1)`）并加双时间常数释放（`25ms` 快释放 + `25ms/160ms` 慢宏释放）与 `-0.02 dB` 内部余量 `ceilingTarget_` |
+| **B-F1** | `[FATAL]` | 原 Fix 3 写为非对称 `sAmbL` / `sAmbR`：因 `uL`/`uR` 互斥，当双声源（对白+脚步/吉他）叠 `-3..-6 dB` 混响时，会对中置对白注入高达 **`+5.78 dB`** L/R 偏置（连默认 `Game 70%` 预设都会偏 `+1.83 dB`！）并拉歪非相干立体声平衡 `+1.66 dB` | 改为**对称单标量 `uMax = std::max(uL, uR); sAmb = (1.0f - uMax) * sideAmpBoost + uMax; gS = gN * gS_neu * sideStretchComp * sAmb;`**——实测 7 组双声源+混响全部压回 `-0.03..+0.15 dB`（`0.00 dB` 漂移），非相干平衡 `0.00 dB` 漂移，纯弥散 `-6.00 dB` 与 Hard-L `+0.00 dB` 比特级不变 |
+| **B-M1/M2** | `[MAJOR]` | ① SN3D 修正使 `WideStage3OA` 降 `~1.48 dB` 而 `WideStage71OBR` 降 `~1.03 dB`（差 `0.45 dB`），且 `calibrate_modes.cpp` 仍沿用旧 `modeExtBoost=+1.15` 与作废的 15 点联合门禁；② `modeTrimDb_` 回补与 `150% (+2 dB)` 推高瞬态峰值，必须强依赖 Phase A | ① 仅重标定 `modeTrimDb_[0]` 与 `[3]`（保持 `VirtualStereo20`、`EaryRef`、`nativeRoomCalDb_` 零变动），按 `old - new` 实测差值与真曲响度锁齐 `Dry` 基准；② `calibrate_modes.cpp` 拆分为「`amb=100%` 跨宽度等响（含 `3OA` 与 `71OBR`，`<=0.40 LUFS`）」与「`135°` 跨氛围单调灵敏度」；③ 同步清理 `spatial_engine.cpp:690-692` 冗余死调用与过时注释 |
+
+### 6.2 验收门禁
+
 每个阶段动工与收尾均按以下纪律执行：
 1. **对抗性红队审查**：
-   - Phase A：核查 `2.0 ms`（96 采样）滑动最小窗前瞻限幅器的 0 RT 堆分配、总延迟测试断言、瞬态零过冲与 `feedbackTripped` 兼容性；
-   - Phase B：核查 3 处 SN3D 归一化在 `WideStage3OA` / `WideStage71OBR` / `leakCenter > 0` 下的一致性、`dCF = 0.8711` 交叉项守恒、`ambienceAmount = 150% (+2 dB)` 在大响度歌上的限幅器余量；
-   - Phase C：核查 `Reverberant` + `vocalDirectMix > 0` 的 60 Hz 增益同步混合、`v9 → v10` 蓝/绿 8 槽位逐槽无损迁移、**`[FATAL #3]` 硬极左 `50–120 Hz` 贝斯扫频与老摇滚极左贝斯跨 `80 Hz` 连续性**、以及流行双吉他/键盘（`+7.5 ~ +12 dB`）前场扎实度；
+   - Phase A（已闭环）：`2.0 ms`（96 采样）$O(1)$ 单调队列 + Q28 零过冲前瞻限幅器、0 RT 堆分配、线程安全 `clearFeedbackTrip`、`bypassAllEffects` 测表修复、新增 `Test 15`；
+   - Phase B（已闭环）：单一真理源 `shSn3dInnerProduct` 覆盖全部 3 处 SN3D 归一化、`uMax` 对称氛围解耦（`0%→-6 dB, 150%→+2 dB`）、新增 `Test 8e`（含双声源+混响 `[FATAL-1]` 永久回归门禁、`leakCenter` 跨分频与 `71OBR` 相位扫描）；
+   - Phase C（待后续立项）：核查 `Reverberant` + `vocalDirectMix > 0` 的 60 Hz 增益同步混合、`v9 → v10` 蓝/绿 8 槽位逐槽无损迁移、**`[FATAL #3]` 硬极左 `50–120 Hz` 贝斯扫频与老摇滚极左贝斯跨 `80 Hz` 连续性**、以及流行双吉他/键盘（`+7.5 ~ +12 dB`）前场扎实度；
 2. **独立目录编译与全量自动化测试**：在独立构建目录编译全目标（绝不强杀正在运行的 `build/SpatialStage.exe`），运行 `dsp_tests.exe`（0 RT 堆分配、CPU `< 10%`）、`audio_bridge_tests.exe`、`calibrate_modes.exe` 与 `--smoke-test`；
-3. **等响度真耳离线 A/B 验收**：对比 `Dry` / `Eary 7.1` / `FP11.3` / 各阶段候选在流行、宽贝斯、老摇滚硬极左贝斯、底噪人声、UP 主口播与电影定位上的实际表现，全部确认后再逐阶段 `git commit` 归档。
+3. **等响度真耳/离线 A/B 验收**：对比 `Dry` / `Eary 7.1` / `FP11.3` / Phase A+B 在 10 首真曲限幅体检（硬削波数、Pre/Post TP、GR、LUFS）与关键声学指标上的实际表现，全部通过后停止并向用户汇报。

@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <new>
 #include <random>
 #include <vector>
@@ -540,6 +541,185 @@ static void testMovieDirectionalAndDualSource() {
               "%.0f-deg Micro-ILD Narrator Stability: +1.0dB(r=1.0)->%+.2f dB (<2.2), +0.5dB(r=0.92)->%+.2f dB (<1.0)",
               stDeg, tiltCoh1, tiltRoom05);
     }
+
+    // 8e. Phase B Regression Gates: SN3D Norm + Decoupled Symmetric Ambience + LeakCenter + 71OBR
+    {
+        auto measureRmsDb = [&](EngineMode em, float amb, int modeKind, float lk = 0.0f) {
+            SpatialParams tp;
+            tp.spatialEnabled = true;
+            tp.engineMode = em;
+            tp.roomProfile = RoomProfile::Ambient;
+            tp.stretchMaxDeg = 135.0f;
+            tp.ambienceAmount = amb;
+            tp.leakCenter = lk;
+            eng.reset();
+            eng.publishParams(tp);
+            double eL = 0.0, eR = 0.0;
+            for (int b = 0; b < nBlocks; ++b) {
+                for (int i = 0; i < 256; ++i) {
+                    const size_t idx = static_cast<size_t>(b * 256 + i);
+                    if (modeKind == 0) {
+                        inL[static_cast<size_t>(i)] = s1[idx];
+                        inR[static_cast<size_t>(i)] = s2[idx]; // pure uncorrelated diffuse (r=0)
+                    } else {
+                        inL[static_cast<size_t>(i)] = s1[idx];
+                        inR[static_cast<size_t>(i)] = 0.0f;    // pure Hard-L (uMax=1)
+                    }
+                }
+                eng.processStereoBlock(inL.data(), inR.data(), outL.data(), outR.data());
+                if (b >= 30) {
+                    for (int i = 0; i < 256; ++i) {
+                        eL += double(outL[static_cast<size_t>(i)]) * outL[static_cast<size_t>(i)];
+                        eR += double(outR[static_cast<size_t>(i)]) * outR[static_cast<size_t>(i)];
+                    }
+                }
+            }
+            return 10.0 * std::log10(0.5 * (eL + eR) / ((nBlocks - 30) * 256.0) + 1e-18);
+        };
+
+        const double diff100 = measureRmsDb(EngineMode::WideStage3OA, 1.0f, 0);
+        const double diff0   = measureRmsDb(EngineMode::WideStage3OA, 0.0f, 0);
+        const double diff150 = measureRmsDb(EngineMode::WideStage3OA, 1.5f, 0);
+        CHECK((diff0 - diff100) <= -5.0 && (diff150 - diff100) >= 1.6 && (diff150 - diff100) <= 2.4,
+              "Phase B Pure Diffuse Ambience Control: 0%%=%+.2f dB (<=-5.0), 150%%=%+.2f dB (+1.6..+2.4)",
+              diff0 - diff100, diff150 - diff100);
+
+        const double hl100 = measureRmsDb(EngineMode::WideStage3OA, 1.0f, 1);
+        const double hl0   = measureRmsDb(EngineMode::WideStage3OA, 0.0f, 1);
+        const double hl150 = measureRmsDb(EngineMode::WideStage3OA, 1.5f, 1);
+        CHECK(std::abs(hl0 - hl100) < 0.25 && std::abs(hl150 - hl100) < 0.25,
+              "Phase B Hard-L Ambience Invariance: 0%%=%+.2f dB, 150%%=%+.2f dB (|err|<0.25)",
+              hl0 - hl100, hl150 - hl100);
+
+        // Permanent Red-Team [FATAL-1] Guard: Noisy Dual-Source (Center dialogue + 2x Hard-L event + -3 dB diffuse)
+        // Must NEVER pull centered dialogue off-center at amb=0%, 70% (Game default!), or 150%!
+        const size_t totalS = s1.size();
+        std::mt19937 rng8e(8881);
+        std::normal_distribution<float> g8e(0.0f, 0.12f);
+        std::vector<float> s3(totalS), s4(totalS);
+        for (size_t i = 0; i < totalS; ++i) { s3[i] = g8e(rng8e); s4[i] = g8e(rng8e); }
+        auto measureNoisyDualDialBias = [&](float amb) {
+            SpatialParams tp;
+            tp.spatialEnabled = true;
+            tp.engineMode = EngineMode::WideStage3OA;
+            tp.roomProfile = RoomProfile::Ambient;
+            tp.stretchMaxDeg = 135.0f;
+            tp.ambienceAmount = amb;
+            eng.reset();
+            eng.publishParams(tp);
+            // Correlate output with centered dialogue s1 (orthogonal to s2/s3/s4) at exact engine delay!
+            const int delay = eng.currentAlgoLatencySamples();
+            double cL = 0.0, cR = 0.0, eS1 = 0.0;
+            // Band-pass check via direct s1 correlation across steady blocks:
+            // Compare total L/R power of (s1 + 2*HardL(s2) + 0.707*diff) minus (-s1 + 2*HardL(s2) + 0.707*diff) / 2!
+            // Polarity-inversion exact isolation of centered dialogue s1 response (zero delay sensitivity!):
+            std::vector<float> pOutL(totalS), pOutR(totalS), nOutL(totalS), nOutR(totalS);
+            for (int sign = 0; sign < 2; ++sign) {
+                const float sgn = (sign == 0) ? 1.0f : -1.0f;
+                eng.reset();
+                eng.publishParams(tp);
+                for (int b = 0; b < nBlocks; ++b) {
+                    for (int i = 0; i < 256; ++i) {
+                        const size_t idx = static_cast<size_t>(b * 256 + i);
+                        inL[static_cast<size_t>(i)] = 0.25f * (sgn * s1[idx] + 2.0f * s2[idx] + 0.707f * s3[idx]);
+                        inR[static_cast<size_t>(i)] = 0.25f * (sgn * s1[idx] + 0.707f * s4[idx]);
+                    }
+                    eng.processStereoBlock(inL.data(), inR.data(), outL.data(), outR.data());
+                    for (int i = 0; i < 256; ++i) {
+                        const size_t idx = static_cast<size_t>(b * 256 + i);
+                        if (sign == 0) { pOutL[idx] = outL[static_cast<size_t>(i)]; pOutR[idx] = outR[static_cast<size_t>(i)]; }
+                        else           { nOutL[idx] = outL[static_cast<size_t>(i)]; nOutR[idx] = outR[static_cast<size_t>(i)]; }
+                    }
+                }
+            }
+            (void)delay; (void)eS1;
+            for (size_t idx = 30 * 256; idx < totalS; ++idx) {
+                const double dL = 0.5 * (double(pOutL[idx]) - double(nOutL[idx]));
+                const double dR = 0.5 * (double(pOutR[idx]) - double(nOutR[idx]));
+                cL += dL * dL;
+                cR += dR * dR;
+            }
+            return 10.0 * std::log10((cL + 1e-18) / (cR + 1e-18));
+        };
+        const double db0   = measureNoisyDualDialBias(0.0f);
+        const double db70  = measureNoisyDualDialBias(0.7f);
+        const double db150 = measureNoisyDualDialBias(1.5f);
+        CHECK(std::abs(db0) < 0.6 && std::abs(db70) < 0.6 && std::abs(db150) < 0.6,
+              "Phase B Noisy Dual-Source Dialogue Balance (FATAL-1 Guard): 0%%=%+.2f, 70%%=%+.2f, 150%%=%+.2f dB (|err|<0.6)",
+              db0, db70, db150);
+
+        // leakCenter = 0.5 & 1.0 LR4 100 Hz crossover continuity for BOTH WideStage3OA and WideStage71OBR
+        for (auto em : { EngineMode::WideStage3OA, EngineMode::WideStage71OBR }) {
+            const char* emName = (em == EngineMode::WideStage3OA) ? "3OA" : "71OBR";
+            for (float lk : { 0.5f, 1.0f }) {
+                SpatialParams lp;
+                lp.spatialEnabled = true;
+                lp.engineMode = em;
+                lp.roomProfile = RoomProfile::Ambient;
+                lp.bassBypassEnabled = true;
+                lp.bassBypassHz = 100.0f;
+                lp.leakCenter = lk;
+                float fDb[3] = {};
+                const float fs3[3] = { 60.0f, 100.0f, 160.0f };
+                for (int fi = 0; fi < 3; ++fi) {
+                    eng.reset();
+                    eng.publishParams(lp);
+                    double e = 0.0;
+                    for (int b = 0; b < 45; ++b) {
+                        for (int i = 0; i < 256; ++i) {
+                            const float x = 0.2f * std::sin(2.0f * kPi * fs3[fi] * static_cast<float>(b * 256 + i) / 48000.0f);
+                            inL[static_cast<size_t>(i)] = x;
+                            inR[static_cast<size_t>(i)] = x;
+                        }
+                        eng.processStereoBlock(inL.data(), inR.data(), outL.data(), outR.data());
+                        if (b >= 25) for (int i = 0; i < 256; ++i) e += double(outL[static_cast<size_t>(i)]) * outL[static_cast<size_t>(i)];
+                    }
+                    fDb[fi] = 10.0f * std::log10(static_cast<float>(e / (20 * 256) + 1e-12));
+                }
+                const float notch = fDb[1] - 0.5f * (fDb[0] + fDb[2]);
+                CHECK(std::abs(notch) < 2.0f,
+                      "Phase B %s leakCenter=%.1f LR4 100Hz crossover notch = %+.2f dB (|err|<2.0)",
+                      emName, lk, notch);
+            }
+        }
+
+        // WideStage71OBR 0..180 deg phase sweep regression
+        {
+            SpatialParams pp;
+            pp.spatialEnabled = true;
+            pp.engineMode = EngineMode::WideStage71OBR;
+            pp.roomProfile = RoomProfile::Ambient;
+            pp.stretchMaxDeg = 90.0f;
+            pp.bassBypassEnabled = false;
+            float mn = 999.0f, mx = -999.0f, prev = 0.0f, maxStep = 0.0f;
+            for (int deg = 0; deg <= 180; deg += 10) {
+                eng.reset();
+                eng.publishParams(pp);
+                const float ph = static_cast<float>(deg) * (kPi / 180.0f);
+                double e = 0.0;
+                for (int b = 0; b < 45; ++b) {
+                    for (int i = 0; i < 256; ++i) {
+                        const float t = static_cast<float>(b * 256 + i) / 48000.0f;
+                        inL[static_cast<size_t>(i)] = 0.25f * std::sin(2.0f * kPi * 1000.0f * t);
+                        inR[static_cast<size_t>(i)] = 0.25f * std::sin(2.0f * kPi * 1000.0f * t + ph);
+                    }
+                    eng.processStereoBlock(inL.data(), inR.data(), outL.data(), outR.data());
+                    if (b >= 25) {
+                        for (int i = 0; i < 256; ++i) {
+                            e += 0.5 * (double(outL[static_cast<size_t>(i)]) * outL[static_cast<size_t>(i)] +
+                                        double(outR[static_cast<size_t>(i)]) * outR[static_cast<size_t>(i)]);
+                        }
+                    }
+                }
+                const float db = 10.0f * std::log10(static_cast<float>(e / (20 * 256) + 1e-12));
+                if (deg > 0) maxStep = std::max(maxStep, std::abs(db - prev));
+                prev = db; mn = std::min(mn, db); mx = std::max(mx, db);
+            }
+            CHECK((mx - mn) < 5.0f && maxStep < 1.5f,
+                  "Phase B WideStage71OBR 0..180 phase sweep: span=%.2f dB (<5.0), maxStep=%.2f dB (<1.5)",
+                  mx - mn, maxStep);
+        }
+    }
 }
 
 static void testAntiPhaseStability() {
@@ -930,6 +1110,185 @@ static void testDolbyVolumeLeveler() {
           "Noise-floor guard prevents boosting -54 LUFS hiss/hum: %+.2f dB (<+2.0 dB)", rHiss.gainDb);
 }
 
+// -----------------------------------------------------------------------------
+// Test 15: Phase A 2.0 ms Zero-Overshoot Lookahead True-Peak Safety Limiter
+// -----------------------------------------------------------------------------
+static void testZeroOvershootLookaheadLimiter() {
+    std::printf("\n=== Test 15: Phase A 2.0 ms Zero-Overshoot Lookahead True-Peak Limiter ===\n");
+    const float kCeil = std::pow(10.0f, -1.0f / 20.0f);
+
+    // 1. Exact latency at 48 kHz (96 samples) & 96 kHz (192 samples) via Dirac impulse
+    for (double fs : { 48000.0, 96000.0 }) {
+        const int expected = static_cast<int>(std::lround(fs * 0.002));
+        TruePeakSafetyLimiter lim;
+        lim.prepare(fs, 2, -1.0f, 2.0f);
+        std::vector<float> bL(512, 0.0f), bR(512, 0.0f);
+        bL[32] = 0.5f;
+        bR[32] = 0.5f;
+        float* ptrs[2] = { bL.data(), bR.data() };
+        lim.process(ptrs, 2, 512, true);
+        int bestIdx = -1;
+        float bestVal = 0.0f;
+        for (int i = 0; i < 512; ++i) {
+            if (std::abs(bL[static_cast<size_t>(i)]) > bestVal) {
+                bestVal = std::abs(bL[static_cast<size_t>(i)]);
+                bestIdx = i;
+            }
+        }
+        CHECK(lim.latencySamples() == expected && (bestIdx - 32) == expected && std::abs(bestVal - 0.5f) == 0.0f,
+              "Limiter %.0f Hz exact latency=%d (reported %d), bit-exact impulse amp=%.6f",
+              fs, bestIdx - 32, lim.latencySamples(), bestVal);
+    }
+
+    // 2. Long-run bit-exact unity transparency on normal (-15 LUFS) stereo signal (no float boxcar drift!)
+    {
+        TruePeakSafetyLimiter lim;
+        lim.prepare(48000.0, 2, -1.0f, 2.0f);
+        const int L = lim.latencySamples();
+        const int N = 48000; // 1.0 s
+        std::vector<float> origL(N), origR(N), bufL(N), bufR(N);
+        for (int i = 0; i < N; ++i) {
+            origL[static_cast<size_t>(i)] = bufL[static_cast<size_t>(i)] = 0.25f * std::sin(2.0f * kPi * 440.0f * i / 48000.0f);
+            origR[static_cast<size_t>(i)] = bufR[static_cast<size_t>(i)] = 0.20f * std::sin(2.0f * kPi * 733.0f * i / 48000.0f);
+        }
+        float* ptrs[2] = { bufL.data(), bufR.data() };
+        lim.process(ptrs, 2, N, true);
+        double maxDiff = 0.0;
+        for (int i = L; i < N; ++i) {
+            maxDiff = std::max(maxDiff, std::abs(double(bufL[static_cast<size_t>(i)]) - double(origL[static_cast<size_t>(i - L)])));
+            maxDiff = std::max(maxDiff, std::abs(double(bufR[static_cast<size_t>(i)]) - double(origR[static_cast<size_t>(i - L)])));
+        }
+        CHECK(maxDiff == 0.0 && lim.hardClampHits() == 0,
+              "Bit-exact unity transparency over 48k samples (maxDiff=%.3e, clampHits=%llu)",
+              maxDiff, static_cast<unsigned long long>(lim.hardClampHits()));
+    }
+
+    // 3. Zero hard-clamp hits on brutal +8 dBFS step/impulse/chirp transients AND fs/4 inter-sample peaks + 0 RT allocs!
+    {
+        TruePeakSafetyLimiter lim;
+        lim.prepare(48000.0, 8, -1.0f, 2.0f);
+        std::array<std::vector<float>, 8> ch;
+        float* ptrs[8];
+        for (int c = 0; c < 8; ++c) { ch[c].assign(256, 0.0f); ptrs[c] = ch[c].data(); }
+
+        std::mt19937 rng(777);
+        std::normal_distribution<float> gn(0.0f, 0.85f);
+        float maxSample = 0.0f;
+        float maxInterp = 0.0f;
+        float prev[8][3] = {};
+
+        g_rtAllocCount = 0;
+        g_forbidRtAlloc = true;
+        for (int b = 0; b < 60; ++b) {
+            for (int i = 0; i < 256; ++i) {
+                const int gIdx = b * 256 + i;
+                for (int c = 0; c < 8; ++c) {
+                    float v = 0.0f;
+                    if (b == 5 && i == 100 && c == 0) v = 2.50f;                     // +8 dBFS Dirac impulse
+                    else if (b == 12 && i >= 64 && i < 128 && c == 1) v = 2.40f;     // +7.6 dBFS step
+                    else if (b >= 20 && b < 30 && c < 2) {                           // fs/4 worst-case inter-sample peak (+A,+A,-A,-A)
+                        v = (((gIdx >> 1) & 1) == 0 ? 1.80f : -1.80f);
+                    } else if (b >= 35 && b < 55 && c < 2) {                         // dense hot broadband peaks
+                        v = gn(rng);
+                    }
+                    ch[static_cast<size_t>(c)][static_cast<size_t>(i)] = v;
+                }
+            }
+            lim.process(ptrs, 8, 256, false);
+            for (int i = 0; i < 256; ++i) {
+                for (int c = 0; c < 8; ++c) {
+                    const float x3 = ch[static_cast<size_t>(c)][static_cast<size_t>(i)];
+                    const float x2 = prev[c][0], x1 = prev[c][1], x0 = prev[c][2];
+                    prev[c][2] = x1; prev[c][1] = x2; prev[c][0] = x3;
+                    maxSample = std::max(maxSample, std::abs(x3));
+                    const float a = -0.5f * x0 + 1.5f * x1 - 1.5f * x2 + 0.5f * x3;
+                    const float bb = x0 - 2.5f * x1 + 2.0f * x2 - 0.5f * x3;
+                    const float d = -0.5f * x0 + 0.5f * x2;
+                    const float e = x1;
+                    for (float t : { 0.25f, 0.50f, 0.75f }) {
+                        const float yt = ((a * t + bb) * t + d) * t + e;
+                        maxInterp = std::max(maxInterp, std::abs(yt));
+                    }
+                }
+            }
+        }
+        g_forbidRtAlloc = false;
+        const int rtAllocs = g_rtAllocCount;
+        CHECK(lim.hardClampHits() == 0 && maxSample <= kCeil + 1e-5f && maxInterp <= kCeil + 2e-4f && rtAllocs == 0,
+              "Brutal +8 dBFS transients & fs/4 TP: clampHits=%llu (==0), maxSample=%.5f, max4xTP=%.5f (ceil=%.5f), rtAllocs=%d",
+              static_cast<unsigned long long>(lim.hardClampHits()), maxSample, maxInterp, kCeil, rtAllocs);
+    }
+
+    // 4. Dual-time-constant release: sustained hot 50 Hz bass envelope has low ripple (<0.20 dB) vs transient recovery
+    {
+        TruePeakSafetyLimiter lim;
+        lim.prepare(48000.0, 2, -1.0f, 2.0f);
+        const int N = 48000; // 1.0 s sustained +4 dBFS 50 Hz bass
+        std::vector<float> bL(N), bR(N);
+        for (int i = 0; i < N; ++i) {
+            const float x = 1.60f * std::sin(2.0f * kPi * 50.0f * i / 48000.0f);
+            bL[static_cast<size_t>(i)] = bR[static_cast<size_t>(i)] = x;
+        }
+        float* ptrs[2] = { bL.data(), bR.data() };
+        lim.process(ptrs, 2, N, false);
+        // Measure cycle-to-cycle peak envelope stability over last 0.5 s + zero hard clamps
+        float minCyclePk = 999.0f, maxCyclePk = 0.0f;
+        const int cyc = 960; // 48000 / 50
+        for (int start = 24000; start + cyc <= N; start += cyc) {
+            float pk = 0.0f;
+            for (int i = start; i < start + cyc; ++i) pk = std::max(pk, std::abs(bL[static_cast<size_t>(i)]));
+            minCyclePk = std::min(minCyclePk, pk);
+            maxCyclePk = std::max(maxCyclePk, pk);
+        }
+        const float rippleDb = 20.0f * std::log10(maxCyclePk / std::max(minCyclePk, 1e-6f));
+        CHECK(lim.hardClampHits() == 0 && rippleDb < 0.25f && maxCyclePk <= kCeil + 1e-5f,
+              "Sustained +4 dBFS 50 Hz bass dual-release: clampHits=%llu, cycleRipple=%.3f dB (<0.25), pk=%.5f",
+              static_cast<unsigned long long>(lim.hardClampHits()), rippleDb, maxCyclePk);
+    }
+
+    // 5. Thread-safe feedback trip/clear, NaN/Inf input sanitization, and SpatialEngine Hard-Bypass meter propagation!
+    {
+        TruePeakSafetyLimiter lim;
+        lim.prepare(48000.0, 2, -1.0f, 2.0f);
+        std::vector<float> bL(256, 1.2f), bR(256, 1.2f);
+        float* ptrs[2] = { bL.data(), bR.data() };
+        for (int b = 0; b < 15; ++b) {
+            std::fill(bL.begin(), bL.end(), 1.2f);
+            std::fill(bR.begin(), bR.end(), 1.2f);
+            lim.process(ptrs, 2, 256, true);
+        }
+        const bool didTrip = lim.isFeedbackTripped();
+        lim.clearFeedbackTrip();
+        // Inject NaN + quiet valid sine -> verify recovery & zero NaN output
+        for (int i = 0; i < 256; ++i) {
+            bL[static_cast<size_t>(i)] = (i == 10) ? std::numeric_limits<float>::quiet_NaN() : 0.2f;
+            bR[static_cast<size_t>(i)] = (i == 20) ? std::numeric_limits<float>::infinity()  : 0.2f;
+        }
+        lim.process(ptrs, 2, 256, true);
+        bool allFinite = true;
+        for (int i = 0; i < 256; ++i) {
+            if (!std::isfinite(bL[static_cast<size_t>(i)]) || !std::isfinite(bR[static_cast<size_t>(i)])) allFinite = false;
+        }
+        CHECK(didTrip && !lim.isFeedbackTripped() && allFinite,
+              "Feedback trip/clear + NaN/Inf sanitization: didTrip=%d, cleared=%d, allFinite=%d",
+              didTrip ? 1 : 0, lim.isFeedbackTripped() ? 0 : 1, allFinite ? 1 : 0);
+
+        // Verify SpatialEngine Hard-Bypass (`bypassAllEffects=true`) propagates feedbackTripped & output meters!
+        SpatialEngine eng;
+        eng.prepare(48000);
+        SpatialParams bp;
+        bp.bypassAllEffects = true;
+        eng.publishParams(bp);
+        std::vector<float> inL(256, 1.2f), inR(256, 1.2f), outL(256), outR(256);
+        for (int b = 0; b < 15; ++b) eng.processStereoBlock(inL.data(), inR.data(), outL.data(), outR.data());
+        const int trippedMeter = eng.meters().feedbackTripped.load();
+        const float grMeter = eng.meters().limiterGrDb.load();
+        CHECK(trippedMeter == 1 && grMeter < -1.0f,
+              "Hard-Bypass propagates feedbackTripped=%d & limiterGrDb=%.2f dB to UI meters",
+              trippedMeter, grMeter);
+    }
+}
+
 int main() {
     testShAccuracy();
     testStftLatencyAndCola();
@@ -945,6 +1304,7 @@ int main() {
     testNative71SurroundTrimAndDialogueBoost();
     testPostBinauralHpCalEqIsolationAndBitExactMusic();
     testDolbyVolumeLeveler();
+    testZeroOvershootLookaheadLimiter();
 
     std::printf("\n============================================\n");
     std::printf("Phase 1+P0 DSP Objective Tests: %s (failures=%d)\n",

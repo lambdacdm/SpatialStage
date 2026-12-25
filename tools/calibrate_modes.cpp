@@ -157,36 +157,45 @@ int main() {
         }
     }
 
-    // Check stretch invariance (30 deg vs 90 deg vs 135 deg) on WideStage3OA Ambient
-    std::printf("\n=== Stretch Invariance Check (WideStage3OA Ambient) ===\n");
-    for (float deg : {30.0f, 60.0f, 90.0f, 120.0f, 135.0f}) {
+    // Check stretch invariance at default amb=100% (30..135 deg) on BOTH WideStage3OA & WideStage71OBR
+    for (auto em : {EngineMode::WideStage3OA, EngineMode::WideStage71OBR}) {
+        const char* emName = (em == EngineMode::WideStage3OA) ? "WideStage3OA" : "WideStage71OBR";
+        std::printf("\n=== Stretch Invariance Check (%s Ambient, amb=100%%) ===\n", emName);
+        double sMin = 999.0, sMax = -999.0;
+        for (float deg : {30.0f, 60.0f, 90.0f, 120.0f, 135.0f}) {
+            SpatialParams p;
+            p.spatialEnabled = true;
+            p.engineMode = em;
+            p.roomProfile = RoomProfile::Ambient;
+            p.stretchMaxDeg = deg;
+            p.ambienceAmount = 1.0f;
+            const double lufs = measureModeLufs(L, R, p);
+            sMin = std::min(sMin, lufs);
+            sMax = std::max(sMax, lufs);
+            std::printf("  stretch=%5.1f deg -> raw=%.2f LUFS (delta vs dry=%+.2f dB)\n", deg, lufs, lufs - dryLufs);
+        }
+        std::printf("  Stretch Span (max - min) = %.2f LUFS (target <= 0.40 LUFS)\n", sMax - sMin);
+    }
+
+    // Check decoupled Ambience Sensitivity (0%..150% at 135 deg, monotonic positive diffuse control)
+    std::printf("\n=== Ambience Sensitivity Check (WideStage3OA Ambient, 135 deg) ===\n");
+    double amb100 = 0.0;
+    std::vector<std::pair<float, double>> ambRes;
+    for (float amb : {0.0f, 0.5f, 1.0f, 1.25f, 1.5f}) {
         SpatialParams p;
         p.spatialEnabled = true;
         p.engineMode = EngineMode::WideStage3OA;
         p.roomProfile = RoomProfile::Ambient;
-        p.stretchMaxDeg = deg;
+        p.stretchMaxDeg = 135.0f;
+        p.ambienceAmount = amb;
         const double lufs = measureModeLufs(L, R, p);
-        std::printf("  stretch=%5.1f deg -> raw=%.2f LUFS (trim=%+.2f dB)\n", deg, lufs, dryLufs - lufs);
+        ambRes.push_back({amb, lufs});
+        if (std::abs(amb - 1.0f) < 1e-4f) amb100 = lufs;
     }
-
-    // Check 0%..150% Ambience Equal-Loudness Grid (with post-OBR ambTrim active!)
-    std::printf("\n=== Ambience x Stretch Equal-Loudness Grid (WideStage3OA Ambient, post-OBR ambTrim) ===\n");
-    double gridMin = 999.0, gridMax = -999.0;
-    for (float amb : {0.0f, 0.5f, 1.0f, 1.25f, 1.5f}) {
-        for (float deg : {30.0f, 90.0f, 135.0f}) {
-            SpatialParams p;
-            p.spatialEnabled = true;
-            p.engineMode = EngineMode::WideStage3OA;
-            p.roomProfile = RoomProfile::Ambient;
-            p.stretchMaxDeg = deg;
-            p.ambienceAmount = amb;
-            const double lufs = measureModeLufs(L, R, p);
-            gridMin = std::min(gridMin, lufs);
-            gridMax = std::max(gridMax, lufs);
-            std::printf("  amb=%3.0f%% | deg=%5.1f -> raw=%.2f LUFS\n", amb * 100.0f, deg, lufs);
-        }
+    for (const auto& [amb, lufs] : ambRes) {
+        std::printf("  amb=%3.0f%% | deg=135.0 -> raw=%.2f LUFS (vs 100%%=%+.2f dB)\n",
+                    amb * 100.0f, lufs, lufs - amb100);
     }
-    std::printf("  Grid Span (max - min) = %.2f LUFS (target <= 0.80 LUFS)\n", gridMax - gridMin);
 
     // Native 7.1 Surround calibration (same music signal distributed across 7.1 channels)
     std::printf("\n=== Native 7.1 Calibration ===\n");
