@@ -191,7 +191,7 @@ SceneProfile ConfigStore::defaultSceneProfile(bool isGreen, SceneSlot slot) noex
             s.ambienceAmount = 0.70f;
             s.heightAmount = 0.20f;
             s.leakCenter = 0.00f;
-            s.vocalDirectMix = isGreen ? 0.00f : 0.15f;
+            s.vocalDirectMix = 0.00f;
             s.diffuseAmbientSend = 1.00f;
             s.rearAirDb = 0.00f;
             s.bassBypassEnabled = true;
@@ -294,16 +294,13 @@ bool ConfigStore::isSceneAtDefault(bool isGreen, SceneSlot slot, const SceneProf
         return true;
     }
 
-    // Blue (2.0 upmix) plane fields
+    // Blue (2.0 upmix) plane fields (hidden pruned knobs stretchCurve/heightAmount/rearAirDb omitted)
     if (cur.engineMode != def.engineMode) return false;
     if (cur.latencyMode != def.latencyMode) return false;
     if (!nearF(cur.stretchMaxDeg, def.stretchMaxDeg, 0.5f)) return false;
-    if (!nearF(cur.stretchCurve, def.stretchCurve, 0.005f)) return false;
     if (!nearF(cur.ambienceAmount, def.ambienceAmount, 0.005f)) return false;
-    if (!nearF(cur.heightAmount, def.heightAmount, 0.005f)) return false;
     if (!nearF(cur.leakCenter, def.leakCenter, 0.005f)) return false;
     if (!nearF(cur.diffuseAmbientSend, def.diffuseAmbientSend, 0.005f)) return false;
-    if (!nearF(cur.rearAirDb, def.rearAirDb, 0.05f)) return false;
     if (cur.bassBypassEnabled != def.bassBypassEnabled) return false;
     if (!nearF(cur.bassBypassHz, def.bassBypassHz, 0.5f)) return false;
     return true;
@@ -327,7 +324,7 @@ bool ConfigStore::saveToPath(const std::wstring& path, const AppConfig& cfg) {
     if (!f) return false;
     const auto& p = cfg.params;
 
-    f << "dspTuningVersion=10\n";
+    f << "dspTuningVersion=11\n";
     f << "activeBlueScene=" << static_cast<int>(cfg.activeBlueScene) << "\n";
     f << "activeGreenScene=" << static_cast<int>(cfg.activeGreenScene) << "\n";
     f << "spatialEnabled=" << (p.spatialEnabled ? 1 : 0) << "\n";
@@ -500,6 +497,26 @@ bool ConfigStore::loadFromPath(const std::wstring& path, AppConfig& cfg, bool pe
             const auto slot = static_cast<SceneSlot>(i);
             migrateSlotV10(false, slot, cfg.blueScenes[static_cast<size_t>(i)]);
             migrateSlotV10(true,  slot, cfg.greenScenes[static_cast<size_t>(i)]);
+        }
+        migrated = true;
+    }
+
+    if (dspTuningVersion < 11) {
+        // v11: Restore pruned UI fields (stretchCurve/heightAmount/rearAirDb) to exact per-slot defaults
+        // and migrate untouched Game-Blue vocalDirectMix (0.15 -> 0.00, which was a no-op in Direct room).
+        auto migrateSlotV11 = [](bool isGreen, SceneSlot slot, SceneProfile& s) {
+            const SceneProfile def = defaultSceneProfile(isGreen, slot);
+            s.stretchCurve = def.stretchCurve;
+            s.heightAmount = def.heightAmount;
+            s.rearAirDb    = def.rearAirDb;
+            if (!isGreen && slot == SceneSlot::Game && std::abs(s.vocalDirectMix - 0.15f) < 0.01f) {
+                s.vocalDirectMix = def.vocalDirectMix;
+            }
+        };
+        for (int i = 0; i < static_cast<int>(SceneSlot::Count); ++i) {
+            const auto slot = static_cast<SceneSlot>(i);
+            migrateSlotV11(false, slot, cfg.blueScenes[static_cast<size_t>(i)]);
+            migrateSlotV11(true,  slot, cfg.greenScenes[static_cast<size_t>(i)]);
         }
         migrated = true;
     }

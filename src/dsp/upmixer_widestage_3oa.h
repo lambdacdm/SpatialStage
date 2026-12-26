@@ -6,6 +6,7 @@
 
 #include "dsp/fft_wrapper.h"
 #include "dsp/spatial_types.h"
+#include "dsp/upmixer_widestage_3oa_kernels.h"
 
 namespace spatial {
 
@@ -47,11 +48,14 @@ public:
 
     // Mode 1: Direct 3OA continuous sphere output (outAmbientSH[16] + outDirectSH[16]).
     // Set applyObrEq=false when feeding physical Home Theater 5.1/7.1 speakers (no KU100 HRIR).
+    // dirLowCal & dirVocalExtra calibrate Direct center loudness to the active OBR room (1.0f for Direct/HT).
     void process(const float* inL, const float* inR,
                  float* const* outAmbientSH, float* const* outDirectSH,
                  int numSamples, const SpatialParams& params,
                  float* radarOut = nullptr,
-                 bool applyObrEq = true) noexcept;
+                 bool applyObrEq = true,
+                 float dirLowCal = 1.0f,
+                 float dirVocalExtra = 1.0f) noexcept;
 
     // Mode 2: Discrete Windows 7.1 speaker output {FL, FR, C, LFE(0), RL, RR, SL, SR}
     // ready for exact OBR 7.1 binaural rendering or 7.1 speaker output.
@@ -115,6 +119,7 @@ private:
         float sideDeg = 90.0f;
         float rearDeg = 135.0f;
         float sn3dGram[kNumStreams][kNumStreams] = {};
+        Sn3dGramSym19 gram19 = {};
         float sh[kNumStreams][kNumSH] = {};
         float spk7[kNumStreams][7] = {};
     };
@@ -122,16 +127,17 @@ private:
     void buildWindows();
     void updateArcGeometry(const SpatialParams& params, bool applyObrEq, bool is71Mode) noexcept;
     void runStftHops(const float* inL, const float* inR, int numSamples,
-                     const SpatialParams& params, bool applyObrEq, bool is71Mode) noexcept;
+                     const SpatialParams& params, bool applyObrEq, bool is71Mode,
+                     float dirVocalExtra) noexcept;
     void processChunk3OA(const float* inL, const float* inR,
                          float* const* outAmbientSH, float* const* outDirectSH,
                          int numSamples, const SpatialParams& params,
-                         bool applyObrEq) noexcept;
+                         bool applyObrEq, float dirLowCal, float dirVocalExtra) noexcept;
     void processChunk71(const float* inL, const float* inR,
                         float* const* outWin8, int numSamples,
                         const SpatialParams& params,
                         bool applyObrEq) noexcept;
-    void processFrame(const SpatialParams& params, bool applyObrEq) noexcept;
+    void processFrame(const SpatialParams& params, bool applyObrEq, float dirVocalExtra) noexcept;
 
     double sampleRate_ = 48000.0;
     LatencyMode latencyMode_ = LatencyMode::MusicBalanced;
@@ -140,37 +146,42 @@ private:
     int hopSize_ = 64;
     int fftSize_ = 2048;
     int algoLatency_ = 960;
+    bool useUnorderedPffft_ = false;
+    bool useAvx2_ = false;
 
     RealFFT fft_;
-    std::vector<float> winAna_;
-    std::vector<float> winSyn_;
+    AlignedFloatBuf winAna_;
+    AlignedFloatBuf winSyn_;
+    AlignedFloatBuf winSynScaled_; // winSyn_ / fftSize_ for unscaled unordered PFFFT inverse
 
-    // Sliding input buffers (length = anaSize_)
-    std::vector<float> inRingL_;
-    std::vector<float> inRingR_;
+    // Double-mirrored circular input buffers (length = 2 * anaSize_, zero memmove!)
+    AlignedFloatBuf inRingL_;
+    AlignedFloatBuf inRingR_;
+    int inWrite_ = 0;
     int inFill_ = 0;
 
     // 7 stationary phase-intact streams OLA & FIFO buffers
-    std::array<std::vector<float>, kNumStreams> ola_;
+    std::array<AlignedFloatBuf, kNumStreams> ola_;
     std::array<std::vector<float>, kNumStreams> fifo_;
-    std::array<std::vector<float>, kNumStreams> specStream_;
+    std::array<AlignedFloatBuf, kNumStreams> specStream_;
     int outCap_ = 2048;
     int outAvail_ = 0;
 
-    // Pre-allocated STFT work buffers (zero RT heap allocations)
-    std::vector<float> tmpTime_;
-    std::vector<float> specL_;
-    std::vector<float> specR_;
+    // Pre-allocated aligned STFT work buffers (zero RT heap allocations)
+    AlignedFloatBuf tmpTime_;
+    AlignedFloatBuf specL_;
+    AlignedFloatBuf specR_;
 
-    // Minimal per-bin state (length = fftSize_/2 + 1):
-    //   - 25 ms temporal covariance EMA (zero ERB smearing) -> MSC_+ & uBar
+    // Aligned SoA per-bin states (length = fftSize_/2 + 8; slot 0 = DC, slot nHalf = Nyquist):
+    //   - 50 ms temporal covariance EMA (zero ERB smearing) -> MSC_+ & uBar
     //   - 3 ms real-gain EMA (active bins only -> unity cold-start impulse!)
-    std::vector<float> covLL_;
-    std::vector<float> covRR_;
-    std::vector<float> covLRRe_;
-    std::vector<Gain7> gainSm_;
-    std::vector<uint8_t> binInited_;
-    std::vector<float> rearAirShape_;
+    AlignedFloatBuf covLL_;
+    AlignedFloatBuf covRR_;
+    AlignedFloatBuf covLRRe_;
+    AlignedFloatBuf initedMask_; // 0.0f or all-1 bits for branchless SIMD blendv
+    std::array<AlignedFloatBuf, 13> gSm_; // 0..6 = g[0..6], 7..12 = gCross[0..5]
+    AlignedFloatBuf rearAirSoa_;
+    AlignedFloatBuf vocalBoostSoa_;
 
     // Layer-3 KU100 HRIR auto-derived peak lateral angle per room (from Obr3OAPool)
     float roomAutoSideDeg_[3] = { 58.0f, 58.0f, 61.0f };
@@ -200,6 +211,7 @@ private:
     float curSh_[kNumStreams][kNumSH] = {};
     float curSpk7_[kNumStreams][7] = {};
     float curVocDirMix_ = 0.0f;
+    float curDirLowCal_ = 1.0f;
     float curDiffAmbSend_ = 1.0f;
 
     // Smoothed 32-sector radar display energy

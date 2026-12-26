@@ -570,7 +570,7 @@ void SpatialStageApp::renderPageAdvanced(float width, float height) {
     ImGui::Dummy(ImVec2(0, dp(10)));
 
 #ifdef SPATIALSTAGE_INTERNAL_AB_BENCH
-    // 2) Independent Row 2: 7.1 环绕算法 (SpatialStage vs Eary 经典) — Optional A/B benchmark build only
+    // 2) Independent Row 2: 7.1 环绕算法 (SpatialStage vs Eary's Spatial Expander) — Optional A/B benchmark build only
     const bool in71Mode = !modeLocked && (advModeIdx == 1);
     ImGui::PushFont(fonts_.regular, 19.5f);
     ImGui::TextColored(ImVec4(0.84f, 0.89f, 0.96f, 1.0f), "7.1 环绕算法");
@@ -584,7 +584,7 @@ void SpatialStageApp::renderPageAdvanced(float width, float height) {
     ImGui::PopFont();
 
     ImGui::PushFont(fonts_.regular, 18.0f);
-    const char* algLbls[2] = { "SpatialStage (推荐)", "Eary 经典" };
+    const char* algLbls[2] = { "SpatialStage (推荐)", "Eary's Spatial Expander" };
     int algIdx = (preferred71Engine_ == EngineMode::EaryRef) ? 1 : 0;
     if (DolbySegmented("##adv_71_alg", algLbls, 2, &algIdx, lw, dp(38), dpiScale_)) {
         preferred71Engine_ = (algIdx == 1) ? EngineMode::EaryRef : EngineMode::WideStage71OBR;
@@ -617,8 +617,11 @@ void SpatialStageApp::renderPageAdvanced(float width, float height) {
     ImGui::Dummy(ImVec2(0, dp(10)));
 
     // 4) Latency & Resolution Mode
-    const bool latDisabled = isNative || (config_.params.engineMode == EngineMode::VirtualStereo20) ||
-                             (config_.params.engineMode == EngineMode::EaryRef);
+    const bool isEaryMode = !isNative && !isHt && (config_.params.engineMode == EngineMode::EaryRef);
+    const bool isStereo20 = !isNative && !isHt && (config_.params.engineMode == EngineMode::VirtualStereo20);
+    const bool isWideMode = !isNative && (isHt || config_.params.engineMode == EngineMode::WideStage3OA ||
+                                          config_.params.engineMode == EngineMode::WideStage71OBR);
+    const bool latDisabled = isNative || isStereo20 || isEaryMode;
     if (latDisabled) ImGui::BeginDisabled();
     ImGui::PushFont(fonts_.regular, 19.5f);
     ImGui::TextColored(ImVec4(0.84f, 0.89f, 0.96f, 1.0f), "延迟与解析模式");
@@ -652,7 +655,8 @@ void SpatialStageApp::renderPageAdvanced(float width, float height) {
     ImGui::Separator();
     ImGui::Dummy(ImVec2(0, dp(10)));
 
-    // 6) Detailed Acoustic Fine-Tuning Sliders
+    // 6) Detailed Acoustic Fine-Tuning Sliders (pruned of dead/inaudible knobs; honest mode disables)
+    const SceneProfile defProf = ConfigStore::defaultSceneProfile(uiIsGreenMode_, activeSceneSlot());
     auto advSlider = [&](const char* lbl, const char* tip, float* val, float vmin, float vmax, float vdef, const char* fmt, bool pctScale, bool affectsPreset = true) {
         ImGui::PushFont(fonts_.regular, 19.0f);
         ImGui::Text("%s", lbl);
@@ -671,16 +675,15 @@ void SpatialStageApp::renderPageAdvanced(float width, float height) {
             (void)affectsPreset;
             changed = true;
         }
+        if (tip && *tip && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
+            DolbyTooltip(tip, dpiScale_);
+        }
         ImGui::Dummy(ImVec2(0, dp(5)));
     };
 
-    const bool isEaryMode = !isNative && (config_.params.engineMode == EngineMode::EaryRef);
-    const bool isWideMode = !isNative && (config_.params.engineMode == EngineMode::WideStage3OA ||
-                                          config_.params.engineMode == EngineMode::WideStage71OBR);
-
     if (isEaryMode) {
         ImGui::PushFont(fonts_.regular, 18.0f);
-        ImGui::TextColored(ImVec4(0.38f, 0.85f, 1.0f, 1.0f), "Eary 7.1 经典参数（双击滑块恢复默认）");
+        ImGui::TextColored(ImVec4(0.38f, 0.85f, 1.0f, 1.0f), "Eary's Spatial Expander 参数（双击滑块恢复默认）");
         ImGui::PopFont();
         ImGui::Dummy(ImVec2(0, dp(6)));
         advSlider("Leak Center（中置泄漏）", "中置能量向左右前场铺开", &config_.params.earyLeakCenter, 0.0f, 1.5f, 0.00f, "%.2f", false);
@@ -689,19 +692,42 @@ void SpatialStageApp::renderPageAdvanced(float width, float height) {
         advSlider("LFE 分频点", nullptr, &config_.params.earyLfeCutoffHz, 40.0f, 200.0f, 80.0f, "%.0f Hz", false);
         advSlider("LFE 增益", nullptr, &config_.params.earyLfeLevelDb, -12.1f, 12.0f, 0.0f, "%+.1f dB", false);
     } else {
+        const bool vocActive = isWideMode || (isNative && !isHt);
+        const bool diffAmbActive = !isNative && !isHt &&
+                                   (config_.params.engineMode == EngineMode::WideStage3OA) &&
+                                   (config_.params.roomProfile != RoomProfile::Direct);
+
         if (!isWideMode) ImGui::BeginDisabled();
-        advSlider("Leak Center（中置泄漏）", "中置能量向左右前场铺开", &config_.params.leakCenter, 0.0f, 1.5f, 0.00f, "%.2f", false);
-        advSlider("人声直达清晰度", nullptr, &config_.params.vocalDirectMix, 0.0f, 1.0f, 0.00f, "%.0f%%", true);
-        advSlider("房间混响融合度", nullptr, &config_.params.diffuseAmbientSend, 0.0f, 1.0f, 1.00f, "%.0f%%", true);
-        advSlider("3D 垂直高度感", nullptr, &config_.params.heightAmount, 0.0f, 1.0f, 0.20f, "%.0f%%", true);
-        advSlider("高频空气感（>3.5kHz）", nullptr, &config_.params.rearAirDb, 0.0f, 1.5f, 0.00f, "+%.2f dB", false);
-        advSlider("声场展开曲线 γ", "调节 0..+6 dB 前场中置向侧方剥离的紧致度（0.50 = 零魔数二次标准）", &config_.params.stretchCurve, 0.40f, 1.50f, 0.50f, "%.2f", false);
+        advSlider("Leak Center（中置泄漏）",
+                  isWideMode ? "将正中人声向左右前场柔和铺开（等响保持，双击恢复默认）"
+                             : "仅在全景声 / 虚拟 7.1 立体声上混模式下生效",
+                  &config_.params.leakCenter, 0.0f, 1.5f, defProf.leakCenter, "%.2f", false);
+        if (!isWideMode) ImGui::EndDisabled();
+
+        if (!vocActive) ImGui::BeginDisabled();
+        advSlider("人声直达清晰度",
+                  vocActive ? "提升正中人声/台词清晰度与直达比例，不抬高底噪或重低音（双击恢复默认）"
+                            : "仅在全景声 / 虚拟 7.1 / 原生 5.1/7.1 耳机模式下生效",
+                  &config_.params.vocalDirectMix, 0.0f, 1.0f, defProf.vocalDirectMix, "%.0f%%", true);
+        if (!vocActive) ImGui::EndDisabled();
+
+        if (!diffAmbActive) ImGui::BeginDisabled();
+        advSlider("房间混响融合度",
+                  diffAmbActive ? "控制侧后方声场进入虚拟房间的混响比例（混响大厅下最明显，双击恢复默认）"
+                                : "仅在耳机「全景声」+「音乐室 / 混响大厅」下生效",
+                  &config_.params.diffuseAmbientSend, 0.0f, 1.0f, defProf.diffuseAmbientSend, "%.0f%%", true);
+        if (!diffAmbActive) ImGui::EndDisabled();
 
         ImGui::Dummy(ImVec2(0, dp(4)));
+        if (!isWideMode) ImGui::BeginDisabled();
         ImGui::PushFont(fonts_.regular, 18.5f);
         if (DolbyToggle("##bass_bp", &config_.params.bassBypassEnabled,
                         "低频纯净保护（80Hz 立体声直达）：已开", "低频纯净保护（80Hz 立体声直达）：已关", dpiScale_)) {
             changed = true;
+        }
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
+            DolbyTooltip(isWideMode ? "80 Hz 以下低频绕过房间混响相位对齐直出，保持下潜干净有力"
+                                    : "仅在全景声 / 虚拟 7.1 立体声上混模式下生效", dpiScale_);
         }
         ImGui::PopFont();
         if (!isWideMode) ImGui::EndDisabled();
@@ -709,25 +735,39 @@ void SpatialStageApp::renderPageAdvanced(float width, float height) {
 
     if (!isHt) {
         ImGui::Dummy(ImVec2(0, dp(8)));
+        const bool natLfeActive = isNative;
+        if (!natLfeActive) ImGui::BeginDisabled();
         ImGui::PushFont(fonts_.regular, 18.5f);
         if (DolbyToggle("##adv_lfe_dry", &config_.params.nativeLfeDryBypass,
                         "原生 7.1 低音干声直出（去房间混响尾）：已开",
                         "原生 7.1 低音干声直出（去房间混响尾）：已关", dpiScale_)) {
             changed = true;
         }
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
+            DolbyTooltip(natLfeActive ? "原生 5.1/7.1 重低音轨绕过房间回声尾，干脆利落"
+                                      : "接入原生 5.1/7.1 多声道音频时生效（当前为 2.0 立体声）", dpiScale_);
+        }
         ImGui::PopFont();
+        if (!natLfeActive) ImGui::EndDisabled();
     }
 
     ImGui::Dummy(ImVec2(0, dp(10)));
-    advSlider("输出音量微调", nullptr, &config_.params.userTrimDb, -12.0f, 6.0f, 0.0f, "%+.1f dB", false, false);
+    advSlider("输出音量微调", "全局输出增益微调（双击恢复 0.0 dB）", &config_.params.userTrimDb, -12.0f, 6.0f, 0.0f, "%+.1f dB", false, false);
 
     if (isHt) {
+        const bool lfeTrimActive = !isNative && config_.params.bassBypassEnabled;
+        if (!lfeTrimActive) ImGui::BeginDisabled();
         ImGui::PushFont(fonts_.regular, 18.5f);
         if (DolbyToggle("##lfe_trim", &config_.params.lfeTrimMinus10Db,
                         "HDMI 功放 LFE -10 dB 校准：已开", "HDMI 功放 LFE -10 dB 校准：已关", dpiScale_)) {
             changed = true;
         }
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
+            DolbyTooltip(lfeTrimActive ? "适配按 +10 dB 解码 LFE 声道的 AV 功放"
+                                       : "仅在家庭影院 2.0 上混且开启低频分频保护时生效", dpiScale_);
+        }
         ImGui::PopFont();
+        if (!lfeTrimActive) ImGui::EndDisabled();
     }
     ImGui::Dummy(ImVec2(0, dp(14)));
     ImGui::EndChild();

@@ -67,6 +67,8 @@ public:
         constexpr float kMaxBoostDb       = 9.0f;
         constexpr float kMaxCutDb         = -10.0f;
         constexpr float kGateSilenceLufs  = -54.0f;
+        // Exact linear power equivalent of kGateSilenceLufs: 10^((-54.0 + 0.691) / 10.0)
+        constexpr float kGateSilenceLin   = 4.6676684e-6f;
         constexpr float kFloorFullLufs    = -38.0f;
         constexpr float kKneeStartDb      = -3.0f;   // Soft-knee peak guard onset
         constexpr float kKneeHeadroomDb   = 1.8f;    // Asymptotic ceiling = -1.2 dBFS (0.871)
@@ -86,8 +88,7 @@ public:
 
             wetGateEnergy_ += gateAlpha_ * (wetE - wetGateEnergy_);
             dryGateEnergy_ += gateAlpha_ * (dryE - dryGateEnergy_);
-            const float dryLufs = -0.691f + 10.0f * std::log10(std::max(dryGateEnergy_, 1e-12f));
-            const bool activeSignal = (dryLufs > kGateSilenceLufs);
+            const bool activeSignal = (dryGateEnergy_ > kGateSilenceLin);
 
             if (activeSignal) {
                 if (seedSamples_ < seedLimitSamples_) {
@@ -122,6 +123,7 @@ public:
 
             // 2. Compute Dolby-style macro + micro-dynamic + burst desired gain when dry sidechain is active
             if (activeSignal) {
+                const float dryLufs = -0.691f + 10.0f * std::log10(std::max(dryGateEnergy_, 1e-12f));
                 const float progE = 0.58f * slowEnergy_ + 0.42f * medEnergy_;
                 const float progLufs = -0.691f + 10.0f * std::log10(std::max(progE, 1e-12f));
                 const float slowLufs = -0.691f + 10.0f * std::log10(std::max(slowEnergy_, 1e-12f));

@@ -5,11 +5,66 @@
 #include <cmath>
 #include <cstring>
 
+#if SPATIALSTAGE_HAS_X86_AVX2_KERNEL
+#if defined(_MSC_VER)
+#include <intrin.h>
+#else
+#include <cpuid.h>
+#include <immintrin.h>
+#endif
+#endif
+
 #include "dsp/obr_pool.h"
 
 namespace spatial {
 
 namespace {
+#if SPATIALSTAGE_HAS_X86_AVX2_KERNEL
+// Complete runtime CPUID + OS XGETBV check matching everything MSVC /arch:AVX2 emits
+// (SSE4.2, POPCNT, OSXSAVE, AVX, FMA, YMM OS state, BMI1, AVX2, BMI2).
+bool detectX86Avx2Fma() noexcept {
+    int r[4] = {};
+#if defined(_MSC_VER)
+    __cpuid(r, 0);
+    if (r[0] < 7) return false;
+    __cpuid(r, 1);
+    const uint32_t ecx1 = static_cast<uint32_t>(r[2]);
+    const bool hasLeaf1 = ((ecx1 & (1u << 20)) != 0) && // SSE4.2
+                          ((ecx1 & (1u << 23)) != 0) && // POPCNT
+                          ((ecx1 & (1u << 27)) != 0) && // OSXSAVE
+                          ((ecx1 & (1u << 28)) != 0) && // AVX
+                          ((ecx1 & (1u << 12)) != 0);   // FMA
+    if (!hasLeaf1) return false;
+    const uint64_t xcr0 = _xgetbv(0);
+    if ((xcr0 & 0x6ull) != 0x6ull) return false;
+    __cpuidex(r, 7, 0);
+    const uint32_t ebx7 = static_cast<uint32_t>(r[1]);
+    return ((ebx7 & (1u << 3)) != 0) && // BMI1
+           ((ebx7 & (1u << 5)) != 0) && // AVX2
+           ((ebx7 & (1u << 8)) != 0);   // BMI2
+#else
+    unsigned int eax = 0, ebx = 0, ecx = 0, edx = 0;
+    if (!__get_cpuid(0, &eax, &ebx, &ecx, &edx) || eax < 7) return false;
+    if (!__get_cpuid(1, &eax, &ebx, &ecx, &edx)) return false;
+    const bool hasLeaf1 = ((ecx & (1u << 20)) != 0) &&
+                          ((ecx & (1u << 23)) != 0) &&
+                          ((ecx & (1u << 27)) != 0) &&
+                          ((ecx & (1u << 28)) != 0) &&
+                          ((ecx & (1u << 12)) != 0);
+    if (!hasLeaf1) return false;
+    unsigned int xlo = 0, xhi = 0;
+    __asm__ __volatile__("xgetbv" : "=a"(xlo), "=d"(xhi) : "c"(0));
+    if ((xlo & 0x6u) != 0x6u) return false;
+    __cpuid_count(7, 0, eax, ebx, ecx, edx);
+    return ((ebx & (1u << 3)) != 0) &&
+           ((ebx & (1u << 5)) != 0) &&
+           ((ebx & (1u << 8)) != 0);
+#endif
+}
+#else
+bool detectX86Avx2Fma() noexcept { return false; }
+#endif
+
 constexpr float kPi         = 3.14159265358979323846f;
 constexpr float kHalfPi     = 1.57079632679489661923f;
 constexpr float kTwoPi      = 6.28318530717958647692f;
@@ -341,6 +396,8 @@ void WideStage3OAUpmixer::prepare(double sampleRate, LatencyMode mode, int maxBl
     algoLatency_ = anaSize_ - hopSize_;
 
     fft_.prepare(fftSize_);
+    useUnorderedPffft_ = (RealFFT::simdSize() == 4) && (fftSize_ >= 32) && (((fftSize_ / 2) & 7) == 0);
+    useAvx2_ = useUnorderedPffft_ && detectX86Avx2Fma();
     buildWindows();
 
     const double hopSec = static_cast<double>(hopSize_) / sampleRate_;
@@ -349,39 +406,68 @@ void WideStage3OAUpmixer::prepare(double sampleRate, LatencyMode mode, int maxBl
     wideAlpha_     = static_cast<float>(1.0 - std::exp(-hopSec / 0.150)); // 150 ms wideband Ambience equal-loudness EMA
     tdWeightAlpha_ = static_cast<float>(1.0 - std::exp(-1.0 / (sampleRate_ * 0.020)));
 
-    inRingL_.assign(static_cast<size_t>(anaSize_), 0.0f);
-    inRingR_.assign(static_cast<size_t>(anaSize_), 0.0f);
+    inRingL_.allocate(static_cast<size_t>(anaSize_) * 2u);
+    inRingR_.allocate(static_cast<size_t>(anaSize_) * 2u);
+    inWrite_ = 0;
     inFill_ = 0;
 
     outCap_ = std::max(maxBlockSize_ + hopSize_ * 4 + 64, 2048);
     outAvail_ = 0;
     for (int s = 0; s < kNumStreams; ++s) {
-        ola_[s].assign(static_cast<size_t>(anaSize_), 0.0f);
+        ola_[s].allocate(static_cast<size_t>(anaSize_));
         fifo_[s].assign(static_cast<size_t>(outCap_), 0.0f);
-        specStream_[s].assign(static_cast<size_t>(fftSize_), 0.0f);
+        specStream_[s].allocate(static_cast<size_t>(fftSize_));
     }
 
-    tmpTime_.assign(static_cast<size_t>(fftSize_), 0.0f);
-    specL_.assign(static_cast<size_t>(fftSize_), 0.0f);
-    specR_.assign(static_cast<size_t>(fftSize_), 0.0f);
+    tmpTime_.allocate(static_cast<size_t>(fftSize_));
+    specL_.allocate(static_cast<size_t>(fftSize_));
+    specR_.allocate(static_cast<size_t>(fftSize_));
 
-    const size_t nBins = static_cast<size_t>(fftSize_ / 2 + 1);
-    covLL_.assign(nBins, 0.0f);
-    covRR_.assign(nBins, 0.0f);
-    covLRRe_.assign(nBins, 0.0f);
-    gainSm_.assign(nBins, Gain7{});
-    binInited_.assign(nBins, 0);
+    const size_t nHalf = static_cast<size_t>(fftSize_ / 2);
+    const size_t nSoa  = nHalf + 8u;
+    covLL_.allocate(nSoa);
+    covRR_.allocate(nSoa);
+    covLRRe_.allocate(nSoa);
+    initedMask_.allocate(nSoa);
+    for (int s = 0; s < 13; ++s) gSm_[s].allocate(nSoa);
+    rearAirSoa_.allocate(nSoa);
+    vocalBoostSoa_.allocate(nSoa);
 
     roomAutoSideDeg_[0] = 58.0f;
     roomAutoSideDeg_[1] = 58.0f;
     roomAutoSideDeg_[2] = 61.0f;
 
-    rearAirShape_.assign(nBins, 0.0f);
-    const double binHz = sampleRate_ / static_cast<double>(fftSize_);
-    for (size_t k = 0; k < nBins; ++k) {
-        const double f = static_cast<double>(k) * binHz;
-        rearAirShape_[k] = smoothstep01((static_cast<float>(f) - 3500.0f) / 3500.0f);
-    }
+    // Build per-bin spectral shape tables (pre-permuted into PFFFT unordered SoA layout once in prepare!)
+    auto buildShapeSoa = [&](AlignedFloatBuf& dstSoa, auto&& evalHz) {
+        const double binHz = sampleRate_ / static_cast<double>(fftSize_);
+        if (useUnorderedPffft_) {
+            std::vector<float> ord(static_cast<size_t>(fftSize_), 0.0f);
+            std::vector<float> unord(static_cast<size_t>(fftSize_), 0.0f);
+            ord[0] = evalHz(0.0);
+            ord[1] = evalHz(static_cast<double>(nHalf) * binHz);
+            for (size_t k = 1; k < nHalf; ++k) {
+                const float v = evalHz(static_cast<double>(k) * binHz);
+                ord[2 * k]     = v;
+                ord[2 * k + 1] = v;
+            }
+            fft_.reorderBackward(ord.data(), unord.data());
+            const size_t nVec4 = nHalf / 4u;
+            for (size_t g = 0; g < nVec4; ++g) {
+                std::memcpy(dstSoa.data() + 4u * g, unord.data() + 8u * g, sizeof(float) * 4u);
+            }
+            dstSoa[nHalf] = unord[4]; // Nyquist sits at unordered index 4
+        } else {
+            for (size_t k = 0; k <= nHalf; ++k) {
+                dstSoa[k] = evalHz(static_cast<double>(k) * binHz);
+            }
+        }
+    };
+    buildShapeSoa(rearAirSoa_, [](double f) {
+        return smoothstep01((static_cast<float>(f) - 3500.0f) / 3500.0f);
+    });
+    buildShapeSoa(vocalBoostSoa_, [](double f) {
+        return smoothstep01((static_cast<float>(f) - 120.0f) / 120.0f);
+    });
 
     reset();
 }
@@ -395,14 +481,16 @@ void WideStage3OAUpmixer::setRoomCalibrations(const Obr3OAPool& pool) {
 }
 
 void WideStage3OAUpmixer::buildWindows() {
-    winAna_.assign(static_cast<size_t>(anaSize_), 0.0f);
-    winSyn_.assign(static_cast<size_t>(anaSize_), 0.0f);
+    winAna_.allocate(static_cast<size_t>(anaSize_));
+    winSyn_.allocate(static_cast<size_t>(anaSize_));
+    winSynScaled_.allocate(static_cast<size_t>(anaSize_));
 
     for (int n = 0; n < anaSize_; ++n) {
         winAna_[static_cast<size_t>(n)] =
             0.5f * (1.0f - std::cos(kTwoPi * (static_cast<float>(n) + 0.5f) / static_cast<float>(anaSize_)));
     }
     const int nOver = anaSize_ / hopSize_;
+    const double invFft = 1.0 / static_cast<double>(fftSize_);
     for (int n = 0; n < anaSize_; ++n) {
         double denom = 0.0;
         for (int k = 0; k < nOver; ++k) {
@@ -410,26 +498,29 @@ void WideStage3OAUpmixer::buildWindows() {
             const double w = static_cast<double>(winAna_[static_cast<size_t>(idx)]);
             denom += w * w;
         }
-        winSyn_[static_cast<size_t>(n)] = static_cast<float>(winAna_[static_cast<size_t>(n)] / std::max(denom, 1e-12));
+        const double ws = static_cast<double>(winAna_[static_cast<size_t>(n)]) / std::max(denom, 1e-12);
+        winSyn_[static_cast<size_t>(n)]       = static_cast<float>(ws);
+        winSynScaled_[static_cast<size_t>(n)] = static_cast<float>(ws * invFft);
     }
 }
 
 void WideStage3OAUpmixer::reset() noexcept {
-    std::fill(inRingL_.begin(), inRingL_.end(), 0.0f);
-    std::fill(inRingR_.begin(), inRingR_.end(), 0.0f);
+    inRingL_.zero();
+    inRingR_.zero();
+    inWrite_ = 0;
     inFill_ = 0;
     outAvail_ = 0;
 
     for (int s = 0; s < kNumStreams; ++s) {
-        std::fill(ola_[s].begin(), ola_[s].end(), 0.0f);
+        ola_[s].zero();
         std::fill(fifo_[s].begin(), fifo_[s].end(), 0.0f);
     }
 
-    std::fill(covLL_.begin(), covLL_.end(), 0.0f);
-    std::fill(covRR_.begin(), covRR_.end(), 0.0f);
-    std::fill(covLRRe_.begin(), covLRRe_.end(), 0.0f);
-    std::fill(gainSm_.begin(), gainSm_.end(), Gain7{});
-    std::fill(binInited_.begin(), binInited_.end(), static_cast<uint8_t>(0));
+    covLL_.zero();
+    covRR_.zero();
+    covLRRe_.zero();
+    initedMask_.zero();
+    for (int s = 0; s < 13; ++s) gSm_[s].zero();
 
     arcGeom_ = ArcGeometry{};
     lastUseRear_ = false;
@@ -441,6 +532,7 @@ void WideStage3OAUpmixer::reset() noexcept {
     std::memset(curSh_, 0, sizeof(curSh_));
     std::memset(curSpk7_, 0, sizeof(curSpk7_));
     curVocDirMix_ = 0.0f;
+    curDirLowCal_ = 1.0f;
     curDiffAmbSend_ = 1.0f;
     std::fill(std::begin(radarSmooth_), std::end(radarSmooth_), 0.0f);
 }
@@ -526,7 +618,7 @@ void WideStage3OAUpmixer::updateArcGeometry(const SpatialParams& params, bool ap
         arcGeom_.spk7[6][1] = gFR; arcGeom_.spk7[6][6] = gSR; arcGeom_.spk7[6][4] = gRR;
     }
 
-    // Exact full-3D 7x7 SN3D acoustic-power Gram matrix (covers elevation, leakCenter, and 7.1 VBAP!)
+    // Exact full-3D 7x7 SN3D acoustic-power Gram matrix + 19 precombined symmetric scalars
     for (int i = 0; i < kNumStreams; ++i) {
         arcGeom_.sn3dGram[i][i] = shSn3dInnerProduct(arcGeom_.sh[i], arcGeom_.sh[i]);
         for (int j = i + 1; j < kNumStreams; ++j) {
@@ -535,32 +627,62 @@ void WideStage3OAUpmixer::updateArcGeometry(const SpatialParams& params, bool ap
             arcGeom_.sn3dGram[j][i] = d;
         }
     }
+    const auto& gm = arcGeom_.sn3dGram;
+    auto& g19 = arcGeom_.gram19;
+    g19.G00  = gm[0][0]; g19.G01 = gm[0][1]; g19.G03 = gm[0][3]; g19.G05 = gm[0][5];
+    g19.G11  = gm[1][1]; g19.G13 = gm[1][3]; g19.G15 = gm[1][5];
+    g19.G33  = gm[3][3]; g19.G35 = gm[3][5]; g19.G55 = gm[5][5];
+    g19.G0D  = gm[0][1] + gm[0][3];
+    g19.GDD  = gm[1][1] + 2.0f * gm[1][3] + gm[3][3];
+    g19.GDDx = gm[1][2] + 2.0f * gm[1][4] + gm[3][4];
+    g19.G1D  = gm[1][1] + gm[1][3];
+    g19.G3D  = gm[1][3] + gm[3][3];
+    g19.G5D  = gm[1][5] + gm[3][5];
+    g19.Gdx1 = gm[1][2] + gm[1][4];
+    g19.Gdx3 = gm[3][2] + gm[3][4];
+    g19.Gdx5 = gm[5][2] + gm[5][4];
 }
 
-void WideStage3OAUpmixer::processFrame(const SpatialParams& params, bool applyObrEq) noexcept {
+void WideStage3OAUpmixer::processFrame(const SpatialParams& params, bool applyObrEq, float dirVocalExtra) noexcept {
     const int nA = anaSize_;
     const int nF = fftSize_;
     const int halfN = nF / 2;
-    const int nBins = halfN + 1;
 
-    // 1. 2x Zero-padded symmetric Hann forward FFT
-    for (int i = 0; i < nA; ++i) tmpTime_[static_cast<size_t>(i)] = inRingL_[static_cast<size_t>(i)] * winAna_[static_cast<size_t>(i)];
-    std::memset(tmpTime_.data() + nA, 0, sizeof(float) * static_cast<size_t>(nF - nA));
-    fft_.forward(tmpTime_.data(), specL_.data());
+    // 1. 2x Zero-padded symmetric Hann forward FFT (zero-copy unordered PFFFT + double-mirrored ring)
+    const float* ringL = inRingL_.data() + inWrite_;
+    const float* ringR = inRingR_.data() + inWrite_;
+    auto doWindow = [&](const float* src) noexcept {
+#if SPATIALSTAGE_HAS_X86_AVX2_KERNEL
+        if (useAvx2_) {
+            ws3oaWindowCopyAvx2(src, winAna_.data(), tmpTime_.data(), nA);
+        } else
+#endif
+        {
+            const float* wa = winAna_.data();
+            float* dst = tmpTime_.data();
+            for (int i = 0; i < nA; ++i) dst[i] = src[i] * wa[i];
+        }
+        std::memset(tmpTime_.data() + nA, 0, sizeof(float) * static_cast<size_t>(nF - nA));
+    };
 
-    for (int i = 0; i < nA; ++i) tmpTime_[static_cast<size_t>(i)] = inRingR_[static_cast<size_t>(i)] * winAna_[static_cast<size_t>(i)];
-    std::memset(tmpTime_.data() + nA, 0, sizeof(float) * static_cast<size_t>(nF - nA));
-    fft_.forward(tmpTime_.data(), specR_.data());
+    doWindow(ringL);
+    if (useUnorderedPffft_) fft_.forwardUnorderedAligned(tmpTime_.data(), specL_.data());
+    else                    fft_.forward(tmpTime_.data(), specL_.data());
+
+    doWindow(ringR);
+    if (useUnorderedPffft_) fft_.forwardUnorderedAligned(tmpTime_.data(), specR_.data());
+    else                    fft_.forward(tmpTime_.data(), specR_.data());
 
     const ArcGeometry& G = arcGeom_;
     const float tFront = G.tFront;
     const float tRear  = G.tRear;
     const bool useRear = (tRear > 1e-6f);
+    const bool hasFrontSplit = (tRear < 0.9999f);
 
     // Clear stale OLA tail cleanly if rear arc transitions from active -> off
     if (lastUseRear_ && !useRear) {
-        std::fill(ola_[5].begin(), ola_[5].end(), 0.0f);
-        std::fill(ola_[6].begin(), ola_[6].end(), 0.0f);
+        ola_[5].zero();
+        ola_[6].zero();
         std::fill(fifo_[5].begin(), fifo_[5].end(), 0.0f);
         std::fill(fifo_[6].begin(), fifo_[6].end(), 0.0f);
     }
@@ -579,193 +701,155 @@ void WideStage3OAUpmixer::processFrame(const SpatialParams& params, bool applyOb
     const bool hasRearAir = rearAirDb > 1e-3f;
     const float rearAirScale = hasRearAir ? (std::pow(10.0f, rearAirDb * 0.05f) - 1.0f) : 0.0f;
 
+    const float vocMix = std::clamp(params.vocalDirectMix, 0.0f, 1.0f);
+    const bool hasVocBoost = (vocMix > 1e-4f);
+    const float vocExtraClamped = std::clamp(dirVocalExtra, 0.5f, 2.0f);
+    const float vocBoostLin = hasVocBoost
+        ? (std::pow(10.0f, (vocMix * 3.5f) / 20.0f) * std::pow(vocExtraClamped, vocMix))
+        : 1.0f;
+    const float vocBoostSpan = hasVocBoost ? (vocBoostLin - 1.0f) : 0.0f;
+
     const float aCov  = covAlpha_;
     const float aGain = gainAlpha_;
     const float dirLiftSpan = applyObrEq ? (tFront * (kDirLiftGain - 1.0f)) : 0.0f;
+    const float dAmbFrame = ambRaw - 1.0f;
+    const Sn3dGramSym19& g19 = G.gram19;
 
     float frameRefE  = 0.0f;
     float frameFgE   = 0.0f;
     float frameLinE  = 0.0f;
     float frameQuadE = 0.0f;
 
-    // 2. Per-bin phase-intact decomposition + exact 7x7 SN3D Gram normalization + 3 ms EMA
-    for (int k = 0; k < nBins; ++k) {
-        const size_t ku = static_cast<size_t>(k);
-        float lRe, lIm, rRe, rIm;
-        if (k == 0) {
-            lRe = specL_[0]; lIm = 0.0f; rRe = specR_[0]; rIm = 0.0f;
-        } else if (k == halfN) {
-            lRe = specL_[1]; lIm = 0.0f; rRe = specR_[1]; rIm = 0.0f;
-        } else {
-            lRe = specL_[static_cast<size_t>(2 * k)];
-            lIm = specL_[static_cast<size_t>(2 * k + 1)];
-            rRe = specR_[static_cast<size_t>(2 * k)];
-            rIm = specR_[static_cast<size_t>(2 * k + 1)];
-        }
-
+    // Exact scalar 19-constant 4-basis bin processor (used for DC/Nyquist and non-AVX2 fallback)
+    const float allOnesMask = std::bit_cast<float>(0xFFFFFFFFu);
+    auto processOneBinScalar = [&](size_t slot, float lRe, float lIm, float rRe, float rIm,
+                                   float* outRe[kNumStreams], float* outIm[kNumStreams]) noexcept {
         const float pL2 = lRe * lRe + lIm * lIm;
         const float pR2 = rRe * rRe + rIm * rIm;
         const float pIn = pL2 + pR2;
 
         if (pIn > 1e-24f) {
             const float reLR = lRe * rRe + lIm * rIm;
-
-            // (a) Single 50 ms per-bin covariance EMA (active bins only, zero ERB smearing!)
-            //     -> MSC_+ (coherence), uBar (balance), and Gram-Schmidt/Wiener projection betaL, betaR
-            if (!binInited_[ku]) {
-                covLL_[ku]   = pL2;
-                covRR_[ku]   = pR2;
-                covLRRe_[ku] = reLR;
+            const bool inited = (initedMask_[slot] != 0.0f);
+            if (!inited) {
+                covLL_[slot]   = pL2;
+                covRR_[slot]   = pR2;
+                covLRRe_[slot] = reLR;
             } else {
-                covLL_[ku]   += aCov * (pL2  - covLL_[ku]);
-                covRR_[ku]   += aCov * (pR2  - covRR_[ku]);
-                covLRRe_[ku] += aCov * (reLR - covLRRe_[ku]);
+                covLL_[slot]   += aCov * (pL2  - covLL_[slot]);
+                covRR_[slot]   += aCov * (pR2  - covRR_[slot]);
+                covLRRe_[slot] += aCov * (reLR - covLRRe_[slot]);
             }
-            const float sLL = std::max(0.0f, covLL_[ku]);
-            const float sRR = std::max(0.0f, covRR_[ku]);
-            const float sLRPos = std::max(0.0f, covLRRe_[ku]);
+            const float sLL    = std::max(0.0f, covLL_[slot]);
+            const float sRR    = std::max(0.0f, covRR_[slot]);
+            const float sLRPos = std::max(0.0f, covLRRe_[slot]);
             const float mscPos = std::clamp((sLRPos * sLRPos) / (sLL * sRR + 1e-24f), 0.0f, 1.0f);
             const float uBar   = std::abs(sLL - sRR) / (sLL + sRR + 1e-24f);
             const float uBar2  = uBar * uBar;
             const float betaL  = std::clamp(sLRPos / (sRR + 1e-24f), 0.0f, 1.0f);
             const float betaR  = std::clamp(sLRPos / (sLL + 1e-24f), 0.0f, 1.0f);
 
-            // (b) Anti-phase-guarded center extraction C_0 = a0 * (L + R) & residuals
-            const float mL = std::sqrt(pL2);
-            const float mR = std::sqrt(pR2);
+            const float mL   = std::sqrt(pL2);
+            const float mR   = std::sqrt(pR2);
             const float cosP = (mL * mR > 1e-18f) ? std::clamp(reLR / (mL * mR), 0.0f, 1.0f) : 0.0f;
             const float gPhi = 1.0f - (1.0f - cosP) * (1.0f - cosP);
 
             const float sumRe = lRe + rRe;
             const float sumIm = lIm + rIm;
-            const float mSum = fastMag(sumRe, sumIm);
+            const float mSum  = fastMag(sumRe, sumIm);
             const float cMag0 = std::min(mL, mR) * gPhi;
-            const float a0   = (mSum > 1e-18f) ? (cMag0 / mSum) : 0.0f;
-            const float cRe0 = sumRe * a0;
-            const float cIm0 = sumIm * a0;
+            const float a0    = (mSum > 1e-18f) ? (cMag0 / mSum) : 0.0f;
+            const float cRe0  = sumRe * a0;
+            const float cIm0  = sumIm * a0;
 
             const float mLres = fastMag(lRe - cRe0, lIm - cIm0);
             const float mRres = fastMag(rRe - cRe0, rIm - cIm0);
 
-            // (c) Rear-arc-gated zero-magic-number quadratic center peeling (100% unthrottled at 135 deg!):
-            //     - 30..90 deg front-screen movie pan (tRear=0): faithful geometric panning 0 -> 30 -> 58 deg
-            //     - 135 deg music surround (tRear=1): exact delta^2 / c0 (bit-exact champion Best23-Max!)
-            const float deltaL = std::max(0.0f, mLres - mRres);
-            const float deltaR = std::max(0.0f, mRres - mLres);
-            auto evalStrip = [&](float delta) noexcept -> float {
-                if (cMag0 <= 1e-18f || delta <= 1e-18f || tRear <= 1e-12f) return 0.0f;
-                if (delta >= cMag0) return cMag0 * tRear;
-                const float r = delta / cMag0;
-                const float rp = defaultQuadPeel ? (r * r) : fastPow01(r, peelExp);
-                return cMag0 * rp * tRear;
-            };
-            const float stripL = evalStrip(deltaL);
-            const float stripR = evalStrip(deltaR);
-            const float cMag = std::max(0.0f, cMag0 - stripL - stripR);
+            const bool isL   = (mLres >= mRres);
+            const float delta = isL ? (mLres - mRres) : (mRres - mLres);
+            const float mDiff = isL ? mRres : mLres;
 
-            // (d) Exact Pythagorean 3-anchor continuous allocation (d1^2 + d3^2 + d5^2 == delta^2):
-            //     - Symmetric diffuse mDiff stays strictly on pure L & R (zero cross-bleed!).
-            //     - Unilateral excess (strip + delta) rides the Gram-Schmidt/Wiener orthogonal basis
-            //       L_perp = L - betaL*R, R_perp = R - betaR*L (100% bit-exact to pure L/R on mono,
-            //       single panned instruments, diffuse noise, and anti-phase; orthogonally cancels
-            //       centered vocal/dialogue out of lateral/rear streams during dual-source overlap!).
-            const float mDiff = std::min(mLres, mRres);
+            float strip = 0.0f;
+            if (useRear && cMag0 > 1e-18f && delta > 1e-18f) {
+                if (delta >= cMag0) {
+                    strip = cMag0 * tRear;
+                } else {
+                    const float r  = delta / cMag0;
+                    const float rp = defaultQuadPeel ? (r * r) : fastPow01(r, peelExp);
+                    strip = cMag0 * rp * tRear;
+                }
+            }
+            const float cMag = std::max(0.0f, cMag0 - strip);
+
             const float totAmp = cMag0 + mLres + mRres + 1e-18f;
-            const float dL = std::clamp(deltaL / totAmp, 0.0f, 1.0f);
-            const float dR = std::clamp(deltaR / totAmp, 0.0f, 1.0f);
+            const float d  = std::clamp(delta / totAmp, 0.0f, 1.0f);
+            const float d2 = d * d;
 
-            const float mDiffSide = mDiff * kInvSqrt2;
-            const float dL2 = dL * dL;
-            const float dR2 = dR * dR;
-            float dRemL = deltaL, d5L = 0.0f;
-            float dRemR = deltaR, d6R = 0.0f;
+            float dRem = delta, d5 = 0.0f;
             if (useRear) {
-                const float aRearL = kHalfPi * (dL2 * tRear);
-                const float aRearR = kHalfPi * (dR2 * tRear);
-                dRemL = deltaL * fastCosHalfPi(aRearL);
-                d5L   = deltaL * fastSinHalfPi(aRearL);
-                dRemR = deltaR * fastCosHalfPi(aRearR);
-                d6R   = deltaR * fastSinHalfPi(aRearR);
+                const float aRear = kHalfPi * (d2 * tRear);
+                dRem = delta * fastCosHalfPi(aRear);
+                d5   = delta * fastSinHalfPi(aRear);
             }
-            float d1L = 0.0f, d3L = dRemL;
-            float d2R = 0.0f, d4R = dRemR;
-            if (tRear < 0.9999f) {
-                const float aFrontL = kHalfPi * (tRear + (1.0f - tRear) * dL2);
-                const float aFrontR = kHalfPi * (tRear + (1.0f - tRear) * dR2);
-                d1L = dRemL * fastCosHalfPi(aFrontL);
-                d3L = dRemL * fastSinHalfPi(aFrontL);
-                d2R = dRemR * fastCosHalfPi(aFrontR);
-                d4R = dRemR * fastSinHalfPi(aFrontR);
+            float d1 = 0.0f, d3 = dRem;
+            if (hasFrontSplit) {
+                const float aFront = kHalfPi * (tRear + (1.0f - tRear) * d2);
+                d1 = dRem * fastCosHalfPi(aFront);
+                d3 = dRem * fastSinHalfPi(aFront);
             }
 
-            const float g0 = (mSum > 1e-12f) ? (cMag / mSum) : 0.0f;
+            const float g0    = (mSum > 1e-12f) ? (cMag / mSum) : 0.0f;
             const float invML = (mL > 1e-12f) ? (1.0f / mL) : 0.0f;
             const float invMR = (mR > 1e-12f) ? (1.0f / mR) : 0.0f;
 
-            const float mLp = fastMag(lRe - betaL * rRe, lIm - betaL * rIm);
-            const float mRp = fastMag(rRe - betaR * lRe, rIm - betaR * lIm);
-            const float bL  = (mLp > 0.05f * mL) ? betaL : 0.0f;
-            const float bR  = (mRp > 0.05f * mR) ? betaR : 0.0f;
-            const float invLp = (bL > 0.0f) ? (1.0f / mLp) : invML;
-            const float invRp = (bR > 0.0f) ? (1.0f / mRp) : invMR;
+            const float majRe   = isL ? lRe : rRe;
+            const float majIm   = isL ? lIm : rIm;
+            const float minRe   = isL ? rRe : lRe;
+            const float minIm   = isL ? rIm : lIm;
+            const float mMaj    = isL ? mL : mR;
+            const float invMMaj = isL ? invML : invMR;
+            const float invMMin = isL ? invMR : invML;
+            const float betaM   = isL ? betaL : betaR;
 
-            const float k1L = (stripL + d1L) * invLp;
-            const float k3L = d3L * invLp;
-            const float k5L = d5L * invLp;
-            const float k2R = (stripR + d2R) * invRp;
-            const float k4R = d4R * invRp;
-            const float k6R = d6R * invRp;
+            const float mPerp = fastMag(majRe - betaM * minRe, majIm - betaM * minIm);
+            const float bM    = (mPerp > 0.05f * mMaj) ? betaM : 0.0f;
+            const float invP  = (bM > 0.0f) ? (1.0f / mPerp) : invMMaj;
 
-            const float g1L = mDiffSide * invML + k1L;
-            const float g1R = -k1L * bL;
-            const float g2R = mDiffSide * invMR + k2R;
-            const float g2L = -k2R * bR;
-            const float g3L = mDiffSide * invML + k3L;
-            const float g3R = -k3L * bL;
-            const float g4R = mDiffSide * invMR + k4R;
-            const float g4L = -k4R * bR;
-            const float g5L = k5L;
-            const float g5R = -k5L * bL;
-            const float g6R = k6R;
-            const float g6L = -k6R * bR;
+            const float k1 = (strip + d1) * invP;
+            const float k3 = d3 * invP;
+            const float k5 = d5 * invP;
+            const float mDiffSide = mDiff * kInvSqrt2;
+            const float dMaj = mDiffSide * invMMaj;
+            const float dMin = mDiffSide * invMMin;
 
-            // (e) Exact full-3D 7x7 SN3D Gram power conservation + anti-phase dipole guard max(0, reLR)
-            const float wL[kNumStreams] = { g0, g1L, g2L, g3L, g4L, g5L, g6L };
-            const float wR[kNumStreams] = { g0, g1R, g2R, g3R, g4R, g5R, g6R };
-            float qLL = 0.0f, qRR = 0.0f, qLR = 0.0f;
-            const int nAct = useRear ? 7 : 5;
-            for (int a = 0; a < nAct; ++a) {
-                const float waL = wL[a], waR = wR[a];
-                const float* row = G.sn3dGram[a];
-                qLL += waL * waL * row[a];
-                qRR += waR * waR * row[a];
-                qLR += waL * waR * row[a];
-                for (int b = a + 1; b < nAct; ++b) {
-                    const float gab = row[b];
-                    qLL += 2.0f * waL * wL[b] * gab;
-                    qRR += 2.0f * waR * wR[b] * gab;
-                    qLR += (waL * wR[b] + waR * wL[b]) * gab;
-                }
-            }
-            const float pOut = qLL * pL2 + qRR * pR2 + 2.0f * qLR * std::max(0.0f, reLR);
+            const float s0k  = k1 * g19.G01  + k3 * g19.G03  + k5 * g19.G05;
+            const float sDmk = k1 * g19.G1D  + k3 * g19.G3D  + k5 * g19.G5D;
+            const float sDxk = k1 * g19.Gdx1 + k3 * g19.Gdx3 + k5 * g19.Gdx5;
+            const float sKK  = k1 * (k1 * g19.G11 + 2.0f * (k3 * g19.G13 + k5 * g19.G15))
+                             + k3 * (k3 * g19.G33 + 2.0f * k5 * g19.G35)
+                             + k5 * k5 * g19.G55;
+            const float g0sq = g0 * g0 * g19.G00;
+
+            const float qMaj = g0sq + dMaj * dMaj * g19.GDD + sKK
+                             + 2.0f * (g0 * (dMaj * g19.G0D + s0k) + dMaj * sDmk);
+            const float qMin = g0sq + dMin * dMin * g19.GDD + bM * bM * sKK
+                             + 2.0f * (g0 * dMin * g19.G0D - bM * (g0 * s0k + dMin * sDxk));
+            const float qX   = g0sq + dMaj * dMin * g19.GDDx - bM * (dMaj * sDmk + sKK)
+                             + g0 * ((dMaj + dMin) * g19.G0D + (1.0f - bM) * s0k)
+                             + dMin * sDxk;
+
+            const float pOut = qMaj * (isL ? pL2 : pR2) + qMin * (isL ? pR2 : pL2)
+                             + 2.0f * qX * std::max(0.0f, reLR);
             const float gN   = (pOut > 1e-24f) ? std::clamp(std::sqrt(pIn / pOut), 0.35f, 2.0f) : 1.0f;
 
-            // (f) Orthogonal user controls applied outside gN:
-            //     - Directional +2 dB separation lift on linear u (headphones 90..135 deg; 1.0 on HT & 30 deg)
-            //     - Ambience slider on diffuse share (1 - uBar^2) + incoherent center leakage (1 - MSC_+)(1 - uBar^2)
-            //     - Optional >3.5 kHz rear air shelf
-            const float uDir    = std::max(dL, dR);
-            const float dirLift = 1.0f + uDir * dirLiftSpan;
+            const float dirLift = 1.0f + d * dirLiftSpan;
             const float wSide   = 1.0f - uBar2;
             const float fBg     = (1.0f - mscPos) * wSide;
-            const float ambMul  = 1.0f + wSide * (ambRaw - 1.0f);
-            const float cAmb    = 1.0f + fBg * (ambRaw - 1.0f);
+            const float ambMul  = 1.0f + wSide * dAmbFrame;
+            const float cAmb    = 1.0f + fBg * dAmbFrame;
             const float sideSc  = gN * dirLift * ambMul;
-            const float rearSc  = hasRearAir ? (sideSc * (1.0f + rearAirScale * rearAirShape_[ku])) : sideSc;
+            const float rearSc  = hasRearAir ? (sideSc * (1.0f + rearAirScale * rearAirSoa_[slot])) : sideSc;
 
-            // Accumulate slider-independent wideband power moments (zero extra loop!):
-            //   E_amb(d) = E_ref + 2*d*E_lin + d^2*E_quad, where d = ambRaw - 1.
-            //   Foreground share fFg = 1 - fBg: 1.0 on mono & panned instruments, ~0 on pure diffuse noise.
             const float pC0   = std::min(pIn, (g0 * mSum * gN) * (g0 * mSum * gN));
             const float pS0   = (pIn - pC0) * (dirLift * dirLift);
             const float eRefK = pC0 + pS0;
@@ -774,72 +858,156 @@ void WideStage3OAUpmixer::processFrame(const SpatialParams& params, bool applyOb
             frameLinE  += pC0 * fBg + pS0 * wSide;
             frameQuadE += pC0 * (fBg * fBg) + pS0 * (wSide * wSide);
 
-            Gain7 cur;
-            cur.g[0] = g0 * gN * cAmb;
-            cur.g[1] = g1L * sideSc;
-            cur.g[2] = g2R * sideSc;
-            cur.g[3] = g3L * sideSc;
-            cur.g[4] = g4R * sideSc;
-            cur.g[5] = g5L * rearSc;
-            cur.g[6] = g6R * rearSc;
-            cur.gCross[0] = g1R * sideSc;
-            cur.gCross[1] = g2L * sideSc;
-            cur.gCross[2] = g3R * sideSc;
-            cur.gCross[3] = g4L * sideSc;
-            cur.gCross[4] = g5R * rearSc;
-            cur.gCross[5] = g6L * rearSc;
+            float vocMul = 1.0f;
+            if (hasVocBoost) {
+                const float vGate = smoothstep01(mscPos * 4.0f) * vocalBoostSoa_[slot];
+                vocMul = 1.0f + vGate * vocBoostSpan;
+            }
 
-            // (g) 3 ms real-gain EMA (strictly inside active-bin guard -> exact unity impulse on cold start!)
-            if (!binInited_[ku]) {
-                gainSm_[ku] = cur;
-                binInited_[ku] = 1;
+            float cg[13];
+            cg[0] = g0 * gN * cAmb * vocMul;
+            if (isL) {
+                cg[1]  = (dMaj + k1) * sideSc; cg[2]  = dMin * sideSc;
+                cg[3]  = (dMaj + k3) * sideSc; cg[4]  = dMin * sideSc;
+                cg[5]  = useRear ? (k5 * rearSc) : 0.0f; cg[6]  = 0.0f;
+                cg[7]  = -k1 * bM * sideSc;              cg[8]  = 0.0f;
+                cg[9]  = -k3 * bM * sideSc;              cg[10] = 0.0f;
+                cg[11] = useRear ? (-k5 * bM * rearSc) : 0.0f; cg[12] = 0.0f;
             } else {
-                Gain7& sm = gainSm_[ku];
-                for (int s = 0; s < kNumStreams; ++s) {
-                    sm.g[s] += aGain * (cur.g[s] - sm.g[s]);
-                }
-                for (int s = 0; s < 6; ++s) {
-                    sm.gCross[s] += aGain * (cur.gCross[s] - sm.gCross[s]);
+                cg[1]  = dMin * sideSc;        cg[2]  = (dMaj + k1) * sideSc;
+                cg[3]  = dMin * sideSc;        cg[4]  = (dMaj + k3) * sideSc;
+                cg[5]  = 0.0f;                 cg[6]  = useRear ? (k5 * rearSc) : 0.0f;
+                cg[7]  = 0.0f;                 cg[8]  = -k1 * bM * sideSc;
+                cg[9]  = 0.0f;                 cg[10] = -k3 * bM * sideSc;
+                cg[11] = 0.0f;                 cg[12] = useRear ? (-k5 * bM * rearSc) : 0.0f;
+            }
+
+            if (!inited) {
+                for (int s = 0; s < 13; ++s) gSm_[s][slot] = cg[s];
+                initedMask_[slot] = allOnesMask;
+            } else {
+                for (int s = 0; s < 13; ++s) gSm_[s][slot] += aGain * (cg[s] - gSm_[s][slot]);
+            }
+        }
+
+        const float s0 = gSm_[0][slot];
+        const float g1 = gSm_[1][slot], g2 = gSm_[2][slot], g3 = gSm_[3][slot], g4 = gSm_[4][slot];
+        const float c0 = gSm_[7][slot], c1 = gSm_[8][slot], c2 = gSm_[9][slot], c3 = gSm_[10][slot];
+        *outRe[0] = s0 * (lRe + rRe);
+        *outRe[1] = g1 * lRe + c0 * rRe;
+        *outRe[2] = c1 * lRe + g2 * rRe;
+        *outRe[3] = g3 * lRe + c2 * rRe;
+        *outRe[4] = c3 * lRe + g4 * rRe;
+        if (outIm[0]) {
+            *outIm[0] = s0 * (lIm + rIm);
+            *outIm[1] = g1 * lIm + c0 * rIm;
+            *outIm[2] = c1 * lIm + g2 * rIm;
+            *outIm[3] = g3 * lIm + c2 * rIm;
+            *outIm[4] = c3 * lIm + g4 * rIm;
+        }
+        if (useRear) {
+            const float g5 = gSm_[5][slot], g6 = gSm_[6][slot];
+            const float c4 = gSm_[11][slot], c5 = gSm_[12][slot];
+            *outRe[5] = g5 * lRe + c4 * rRe;
+            *outRe[6] = c5 * lRe + g6 * rRe;
+            if (outIm[0]) {
+                *outIm[5] = g5 * lIm + c4 * rIm;
+                *outIm[6] = c5 * lIm + g6 * rIm;
+            }
+        }
+    };
+
+    // 2. Per-bin phase-intact decomposition + exact 19-scalar SN3D Gram normalization + 3 ms EMA
+    float* nullIm[kNumStreams] = {};
+    if (useUnorderedPffft_) {
+        const float dcL = specL_[0], dcR = specR_[0];
+        const float nyL = specL_[4], nyR = specR_[4];
+
+#if SPATIALSTAGE_HAS_X86_AVX2_KERNEL
+        if (useAvx2_) {
+            UpmixerFrameKernelArgs kArgs{};
+            kArgs.specL = specL_.data();
+            kArgs.specR = specR_.data();
+            for (int s = 0; s < kNumStreams; ++s) kArgs.specSt[s] = specStream_[s].data();
+            kArgs.covLL = covLL_.data();
+            kArgs.covRR = covRR_.data();
+            kArgs.covLR = covLRRe_.data();
+            kArgs.initedMask = initedMask_.data();
+            for (int s = 0; s < 13; ++s) kArgs.gSm[s] = gSm_[s].data();
+            kArgs.rearAirSoa = rearAirSoa_.data();
+            kArgs.vocalBoostSoa = vocalBoostSoa_.data();
+            kArgs.nHalf = halfN;
+            kArgs.tRear = tRear;
+            kArgs.aCov  = aCov;
+            kArgs.aGain = aGain;
+            kArgs.ambRaw = ambRaw;
+            kArgs.peelExp = peelExp;
+            kArgs.rearAirScale = rearAirScale;
+            kArgs.dirLiftSpan = dirLiftSpan;
+            kArgs.vocBoostSpan = vocBoostSpan;
+            kArgs.useRear = useRear;
+            kArgs.hasFrontSplit = hasFrontSplit;
+            kArgs.defaultQuadPeel = defaultQuadPeel;
+            kArgs.hasRearAir = hasRearAir;
+            kArgs.hasVocBoost = hasVocBoost;
+            kArgs.gram = g19;
+            kArgs.outRefE  = &frameRefE;
+            kArgs.outFgE   = &frameFgE;
+            kArgs.outLinE  = &frameLinE;
+            kArgs.outQuadE = &frameQuadE;
+            ws3oaProcessBinsAvx2(kArgs);
+        } else
+#endif
+        {
+            const int nVec4 = halfN / 4;
+            for (int g = 0; g < nVec4; ++g) {
+                const int base = g * 8;
+                const int laneStart = (g == 0) ? 1 : 0;
+                for (int lane = laneStart; lane < 4; ++lane) {
+                    const size_t slot = static_cast<size_t>(g * 4 + lane);
+                    const size_t rIdx = static_cast<size_t>(base + lane);
+                    const size_t iIdx = static_cast<size_t>(base + 4 + lane);
+                    float* oRe[kNumStreams];
+                    float* oIm[kNumStreams];
+                    for (int s = 0; s < kNumStreams; ++s) {
+                        oRe[s] = &specStream_[s][rIdx];
+                        oIm[s] = &specStream_[s][iIdx];
+                    }
+                    processOneBinScalar(slot, specL_[rIdx], specL_[iIdx], specR_[rIdx], specR_[iIdx], oRe, oIm);
                 }
             }
         }
 
-        const Gain7& g = gainSm_[ku];
-        if (k == 0) {
-            const float s0 = lRe + rRe;
-            specStream_[0][0] = g.g[0] * s0;
-            specStream_[1][0] = g.g[1] * lRe + g.gCross[0] * rRe;
-            specStream_[2][0] = g.gCross[1] * lRe + g.g[2] * rRe;
-            specStream_[3][0] = g.g[3] * lRe + g.gCross[2] * rRe;
-            specStream_[4][0] = g.gCross[3] * lRe + g.g[4] * rRe;
-            if (useRear) {
-                specStream_[5][0] = g.g[5] * lRe + g.gCross[4] * rRe;
-                specStream_[6][0] = g.gCross[5] * lRe + g.g[6] * rRe;
-            }
-        } else if (k == halfN) {
-            const float sN = lRe + rRe;
-            specStream_[0][1] = g.g[0] * sN;
-            specStream_[1][1] = g.g[1] * lRe + g.gCross[0] * rRe;
-            specStream_[2][1] = g.gCross[1] * lRe + g.g[2] * rRe;
-            specStream_[3][1] = g.g[3] * lRe + g.gCross[2] * rRe;
-            specStream_[4][1] = g.gCross[3] * lRe + g.g[4] * rRe;
-            if (useRear) {
-                specStream_[5][1] = g.g[5] * lRe + g.gCross[4] * rRe;
-                specStream_[6][1] = g.gCross[5] * lRe + g.g[6] * rRe;
-            }
-        } else {
-            const size_t re = static_cast<size_t>(2 * k);
-            const size_t im = re + 1;
-            specStream_[0][re] = g.g[0] * (lRe + rRe);              specStream_[0][im] = g.g[0] * (lIm + rIm);
-            specStream_[1][re] = g.g[1] * lRe + g.gCross[0] * rRe;  specStream_[1][im] = g.g[1] * lIm + g.gCross[0] * rIm;
-            specStream_[2][re] = g.gCross[1] * lRe + g.g[2] * rRe;  specStream_[2][im] = g.gCross[1] * lIm + g.g[2] * rIm;
-            specStream_[3][re] = g.g[3] * lRe + g.gCross[2] * rRe;  specStream_[3][im] = g.g[3] * lIm + g.gCross[2] * rIm;
-            specStream_[4][re] = g.gCross[3] * lRe + g.g[4] * rRe;  specStream_[4][im] = g.gCross[3] * lIm + g.g[4] * rIm;
-            if (useRear) {
-                specStream_[5][re] = g.g[5] * lRe + g.gCross[4] * rRe; specStream_[5][im] = g.g[5] * lIm + g.gCross[4] * rIm;
-                specStream_[6][re] = g.gCross[5] * lRe + g.g[6] * rRe; specStream_[6][im] = g.gCross[5] * lIm + g.g[6] * rIm;
-            }
+        // Exact scalar DC (unordered index 0 -> slot 0) & Nyquist (unordered index 4 -> slot halfN)
+        float* dcOut[kNumStreams];
+        float* nyOut[kNumStreams];
+        for (int s = 0; s < kNumStreams; ++s) {
+            dcOut[s] = &specStream_[s][0];
+            nyOut[s] = &specStream_[s][4];
         }
+        processOneBinScalar(0u, dcL, 0.0f, dcR, 0.0f, dcOut, nullIm);
+        processOneBinScalar(static_cast<size_t>(halfN), nyL, 0.0f, nyR, 0.0f, nyOut, nullIm);
+    } else {
+        // Canonical ordered spectrum fallback (for non-4 PFFFT SIMD platforms)
+        float* dcOut[kNumStreams];
+        float* nyOut[kNumStreams];
+        for (int s = 0; s < kNumStreams; ++s) {
+            dcOut[s] = &specStream_[s][0];
+            nyOut[s] = &specStream_[s][1];
+        }
+        processOneBinScalar(0u, specL_[0], 0.0f, specR_[0], 0.0f, dcOut, nullIm);
+        for (int k = 1; k < halfN; ++k) {
+            const size_t re = static_cast<size_t>(2 * k);
+            const size_t im = re + 1u;
+            float* oRe[kNumStreams];
+            float* oIm[kNumStreams];
+            for (int s = 0; s < kNumStreams; ++s) {
+                oRe[s] = &specStream_[s][re];
+                oIm[s] = &specStream_[s][im];
+            }
+            processOneBinScalar(static_cast<size_t>(k), specL_[re], specL_[im], specR_[re], specR_[im], oRe, oIm);
+        }
+        processOneBinScalar(static_cast<size_t>(halfN), specL_[1], 0.0f, specR_[1], 0.0f, nyOut, nullIm);
     }
 
     // Foreground-gated wideband equal-loudness Ambience compensation (zero magic numbers):
@@ -886,17 +1054,23 @@ void WideStage3OAUpmixer::processFrame(const SpatialParams& params, bool applyOb
     // 3. Inverse FFTs + Zero-Padded Symmetric COLA OLA (skip Streams 5/6 cleanly when st <= 90 deg!)
     const int remain = nA - hopSize_;
     const int nActive = useRear ? kNumStreams : 5;
+    const float* synWinPtr = useUnorderedPffft_ ? winSynScaled_.data() : winSyn_.data();
+    const float gEq = applyEqScale ? ambEqGainSm_ : 1.0f;
     for (int s = 0; s < nActive; ++s) {
-        fft_.inverse(specStream_[s].data(), tmpTime_.data());
+        if (useUnorderedPffft_) fft_.inverseUnorderedAligned(specStream_[s].data(), tmpTime_.data());
+        else                    fft_.inverse(specStream_[s].data(), tmpTime_.data());
         float* olaPtr = ola_[s].data();
-        if (applyEqScale) {
-            const float gEq = ambEqGainSm_;
-            for (int m = 0; m < nA; ++m) {
-                olaPtr[m] += tmpTime_[static_cast<size_t>(m)] * (winSyn_[static_cast<size_t>(m)] * gEq);
-            }
-        } else {
-            for (int m = 0; m < nA; ++m) {
-                olaPtr[m] += tmpTime_[static_cast<size_t>(m)] * winSyn_[static_cast<size_t>(m)];
+#if SPATIALSTAGE_HAS_X86_AVX2_KERNEL
+        if (useAvx2_) {
+            ws3oaOlaAccumAvx2(olaPtr, tmpTime_.data(), synWinPtr, gEq, nA);
+        } else
+#endif
+        {
+            const float* tPtr = tmpTime_.data();
+            if (gEq != 1.0f) {
+                for (int m = 0; m < nA; ++m) olaPtr[m] += tPtr[m] * (synWinPtr[m] * gEq);
+            } else {
+                for (int m = 0; m < nA; ++m) olaPtr[m] += tPtr[m] * synWinPtr[m];
             }
         }
         std::memcpy(fifo_[s].data() + outAvail_, olaPtr, sizeof(float) * static_cast<size_t>(hopSize_));
@@ -913,22 +1087,32 @@ void WideStage3OAUpmixer::processFrame(const SpatialParams& params, bool applyOb
 }
 
 void WideStage3OAUpmixer::runStftHops(const float* inL, const float* inR, int numSamples,
-                                      const SpatialParams& params, bool applyObrEq, bool is71Mode) noexcept {
+                                      const SpatialParams& params, bool applyObrEq, bool is71Mode,
+                                      float dirVocalExtra) noexcept {
     updateArcGeometry(params, applyObrEq, is71Mode);
     int inPos = 0;
     while (inPos < numSamples) {
         const int toCopy = std::min(numSamples - inPos, hopSize_ - inFill_);
-        const int writeStart = (anaSize_ - hopSize_) + inFill_;
-        std::memcpy(inRingL_.data() + writeStart, inL + inPos, sizeof(float) * static_cast<size_t>(toCopy));
-        std::memcpy(inRingR_.data() + writeStart, inR + inPos, sizeof(float) * static_cast<size_t>(toCopy));
+        // Wrap-safe double-mirrored ring write -> contiguous anaSize_ window at inRing + inWrite_, zero memmove!
+        const int n1 = std::min(toCopy, anaSize_ - inWrite_);
+        const int n2 = toCopy - n1;
+        std::memcpy(inRingL_.data() + inWrite_,            inL + inPos, sizeof(float) * static_cast<size_t>(n1));
+        std::memcpy(inRingL_.data() + inWrite_ + anaSize_, inL + inPos, sizeof(float) * static_cast<size_t>(n1));
+        std::memcpy(inRingR_.data() + inWrite_,            inR + inPos, sizeof(float) * static_cast<size_t>(n1));
+        std::memcpy(inRingR_.data() + inWrite_ + anaSize_, inR + inPos, sizeof(float) * static_cast<size_t>(n1));
+        if (n2 > 0) {
+            std::memcpy(inRingL_.data(),            inL + inPos + n1, sizeof(float) * static_cast<size_t>(n2));
+            std::memcpy(inRingL_.data() + anaSize_, inL + inPos + n1, sizeof(float) * static_cast<size_t>(n2));
+            std::memcpy(inRingR_.data(),            inR + inPos + n1, sizeof(float) * static_cast<size_t>(n2));
+            std::memcpy(inRingR_.data() + anaSize_, inR + inPos + n1, sizeof(float) * static_cast<size_t>(n2));
+        }
+        inWrite_ += toCopy;
+        if (inWrite_ >= anaSize_) inWrite_ -= anaSize_;
         inFill_ += toCopy;
         inPos += toCopy;
 
         if (inFill_ >= hopSize_) {
-            processFrame(params, applyObrEq);
-            const int keep = anaSize_ - hopSize_;
-            std::memmove(inRingL_.data(), inRingL_.data() + hopSize_, sizeof(float) * static_cast<size_t>(keep));
-            std::memmove(inRingR_.data(), inRingR_.data() + hopSize_, sizeof(float) * static_cast<size_t>(keep));
+            processFrame(params, applyObrEq, dirVocalExtra);
             inFill_ = 0;
         }
     }
@@ -937,8 +1121,8 @@ void WideStage3OAUpmixer::runStftHops(const float* inL, const float* inR, int nu
 void WideStage3OAUpmixer::processChunk3OA(const float* inL, const float* inR,
                                           float* const* outAmbientSH, float* const* outDirectSH,
                                           int numSamples, const SpatialParams& params,
-                                          bool applyObrEq) noexcept {
-    runStftHops(inL, inR, numSamples, params, applyObrEq, /*is71Mode=*/false);
+                                          bool applyObrEq, float dirLowCal, float dirVocalExtra) noexcept {
+    runStftHops(inL, inR, numSamples, params, applyObrEq, /*is71Mode=*/false, dirVocalExtra);
 
     for (int q = 0; q < kNumSH; ++q) {
         std::memset(outAmbientSH[q], 0, sizeof(float) * static_cast<size_t>(numSamples));
@@ -949,16 +1133,20 @@ void WideStage3OAUpmixer::processChunk3OA(const float* inL, const float* inR,
     if (emit > 0) {
         const auto& tgtSh = arcGeom_.sh;
         const float tgtVocDir = std::clamp(params.vocalDirectMix, 0.0f, 1.0f);
+        const float tgtDirLowCal = std::clamp(dirLowCal, 0.5f, 2.0f);
         const float tgtDiffAmb = std::clamp(params.diffuseAmbientSend, 0.0f, 1.0f);
 
         if (!tdWeightsInited_) {
             std::memcpy(curSh_, tgtSh, sizeof(curSh_));
             curVocDirMix_ = tgtVocDir;
+            curDirLowCal_ = tgtDirLowCal;
             curDiffAmbSend_ = tgtDiffAmb;
             tdWeightsInited_ = true;
         }
 
-        float maxDiff = std::abs(tgtVocDir - curVocDirMix_) + std::abs(tgtDiffAmb - curDiffAmbSend_);
+        float maxDiff = std::abs(tgtVocDir - curVocDirMix_)
+                      + std::abs(tgtDirLowCal - curDirLowCal_)
+                      + std::abs(tgtDiffAmb - curDiffAmbSend_);
         for (int s = 0; s < kNumStreams; ++s) {
             for (int q = 0; q < kNumSH; ++q) {
                 maxDiff = std::max(maxDiff, std::abs(tgtSh[s][q] - curSh_[s][q]));
@@ -970,10 +1158,10 @@ void WideStage3OAUpmixer::processChunk3OA(const float* inL, const float* inR,
 
         if (maxDiff < 1e-5f) {
             const float cAmb = 1.0f - curVocDirMix_;
-            const float cDir = curVocDirMix_;
+            const float cDir = curVocDirMix_ * curDirLowCal_;
             const float dAmb = curDiffAmbSend_;
             const float dDir = 1.0f - curDiffAmbSend_;
-            const bool needDir = (cDir > 1e-5f || dDir > 1e-5f);
+            const bool needDir = (curVocDirMix_ > 1e-5f || dDir > 1e-5f);
 
             for (int q = 0; q < kNumSH; ++q) {
                 const float w0 = curSh_[0][q];
@@ -987,6 +1175,12 @@ void WideStage3OAUpmixer::processChunk3OA(const float* inL, const float* inR,
                 if (!nz0 && !nzS) continue;
 
                 float* dstA = outAmbientSH[q];
+#if SPATIALSTAGE_HAS_X86_AVX2_KERNEL
+                if (useAvx2_) {
+                    const float wq[kNumStreams] = { w0, w1, w2, w3, w4, w5, w6 };
+                    ws3oaMix3OAAvx2(stPtr, wq, dstA, outDirectSH[q], cAmb, cDir, dAmb, dDir, needDir, emit);
+                } else
+#endif
                 if (!needDir) {
                     for (int i = 0; i < emit; ++i) {
                         dstA[i] = w0 * stPtr[0][i]
@@ -1009,10 +1203,11 @@ void WideStage3OAUpmixer::processChunk3OA(const float* inL, const float* inR,
         } else {
             const float a = tdWeightAlpha_;
             for (int i = 0; i < emit; ++i) {
-                curVocDirMix_   += a * (tgtVocDir  - curVocDirMix_);
-                curDiffAmbSend_ += a * (tgtDiffAmb - curDiffAmbSend_);
+                curVocDirMix_   += a * (tgtVocDir    - curVocDirMix_);
+                curDirLowCal_   += a * (tgtDirLowCal - curDirLowCal_);
+                curDiffAmbSend_ += a * (tgtDiffAmb   - curDiffAmbSend_);
                 const float cAmb = 1.0f - curVocDirMix_;
-                const float cDir = curVocDirMix_;
+                const float cDir = curVocDirMix_ * curDirLowCal_;
                 const float dAmb = curDiffAmbSend_;
                 const float dDir = 1.0f - curDiffAmbSend_;
                 const float x0 = stPtr[0][i], x1 = stPtr[1][i], x2 = stPtr[2][i];
@@ -1056,7 +1251,7 @@ void WideStage3OAUpmixer::processChunk71(const float* inL, const float* inR,
                                          float* const* outWin8, int numSamples,
                                          const SpatialParams& params,
                                          bool applyObrEq) noexcept {
-    runStftHops(inL, inR, numSamples, params, applyObrEq, /*is71Mode=*/true);
+    runStftHops(inL, inR, numSamples, params, applyObrEq, /*is71Mode=*/true, 1.0f);
 
     for (int c = 0; c < 8; ++c) {
         std::memset(outWin8[c], 0, sizeof(float) * static_cast<size_t>(numSamples));
@@ -1136,7 +1331,9 @@ void WideStage3OAUpmixer::process(const float* inL, const float* inR,
                                   float* const* outAmbientSH, float* const* outDirectSH,
                                   int numSamples, const SpatialParams& params,
                                   float* radarOut,
-                                  bool applyObrEq) noexcept {
+                                  bool applyObrEq,
+                                  float dirLowCal,
+                                  float dirVocalExtra) noexcept {
     if (lastRenderMode_ == 1) reset();
     lastRenderMode_ = 0;
 
@@ -1148,7 +1345,7 @@ void WideStage3OAUpmixer::process(const float* inL, const float* inR,
             ambPtrs[q] = outAmbientSH[q] + off;
             dirPtrs[q] = outDirectSH[q] + off;
         }
-        processChunk3OA(inL + off, inR + off, ambPtrs, dirPtrs, nChunk, params, applyObrEq);
+        processChunk3OA(inL + off, inR + off, ambPtrs, dirPtrs, nChunk, params, applyObrEq, dirLowCal, dirVocalExtra);
     }
 
     if (radarOut) {

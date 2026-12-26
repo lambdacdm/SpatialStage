@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 cmake_policy(SET CMP0091 NEW)
 
-project(SpatialStage VERSION 1.0.0 LANGUAGES C CXX)
+project(SpatialStage VERSION 1.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -26,12 +26,25 @@ include(cmake/obr.cmake)
 set(SPATIAL_DSP_SOURCES
     src/dsp/fft_wrapper.cpp
     src/dsp/upmixer_widestage_3oa.cpp
+    src/dsp/upmixer_widestage_3oa_avx2.cpp
     src/dsp/obr_pool.cpp
     src/dsp/eq_bank.cpp
     src/dsp/spatial_engine.cpp
 )
 if(SPATIALSTAGE_INTERNAL_AB_BENCH)
     list(APPEND SPATIAL_DSP_SOURCES src/dsp/upmixer_eary_ref.cpp)
+endif()
+
+# Compile ONLY the pure-POD leaf AVX2 kernel TU with /arch:AVX2 (x86_64/AMD64 only);
+# prevents MSVC COMDAT VEX leakage into non-AVX2 TUs while preserving runtime CPUID dispatch.
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|x64)$")
+    if(MSVC)
+        set_source_files_properties(src/dsp/upmixer_widestage_3oa_avx2.cpp
+            PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
+    else()
+        set_source_files_properties(src/dsp/upmixer_widestage_3oa_avx2.cpp
+            PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma")
+    endif()
 endif()
 
 add_library(spatial_dsp STATIC ${SPATIAL_DSP_SOURCES})

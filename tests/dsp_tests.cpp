@@ -1402,6 +1402,97 @@ static void testZeroOvershootLookaheadLimiter() {
     }
 }
 
+static void testVocalDirectMixAndEqStrengthFixes() {
+    std::printf("\n=== Test 16: 2.0 vocalDirectMix Clarity Lift (3 Rooms + 71OBR) & EqBank eqStrength Shelves ===\n");
+    SpatialEngine eng;
+    eng.prepare(48000);
+
+    // 1. Centered vocal (220 + 880 + 2200 Hz harmonic speech) vs uncorrelated diffuse noise
+    constexpr int kBlocks = 60, kSettle = 25;
+    std::vector<float> voxL(kBlocks * 256), voxR(kBlocks * 256);
+    std::vector<float> difL(kBlocks * 256), difR(kBlocks * 256);
+    std::mt19937 rng(4242u);
+    std::uniform_real_distribution<float> dist(-0.20f, 0.20f);
+    for (int i = 0; i < kBlocks * 256; ++i) {
+        const float t = static_cast<float>(i) / 48000.0f;
+        const float v = 0.14f * std::sin(2.0f * kPi * 220.0f * t)
+                      + 0.12f * std::sin(2.0f * kPi * 880.0f * t)
+                      + 0.08f * std::sin(2.0f * kPi * 2200.0f * t);
+        voxL[static_cast<size_t>(i)] = v;
+        voxR[static_cast<size_t>(i)] = v;
+        difL[static_cast<size_t>(i)] = dist(rng);
+        difR[static_cast<size_t>(i)] = dist(rng);
+    }
+
+    auto measureRmsDb = [&](EngineMode em, RoomProfile room, float vocMix,
+                            const std::vector<float>& inL, const std::vector<float>& inR) -> double {
+        SpatialParams p;
+        p.engineMode = em;
+        p.roomProfile = room;
+        p.latencyMode = LatencyMode::MusicBalanced;
+        p.stretchMaxDeg = 135.0f;
+        p.vocalDirectMix = vocMix;
+        p.bassBypassEnabled = true;
+        eng.reset();
+        eng.publishParams(p);
+        std::vector<float> oL(256), oR(256);
+        double e = 0.0;
+        for (int b = 0; b < kBlocks; ++b) {
+            eng.processStereoBlock(inL.data() + b * 256, inR.data() + b * 256, oL.data(), oR.data());
+            if (b >= kSettle) {
+                for (int i = 0; i < 256; ++i) e += 0.5 * (double(oL[i]) * oL[i] + double(oR[i]) * oR[i]);
+            }
+        }
+        return 10.0 * std::log10(e / ((kBlocks - kSettle) * 256.0) + 1e-24);
+    };
+
+    const struct { EngineMode em; RoomProfile r; const char* name; } modes[4] = {
+        { EngineMode::WideStage3OA,   RoomProfile::Ambient,     "3OA Ambient" },
+        { EngineMode::WideStage3OA,   RoomProfile::Direct,      "3OA Direct" },
+        { EngineMode::WideStage3OA,   RoomProfile::Reverberant, "3OA Reverberant" },
+        { EngineMode::WideStage71OBR, RoomProfile::Ambient,     "71OBR Ambient" },
+    };
+    for (const auto& m : modes) {
+        const double v0 = measureRmsDb(m.em, m.r, 0.0f, voxL, voxR);
+        const double v1 = measureRmsDb(m.em, m.r, 1.0f, voxL, voxR);
+        const double d0 = measureRmsDb(m.em, m.r, 0.0f, difL, difR);
+        const double d1 = measureRmsDb(m.em, m.r, 1.0f, difL, difR);
+        CHECK((v1 - v0) > 2.5 && (v1 - v0) < 4.5 && std::abs(d1 - d0) < 0.35,
+              "%-16s vocalDirectMix 0->100%%: vocal=%+.2f dB (+2.5..+4.5), diffuse=%+.2f dB (|d|<0.35)",
+              m.name, v1 - v0, d1 - d0);
+    }
+
+    // 2. EqBank eqStrength scales Bass & Treble shelves linearly (0% -> 0.0 dB & 0 auto-preamp!)
+    EqBank eq;
+    eq.prepare(48000.0);
+    SpatialParams pe{};
+    pe.eqEnabled = true;
+    pe.bassShelfDb = 6.0f;
+    pe.trebleShelfDb = 6.0f;
+
+    pe.eqStrength = 0.0f;
+    const float pre0 = eq.updateFromParams(pe);
+    const float lo0  = eq.evalMagnitudeDb(40.0f);
+    const float hi0  = eq.evalMagnitudeDb(12000.0f);
+
+    pe.eqStrength = 0.5f;
+    const float pre5 = eq.updateFromParams(pe);
+    const float lo5  = eq.evalMagnitudeDb(40.0f);
+    const float hi5  = eq.evalMagnitudeDb(12000.0f);
+
+    pe.eqStrength = 1.0f;
+    const float pre1 = eq.updateFromParams(pe);
+    const float lo1  = eq.evalMagnitudeDb(40.0f);
+    const float hi1  = eq.evalMagnitudeDb(12000.0f);
+
+    CHECK(std::abs(pre0) < 0.01f && std::abs(lo0) < 0.01f && std::abs(hi0) < 0.01f &&
+          std::abs(lo5 - 2.75f) < 0.5f && std::abs(hi5 - 2.5f) < 0.6f &&
+          std::abs(lo1 - 5.5f) < 0.7f && std::abs(hi1 - 5.0f) < 1.2f &&
+          pre5 < -2.5f && pre1 < -5.5f,
+          "EqBank eqStrength on shelves: 0%%(%.2f/%.2f pre=%.2f), 50%%(%.2f/%.2f pre=%.2f), 100%%(%.2f/%.2f pre=%.2f)",
+          lo0, hi0, pre0, lo5, hi5, pre5, lo1, hi1, pre1);
+}
+
 int main() {
     testShAccuracy();
     testStftLatencyAndCola();
@@ -1418,6 +1509,7 @@ int main() {
     testPostBinauralHpCalEqIsolationAndBitExactMusic();
     testDolbyVolumeLeveler();
     testZeroOvershootLookaheadLimiter();
+    testVocalDirectMixAndEqStrengthFixes();
 
     std::printf("\n============================================\n");
     std::printf("Phase 1+P0 DSP Objective Tests: %s (failures=%d)\n",

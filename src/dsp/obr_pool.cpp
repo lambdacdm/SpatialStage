@@ -366,6 +366,29 @@ bool Obr3OAPool::buildDecoder(int idx, const char* assetPrefix) {
                     }
                 }
             }
+
+            // 4. Pink (1/f, unweighted by wDf) 200-4000 Hz frontal 0-deg RMS gain for exact 2.0 vocalDirectMix calibration
+            const int k200  = std::clamp(static_cast<int>(std::ceil(200.0 / binHz)), 1, halfH - 1);
+            const int k4000 = std::clamp(static_cast<int>(std::floor(4000.0 / binHz)), k200, halfH - 1);
+            double yFront[10];
+            fillHorizY(0.0f, yFront);
+            double vocNum = 0.0, vocDen = 0.0;
+            for (int k = k200; k <= k4000; ++k) {
+                const double wt = 1.0 / std::max(static_cast<double>(k) * binHz, 200.0);
+                double lRe = 0.0, lIm = 0.0, rRe = 0.0, rIm = 0.0;
+                for (int hi = 0; hi < 10; ++hi) {
+                    float rl, il, rr, ir;
+                    getBin(specHL[static_cast<size_t>(kHorizQ[hi])], k, rl, il);
+                    getBin(specHR[static_cast<size_t>(kHorizQ[hi])], k, rr, ir);
+                    lRe += yFront[hi] * rl; lIm += yFront[hi] * il;
+                    rRe += yFront[hi] * rr; rIm += yFront[hi] * ir;
+                }
+                vocNum += wt * 0.5 * (lRe * lRe + lIm * lIm + rRe * rRe + rIm * rIm);
+                vocDen += wt;
+            }
+            if (vocDen > 1e-12 && vocNum > 1e-20) {
+                cal.frontalVocalGain = static_cast<float>(std::sqrt(vocNum / vocDen));
+            }
         }
     }
 

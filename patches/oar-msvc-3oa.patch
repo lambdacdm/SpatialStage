@@ -1,5 +1,5 @@
 diff --git a/src/renderer/obr/obr_capi/obr/obr/ambisonic_binaural_decoder/ambisonic_binaural_decoder.cc b/src/renderer/obr/obr_capi/obr/obr/ambisonic_binaural_decoder/ambisonic_binaural_decoder.cc
-index ad3ddc0..e52a864 100644
+index ad3ddc0..ddca174 100644
 --- a/src/renderer/obr/obr_capi/obr/obr/ambisonic_binaural_decoder/ambisonic_binaural_decoder.cc
 +++ b/src/renderer/obr/obr_capi/obr/obr/ambisonic_binaural_decoder/ambisonic_binaural_decoder.cc
 @@ -12,12 +12,14 @@
@@ -18,7 +18,7 @@ index ad3ddc0..e52a864 100644
  #include "obr/common/constants.h"
  
  namespace obr {
-@@ -26,61 +28,125 @@ AmbisonicBinauralDecoder::AmbisonicBinauralDecoder(
+@@ -26,61 +28,150 @@ AmbisonicBinauralDecoder::AmbisonicBinauralDecoder(
      const AudioBuffer& sh_hrirs_L, const AudioBuffer& sh_hrirs_R,
      size_t frames_per_buffer, FftManager* fft_manager)
      : fft_manager_(fft_manager),
@@ -50,6 +50,11 @@ index ad3ddc0..e52a864 100644
 +  freq_accum_R_ = AudioBuffer(kNumMonoChannels, fft_size_);
 +  time_out_L_ = AudioBuffer(kNumStereoChannels, fft_size_);
 +  time_out_R_ = AudioBuffer(kNumStereoChannels, fft_size_);
++
++  input_fdl_.reserve(num_channels_);
++  kernels_L_.reserve(num_channels_);
++  kernels_R_.reserve(num_channels_);
++  active_partitions_.assign(num_channels_, 0);
  
 -  // Setup left ear filters.
 -  sh_hrir_filters_L_.reserve(num_channels);
@@ -57,10 +62,6 @@ index ad3ddc0..e52a864 100644
 -    sh_hrir_filters_L_.emplace_back(
 -        new PartitionedFftFilter(filter_size, frames_per_buffer, fft_manager_));
 -    sh_hrir_filters_L_[i]->SetTimeDomainKernel(sh_hrirs_L[i]);
-+  input_fdl_.reserve(num_channels_);
-+  kernels_L_.reserve(num_channels_);
-+  kernels_R_.reserve(num_channels_);
-+
 +  AudioBuffer temp_chunk(kNumMonoChannels, frames_per_buffer_);
 +  auto& padded = temp_chunk[0];
 +
@@ -98,6 +99,7 @@ index ad3ddc0..e52a864 100644
 +  for (size_t c = 0; c < num_channels_; ++c) {
 +    input_fdl_[c].Clear();
    }
++  std::fill(active_partitions_.begin(), active_partitions_.end(), 0);
 +  time_out_L_.Clear();
 +  time_out_R_.Clear();
 +  freq_accum_L_.Clear();
@@ -146,8 +148,31 @@ index ad3ddc0..e52a864 100644
 +  const size_t n_part = num_partitions_;
 +
 +  for (size_t c = 0; c < num_channels_; ++c) {
++    const auto& in_ch = input[c];
++    bool has_nonzero = false;
++    const float* src = in_ch.begin();
++    for (size_t i = 0; i < frames_per_buffer_; ++i) {
++      if (src[i] != 0.0f) {
++        has_nonzero = true;
++        break;
++      }
++    }
++
 +    auto& fdl = input_fdl_[c];
-+    fft_manager_->FreqFromTimeDomain(input[c], &fdl[front]);
++    if (has_nonzero) {
++      active_partitions_[c] = n_part;
++      fft_manager_->FreqFromTimeDomain(in_ch, &fdl[front]);
++    } else if (active_partitions_[c] > 0) {
++      fdl[front].Clear();
++      --active_partitions_[c];
++      if (active_partitions_[c] == 0) {
++        // All n_part FDL slots are now strictly 0.0f -> skip dead MAC loop bit-exactly!
++        continue;
++      }
++    } else {
++      continue;
++    }
++
 +    const auto& kL = kernels_L_[c];
 +    const auto& kR = kernels_R_[c];
 +    for (size_t p = 0; p < n_part; ++p) {
@@ -186,10 +211,10 @@ index ad3ddc0..e52a864 100644
  }
  
 diff --git a/src/renderer/obr/obr_capi/obr/obr/ambisonic_binaural_decoder/ambisonic_binaural_decoder.h b/src/renderer/obr/obr_capi/obr/obr/ambisonic_binaural_decoder/ambisonic_binaural_decoder.h
-index 9f28a28..4e269c4 100644
+index 9f28a28..645d86b 100644
 --- a/src/renderer/obr/obr_capi/obr/obr/ambisonic_binaural_decoder/ambisonic_binaural_decoder.h
 +++ b/src/renderer/obr/obr_capi/obr/obr/ambisonic_binaural_decoder/ambisonic_binaural_decoder.h
-@@ -53,20 +53,35 @@ class AmbisonicBinauralDecoder {
+@@ -53,20 +53,38 @@ class AmbisonicBinauralDecoder {
     */
    void ProcessAudioBuffer(const AudioBuffer& input, AudioBuffer* output);
  
@@ -220,6 +245,9 @@ index 9f28a28..4e269c4 100644
 +  std::vector<AudioBuffer> input_fdl_;
 +  std::vector<AudioBuffer> kernels_L_;
 +  std::vector<AudioBuffer> kernels_R_;
++  // Bit-exact zero-channel countdown: number of partitions that may still hold
++  // non-zero energy in input_fdl_[c] (allocated once in ctor, zeroed in ClearSignalState).
++  std::vector<size_t> active_partitions_;
  
 -  // Temporary audio buffer to store the convolution output for asymmetric or
 -  // symmetric spherical harmonic HRIR.

@@ -60,6 +60,7 @@ private:
 
     double sampleRate_ = 48000.0;
     bool enabled_ = false;
+    bool anyActive_ = false;
     int numActive_ = 0;
     float autoPreampGain_ = 1.0f;
     float autoPreampDb_ = 0.0f;

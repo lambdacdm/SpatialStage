@@ -703,8 +703,18 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
             feedR = hiR_.data();
         }
 
+        const auto& rCal = obrPool_.roomCal(p.roomProfile);
+        const auto& dCal = obrPool_.roomCal(RoomProfile::Direct);
+        const bool splitRoom = (p.roomProfile != RoomProfile::Direct);
+        const float dirLowCal = splitRoom
+            ? std::clamp(std::abs(rCal.frontalLowFreqGain) / std::max(std::abs(dCal.frontalLowFreqGain), 1e-4f), 0.5f, 2.0f)
+            : 1.0f;
+        const float dirVocalExtra = splitRoom
+            ? std::clamp((rCal.frontalVocalGain / std::max(dCal.frontalVocalGain, 1e-4f)) / dirLowCal, 0.5f, 2.0f)
+            : 1.0f;
+
         upm.process(feedL, feedR, shAmbPtrs_.data(), shDirPtrs_.data(),
-                    kBlockSize, p, radar16);
+                    kBlockSize, p, radar16, /*applyObrEq=*/true, dirLowCal, dirVocalExtra);
 
         if (p.roomProfile == RoomProfile::Direct) {
             // Single Direct decode pass (sum both SH beds into shDir_)
@@ -714,10 +724,10 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
             obrPool_.decode3OA(RoomProfile::Direct, shDirPtrs_.data(), wetL_.data(), wetR_.data(), false);
             directDrainBlocks_ = 0;
         } else {
-            // Unified active room decode + optional Direct vocal clarity / hall trim with clean tail drain
+            // Unified active room decode + optional Direct vocal clarity / hall trim with full >5*tau tail drain
             obrPool_.decode3OA(p.roomProfile, shAmbPtrs_.data(), wetL_.data(), wetR_.data(), false);
             const bool wantDirect = (p.vocalDirectMix > 1e-4f || p.diffuseAmbientSend < 0.999f);
-            if (wantDirect) directDrainBlocks_ = 3;
+            if (wantDirect) directDrainBlocks_ = 20;
             if (directDrainBlocks_ > 0) {
                 obrPool_.decode3OA(RoomProfile::Direct, shDirPtrs_.data(), wetL_.data(), wetR_.data(), true);
                 if (!wantDirect && --directDrainBlocks_ == 0) {
@@ -732,12 +742,11 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
             // + c = 0.15 gentle crossfeed guard (1 - 2c = 0.70, eliminates dead-ear hard-L tear).
             constexpr float kSqrt2 = 1.41421356237309504880f;
             constexpr float kBassSideScale = 0.70f;
-            const float gRoom = obrPool_.roomCal(p.roomProfile).frontalLowFreqGain;
-            const float gDir  = obrPool_.roomCal(RoomProfile::Direct).frontalLowFreqGain;
-            const bool splitRoom = (p.roomProfile != RoomProfile::Direct);
+            const float gRoom = rCal.frontalLowFreqGain;
+            const float gDir  = dCal.frontalLowFreqGain;
             const float vocMix   = splitRoom ? std::clamp(p.vocalDirectMix, 0.0f, 1.0f) : 0.0f;
             const float diffAmb  = splitRoom ? std::clamp(p.diffuseAmbientSend, 0.0f, 1.0f) : 1.0f;
-            const float tgtGMid  = kSqrt2 * ((1.0f - vocMix) * gRoom + vocMix * gDir);
+            const float tgtGMid  = kSqrt2 * ((1.0f - vocMix) * gRoom + vocMix * gDir * dirLowCal);
             const float tgtGSide = kSqrt2 * kBassSideScale * (diffAmb * gRoom + (1.0f - diffAmb) * gDir);
             if (!bassGainInited_) {
                 smoothBassMidG_  = tgtGMid;

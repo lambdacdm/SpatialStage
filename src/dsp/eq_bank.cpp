@@ -165,11 +165,16 @@ float EqBank::updateFromParams(const SpatialParams& params) noexcept {
     if (hashValid_ && h == lastParamHash_) return autoPreampDb_;
     const bool wasEnabled = enabled_;
     const int prevNumActive = numActive_;
+    bool prevSecActive[kMaxSections] = {};
+    for (int s = 0; s < prevNumActive && s < kMaxSections; ++s) {
+        prevSecActive[s] = sections_[static_cast<size_t>(s)].active;
+    }
     lastParamHash_ = h;
     hashValid_ = true;
 
     enabled_ = params.eqEnabled;
     numActive_ = 0;
+    anyActive_ = false;
     if (!enabled_) {
         autoPreampDb_ = 0.0f;
         autoPreampGain_ = 1.0f;
@@ -199,18 +204,27 @@ float EqBank::updateFromParams(const SpatialParams& params) noexcept {
         }
     }
 
-    // Macro Bass Shelf (105 Hz) & Treble Shelf (5000 Hz)
-    if (std::abs(params.bassShelfDb) >= 0.02f && idx < kMaxSections) {
-        makeSvf(sections_[static_cast<size_t>(idx++)], 1, 105.0f, params.bassShelfDb, 0.707f);
-    }
-    if (std::abs(params.trebleShelfDb) >= 0.02f && idx < kMaxSections) {
-        makeSvf(sections_[static_cast<size_t>(idx++)], 2, 5000.0f, params.trebleShelfDb, 0.707f);
+    // Macro Bass Shelf (105 Hz) & Treble Shelf (5000 Hz) at fixed indices so dragging across
+    // +-0.02 dB never flaps numActive_ or resets graphic/PEQ SVF states (zero click!), and
+    // scaled linearly by eqStrength to match gui_radar.cpp preview exactly.
+    if (idx + 2 <= kMaxSections) {
+        makeSvf(sections_[static_cast<size_t>(idx++)], 1, 105.0f, params.bassShelfDb * strength, 0.707f);
+        makeSvf(sections_[static_cast<size_t>(idx++)], 2, 5000.0f, params.trebleShelfDb * strength, 0.707f);
     }
 
     numActive_ = idx;
+    for (int s = 0; s < numActive_; ++s) {
+        if (sections_[static_cast<size_t>(s)].active) anyActive_ = true;
+    }
     if (!wasEnabled || numActive_ != prevNumActive) {
         for (auto& ch : state_) {
             for (auto& s : ch) s.reset();
+        }
+    } else {
+        for (int s = 0; s < numActive_; ++s) {
+            if (!prevSecActive[s] && sections_[static_cast<size_t>(s)].active) {
+                for (auto& ch : state_) ch[static_cast<size_t>(s)].reset();
+            }
         }
     }
     computeAutoPreamp();
@@ -240,6 +254,7 @@ float EqBank::updateFromHpCalParams(const SpatialParams& params) noexcept {
 
     enabled_ = params.hpCalEqEnabled;
     numActive_ = 0;
+    anyActive_ = false;
     if (!enabled_ || nClamped == 0) {
         enabled_ = false;
         autoPreampDb_ = 0.0f;
@@ -257,6 +272,9 @@ float EqBank::updateFromHpCalParams(const SpatialParams& params) noexcept {
     }
 
     numActive_ = idx;
+    for (int s = 0; s < numActive_; ++s) {
+        if (sections_[static_cast<size_t>(s)].active) anyActive_ = true;
+    }
     if (!wasEnabled || numActive_ != prevNumActive) {
         for (auto& ch : state_) {
             for (auto& s : ch) s.reset();
@@ -275,7 +293,7 @@ float EqBank::updateFromHpCalParams(const SpatialParams& params) noexcept {
 
 void EqBank::process(float* const* chBufs, int numCh, int numSamples) noexcept {
     const int nCh = std::min(numCh, 8);
-    if (!enabled_ || numActive_ == 0) {
+    if (!enabled_ || !anyActive_) {
         // Bit-exact zero-overhead fast path when already at unity!
         if (std::abs(smoothPreamp_ - 1.0f) < 1e-6f) {
             smoothPreamp_ = 1.0f;

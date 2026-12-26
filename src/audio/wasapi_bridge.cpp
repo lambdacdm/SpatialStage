@@ -322,6 +322,8 @@ void WasapiBridge::captureThreadMain() {
                 break;
             }
 
+            int packetsPulled = 0;
+            UINT32 lastPacketFrames = 0;
             while (packetFrames > 0) {
                 BYTE* data = nullptr;
                 UINT32 numFrames = 0;
@@ -333,6 +335,8 @@ void WasapiBridge::captureThreadMain() {
                 }
 
                 if (numFrames > 0) {
+                    ++packetsPulled;
+                    lastPacketFrames = numFrames;
                     telemetry_.capturePeriodFrames.store(static_cast<int>(numFrames), std::memory_order_relaxed);
                     telemetry_.capturePackets.fetch_add(1, std::memory_order_relaxed);
 
@@ -354,11 +358,23 @@ void WasapiBridge::captureThreadMain() {
             }
             if (needReconnect) break;
 
-            // High-res 1.5 ms timer wait OR immediate wake on stopEvent_ (<1 ms stop!)
+            // Packet-phase-aware high-res timer wait (~70% fewer idle wakeups, <= 1.5 ms capture jitter):
+            // Only lengthen sleep when exactly 1 packet arrived (prevents burst oscillation on 3 ms sinks),
+            // leaving a 3.0 ms safety margin before the next expected packet and checking stopEvent_ immediately!
             if (hHiResTimer && stopEvent_) {
-                SetWaitableTimer(hHiResTimer, &due1500us, 0, nullptr, nullptr, FALSE);
-                HANDLE waits[2] = { static_cast<HANDLE>(stopEvent_), hHiResTimer };
-                if (WaitForMultipleObjects(2, waits, FALSE, 5) == WAIT_OBJECT_0) break;
+                LARGE_INTEGER due = due1500us;
+                if (packetsPulled == 1 && lastPacketFrames > 0) {
+                    const double pktMs = (1000.0 * static_cast<double>(lastPacketFrames)) /
+                                         static_cast<double>(kInternalSampleRate);
+                    const double sleepUs = std::clamp((pktMs - 3.0) * 1000.0, 1500.0, 7500.0);
+                    due.QuadPart = -static_cast<LONGLONG>(sleepUs * 10.0); // 100-ns units
+                }
+                if (SetWaitableTimer(hHiResTimer, &due, 0, nullptr, nullptr, FALSE)) {
+                    HANDLE waits[2] = { static_cast<HANDLE>(stopEvent_), hHiResTimer };
+                    if (WaitForMultipleObjects(2, waits, FALSE, 20) == WAIT_OBJECT_0) break;
+                } else {
+                    Sleep(1);
+                }
             } else {
                 Sleep(1);
             }

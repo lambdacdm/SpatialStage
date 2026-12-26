@@ -271,36 +271,39 @@ static void testConfigStoreBlueGreenDefaults() {
           ConfigStore::isSceneAtDefault(true, SceneSlot::Music, gMusic),
           "Plane-aware isSceneAtDefault detects Blue stretch change without polluting Green check");
 
-    // Isolated temp-file v9 -> v10 migration & [0.40, 1.50] clamp round-trip (NEVER touches live config.ini!)
+    // Isolated temp-file v9 -> v11 migration test (NEVER touches live config.ini!)
     wchar_t tmpDir[MAX_PATH] = {};
     GetTempPathW(MAX_PATH, tmpDir);
-    const std::wstring tmpPath = std::wstring(tmpDir) + L"spatialstage_v10_migration_test.ini";
+    const std::wstring tmpPath = std::wstring(tmpDir) + L"spatialstage_v11_migration_test.ini";
     {
         std::ofstream f(tmpPath, std::ios::trunc);
         f << "dspTuningVersion=9\n"
           << "activeBlueScene=0\n"
-          << "b0_stretchCurve=0.90\nb0_bassBypassHz=100.0\n"   // untouched Music default -> migrate to 0.50 / 80
-          << "b1_stretchCurve=0.95\nb1_bassBypassHz=115.0\n"   // user-custom Movie 0.95 / 115 -> MUST NOT clobber!
-          << "b2_stretchCurve=0.95\nb2_bassBypassHz=100.0\n"   // untouched Game default 0.95 -> migrate to 0.50 / 80!
-          << "b3_stretchCurve=0.40\nb3_bassBypassHz=80.0\n"    // user-custom Custom 0.40 -> preserve exact 0.40!
-          << "g2_stretchCurve=0.95\ng2_bassBypassHz=100.0\n";  // Green Game untouched default -> migrate cleanly!
+          << "b0_stretchCurve=0.90\nb0_bassBypassHz=100.0\nb0_rearAirDb=1.20\nb0_heightAmount=0.80\n"
+          << "b1_stretchCurve=0.95\nb1_bassBypassHz=115.0\nb1_heightAmount=0.90\nb1_vocalDirectMix=0.50\n"
+          << "b2_stretchCurve=0.95\nb2_bassBypassHz=100.0\nb2_vocalDirectMix=0.15\n"
+          << "b3_stretchCurve=0.40\nb3_bassBypassHz=80.0\n"
+          << "g2_stretchCurve=0.95\ng2_bassBypassHz=100.0\n";
     }
     AppConfig mig{};
     const bool loaded = ConfigStore::loadFromPath(tmpPath, mig, true);
     CHECK(loaded &&
           std::abs(mig.blueScenes[0].stretchCurve - 0.50f) < 1e-3f &&
           std::abs(mig.blueScenes[0].bassBypassHz - 80.0f) < 0.1f &&
-          std::abs(mig.blueScenes[1].stretchCurve - 0.95f) < 1e-3f &&
+          std::abs(mig.blueScenes[0].rearAirDb - 0.00f) < 1e-3f &&
+          std::abs(mig.blueScenes[0].heightAmount - 0.20f) < 1e-3f &&
+          ConfigStore::isSceneAtDefault(false, SceneSlot::Music, mig.blueScenes[0]) &&
+          std::abs(mig.blueScenes[1].stretchCurve - 0.50f) < 1e-3f &&
           std::abs(mig.blueScenes[1].bassBypassHz - 115.0f) < 0.1f &&
-          std::abs(mig.blueScenes[2].stretchCurve - 0.50f) < 1e-3f &&
-          std::abs(mig.blueScenes[2].bassBypassHz - 80.0f) < 0.1f &&
-          std::abs(mig.blueScenes[3].stretchCurve - 0.40f) < 1e-3f &&
+          std::abs(mig.blueScenes[1].heightAmount - 0.25f) < 1e-3f &&
+          std::abs(mig.blueScenes[1].vocalDirectMix - 0.50f) < 1e-3f &&
+          std::abs(mig.blueScenes[2].vocalDirectMix - 0.00f) < 1e-3f &&
+          ConfigStore::isSceneAtDefault(false, SceneSlot::Game, mig.blueScenes[2]) &&
+          std::abs(mig.blueScenes[3].stretchCurve - 0.50f) < 1e-3f &&
           std::abs(mig.greenScenes[2].stretchCurve - 0.50f) < 1e-3f,
-          "v9->v10 migration: Music(0.90->%.2f/%.0f), MovieCustom(%.2f/%.0f), Game(0.95->%.2f/%.0f), Custom0.40(%.2f)",
-          mig.blueScenes[0].stretchCurve, mig.blueScenes[0].bassBypassHz,
-          mig.blueScenes[1].stretchCurve, mig.blueScenes[1].bassBypassHz,
-          mig.blueScenes[2].stretchCurve, mig.blueScenes[2].bassBypassHz,
-          mig.blueScenes[3].stretchCurve);
+          "v9->v11 migration: pruned hidden fields reset per-slot (Movie h=%.2f, custom bassHz=%.0f/voc=%.2f preserved, Game voc 0.15->%.2f)",
+          mig.blueScenes[1].heightAmount, mig.blueScenes[1].bassBypassHz,
+          mig.blueScenes[1].vocalDirectMix, mig.blueScenes[2].vocalDirectMix);
     DeleteFileW(tmpPath.c_str());
 }
 

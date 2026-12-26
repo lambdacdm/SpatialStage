@@ -32,6 +32,7 @@ struct RoomHrirCal {
     float autoSideDeg = 58.0f;
     float autoRearDeg = 120.0f;
     float frontalLowFreqGain = 0.60f; // pol * |H_0(60 Hz)| matched to measuredLowFreqDelay()
+    float frontalVocalGain = 0.60f;   // pink (1/f) 200-4000 Hz frontal 0-deg binaural RMS gain
     float wDf[kCalBins];
     float binauralGram[16][16];
 
