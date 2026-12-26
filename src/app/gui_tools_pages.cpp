@@ -66,9 +66,6 @@ void SpatialStageApp::renderPageEqualizer(float width, float height) {
     if (DolbyToggle("##eq_master_on", &config_.params.hpCalEqEnabled, togOnLbl, togOffLbl, dpiScale_)) {
         pushParamsAndSave(true);
     }
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-        DolbyTooltip("均衡器总开关（关闭时逐样本 0 损耗直通）", dpiScale_);
-    }
     ImGui::PopFont();
 
     // 3) Fixed-X Unified Preamp Box (0.0 px horizontal shift between 自定义均衡 & 耳机优化!)
@@ -84,8 +81,7 @@ void SpatialStageApp::renderPageEqualizer(float width, float height) {
         }
         preampInputActive_ = preActive;
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-            DolbyTooltip("均衡器手动前置增益（-12.0 ~ +12.0 dB，叠加在自动等响补偿之上）\n"
-                         "点击直接输入数值，回车生效，滚轮 ±0.5 dB，双击 Preamp 归零", dpiScale_);
+            DolbyTooltip("EQ 前级增益（叠加在自动等响之上）\n滚轮 ±0.5 dB · 双击 Preamp 归零", dpiScale_);
         }
         ImGui::PopFont();
     }
@@ -537,7 +533,7 @@ void SpatialStageApp::renderPageAdvanced(float width, float height) {
     ImGui::TextColored(ImVec4(0.84f, 0.89f, 0.96f, 1.0f), "延迟与解析模式");
     ImGui::PopFont();
     ImGui::PushFont(fonts_.regular, 18.0f);
-    const char* latLbls[3] = { "低延迟 9.3ms", "音乐平衡", "高解析 40ms" };
+    const char* latLbls[3] = { "低延迟 9.3ms", "平衡 20ms", "高解析 40ms" };
     int latIdx = static_cast<int>(config_.params.latencyMode);
     if (DolbySegmented("##adv_lat", latLbls, 3, &latIdx, lw, dp(38), dpiScale_)) {
         config_.params.latencyMode = static_cast<LatencyMode>(latIdx);
@@ -609,21 +605,21 @@ void SpatialStageApp::renderPageAdvanced(float width, float height) {
 
         if (!isWideMode) ImGui::BeginDisabled();
         advSlider("中置泄漏",
-                  isWideMode ? "将正中人声向左右前场柔和铺开（等响保持，双击恢复默认）"
-                             : "仅在全景声 / 虚拟 7.1 立体声上混模式下生效",
+                  isWideMode ? "将正中人声向左右前场铺开（双击恢复默认）"
+                             : "仅在全景声 / 虚拟 7.1 上混模式下生效",
                   &config_.params.leakCenter, 0.0f, 1.5f, defProf.leakCenter, "%.2f", false);
         if (!isWideMode) ImGui::EndDisabled();
 
         if (!vocActive) ImGui::BeginDisabled();
         advSlider("人声直达清晰度",
-                  vocActive ? "提升正中人声/台词清晰度与直达比例，不抬高底噪或重低音（双击恢复默认）"
+                  vocActive ? "提升正中人声清晰度，不抬高底噪（双击恢复默认）"
                             : "仅在全景声 / 虚拟 7.1 / 原生 5.1/7.1 耳机模式下生效",
                   &config_.params.vocalDirectMix, 0.0f, 1.0f, defProf.vocalDirectMix, "%.0f%%", true);
         if (!vocActive) ImGui::EndDisabled();
 
         if (!diffAmbActive) ImGui::BeginDisabled();
         advSlider("房间混响融合度",
-                  diffAmbActive ? "控制侧后方声场进入虚拟房间的混响比例（混响大厅下最明显，双击恢复默认）"
+                  diffAmbActive ? "调节侧后方声场进入虚拟房间的混响比例（双击恢复默认）"
                                 : "仅在耳机「全景声」+「音乐室 / 混响大厅」下生效",
                   &config_.params.diffuseAmbientSend, 0.0f, 1.0f, defProf.diffuseAmbientSend, "%.0f%%", true);
         if (!diffAmbActive) ImGui::EndDisabled();
@@ -635,9 +631,8 @@ void SpatialStageApp::renderPageAdvanced(float width, float height) {
                         "低频纯净保护（80Hz 立体声直达）：已开", "低频纯净保护（80Hz 立体声直达）：已关", dpiScale_)) {
             changed = true;
         }
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
-            DolbyTooltip(isWideMode ? "80 Hz 以下低频绕过房间混响相位对齐直出，保持下潜干净有力"
-                                    : "仅在全景声 / 虚拟 7.1 立体声上混模式下生效", dpiScale_);
+        if (!isWideMode && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
+            DolbyTooltip("仅在全景声 / 虚拟 7.1 上混模式下生效", dpiScale_);
         }
         ImGui::PopFont();
         if (!isWideMode) ImGui::EndDisabled();
@@ -653,9 +648,8 @@ void SpatialStageApp::renderPageAdvanced(float width, float height) {
                         "原生 7.1 低音干声直出（去房间混响尾）：已关", dpiScale_)) {
             changed = true;
         }
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
-            DolbyTooltip(natLfeActive ? "原生 5.1/7.1 重低音轨绕过房间回声尾，干脆利落"
-                                      : "接入原生 5.1/7.1 多声道音频时生效（当前为 2.0 立体声）", dpiScale_);
+        if (!natLfeActive && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
+            DolbyTooltip("接入原生 5.1/7.1 多声道音频时生效", dpiScale_);
         }
         ImGui::PopFont();
         if (!natLfeActive) ImGui::EndDisabled();
@@ -663,7 +657,7 @@ void SpatialStageApp::renderPageAdvanced(float width, float height) {
 
     ImGui::Dummy(ImVec2(0, dp(10)));
     advSlider("输出音量微调",
-              "全局总输出电平微调（不依赖均衡器开关；均衡器专属前级请在「均衡器」页顶部调节 Preamp，双击恢复 0.0 dB）",
+              "全局总音量微调，独立于 EQ Preamp（双击归零）",
               &config_.params.userTrimDb, -12.0f, 6.0f, 0.0f, "%+.1f dB", false, false);
 
     if (isHt) {
@@ -830,18 +824,15 @@ void SpatialStageApp::renderPageSettings(float width, float height) {
             return hit;
         };
 
-        if (settingToggleRow("##set_osd", "切换时显示桌面提示弹窗 (OSD)",
-                             "按快捷键或切预设时在屏幕上弹出轻量半透明提示", &config_.osdEnabled)) {
+        if (settingToggleRow("##set_osd", "切换时显示桌面提示弹窗 (OSD)", nullptr, &config_.osdEnabled)) {
             const bool en = config_.osdEnabled;
             postControlTask([this, en]() { wOsdEnabled_ = en; });
             changed = true;
         }
-        if (settingToggleRow("##set_tray", "关闭窗口时最小化到托盘",
-                             "关闭主窗口后继续在系统托盘后台运行空间音效", &config_.closeToTray)) {
+        if (settingToggleRow("##set_tray", "关闭窗口时最小化到托盘", nullptr, &config_.closeToTray)) {
             changed = true;
         }
-        if (settingToggleRow("##set_boot", "开机自动启动并静默进托盘",
-                             "开机后自动在后台启动，不弹出主窗口", &config_.launchAtLogin)) {
+        if (settingToggleRow("##set_boot", "开机自动启动并静默进托盘", nullptr, &config_.launchAtLogin)) {
             ConfigStore::setLaunchAtLogin(config_.launchAtLogin);
             changed = true;
         }

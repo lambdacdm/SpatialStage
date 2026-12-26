@@ -723,9 +723,6 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
         ImGui::SetCursorPos(ImVec2(grpPadX, rowY));
         ImGui::PushFont(fonts_.regular, 18.0f);
         ImGui::Text("重低音音量");
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
-            DolbyTooltip("调节原生 5.1/7.1 的爆炸与重低音轨音量（干净直出，不拖房间回声尾巴）", dpiScale_);
-        }
         ImGui::PopFont();
         char bBuf[20];
         std::snprintf(bBuf, sizeof(bBuf), "%+.1f dB", config_.params.nativeLfeGainDb);
@@ -744,9 +741,6 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
         ImGui::SetCursorPos(ImVec2(rx2, rowY));
         ImGui::PushFont(fonts_.regular, 18.0f);
         ImGui::Text("侧后方音量");
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
-            DolbyTooltip("调节原生 5.1/7.1 的左右侧翼与后方环绕音量，方便突出绕后脚步声", dpiScale_);
-        }
         ImGui::PopFont();
         char sBuf[20];
         std::snprintf(sBuf, sizeof(sBuf), "%+.1f dB", config_.params.nativeSurroundTrimDb);
@@ -823,16 +817,14 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
         if (movStyleDisabled) ImGui::EndDisabled();
 
         const bool movVocDisabled = !enabled || isStereo20 || isEaryMode || (isHt && isNative);
-        const char* movVocTip = !movVocDisabled
-            ? "让正前方人声台词更靠前清晰，不抬高底噪或重低音（2.0 视频与原生 5.1/7.1 均有效）"
-            : "仅在开启环绕且非虚拟 2.0 / 家庭影院原生直通模式下生效";
+        const char* movVocDisabledTip = "仅在开启环绕且非虚拟 2.0 / 家庭影院原生直通时生效";
         ImGui::Dummy(ImVec2(0, dp(12)));
         if (movVocDisabled) ImGui::BeginDisabled();
         ImGui::SetCursorPosX(grpPadX);
         ImGui::PushFont(fonts_.regular, 18.5f);
         ImGui::Text("人声对白增强");
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
-            DolbyTooltip(movVocTip, dpiScale_);
+        if (movVocDisabled && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
+            DolbyTooltip(movVocDisabledTip, dpiScale_);
         }
         ImGui::PopFont();
         char vBuf[16];
@@ -846,8 +838,8 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
         if (DolbyHSlider("##mov_voc", grpInnerW, &config_.params.vocalDirectMix, 0.0f, 1.0f, stdVoc, dpiScale_)) {
             changed = true;
         }
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
-            DolbyTooltip(movVocTip, dpiScale_);
+        if (movVocDisabled && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
+            DolbyTooltip(movVocDisabledTip, dpiScale_);
         }
         if (movVocDisabled) ImGui::EndDisabled();
     } else if (curSlot == SceneSlot::Game) {
@@ -877,7 +869,7 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
             changed = true;
         }
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-            DolbyTooltip("竞技定位：无反射干脆听声辨位；3A 沉浸：自然房间外化与大场面氛围", dpiScale_);
+            DolbyTooltip("竞技定位：干脆听声辨位 · 3A 沉浸：自然空间氛围", dpiScale_);
         }
         ImGui::PopFont();
         if (gameRoomDisabled) ImGui::EndDisabled();
@@ -910,7 +902,7 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
             if (latDisabled) ImGui::BeginDisabled();
             ImGui::SetCursorPosX(grpPadX);
             ImGui::PushFont(fonts_.regular, 18.0f);
-            const char* latLbls[3] = { "低延迟 9.3ms", "音乐平衡", "高解析 40ms" };
+            const char* latLbls[3] = { "低延迟 9.3ms", "平衡 20ms", "高解析 40ms" };
             int latIdx = static_cast<int>(config_.params.latencyMode);
             if (DolbySegmented("##cust_lat", latLbls, 3, &latIdx, grpInnerW, dp(36.0f), dpiScale_)) {
                 config_.params.latencyMode = static_cast<LatencyMode>(latIdx);

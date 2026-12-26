@@ -608,16 +608,11 @@ void SpatialStageApp::renderSoundstageHeadphoneQuickBar(float clusterStartX, flo
     const bool pillClicked = DolbyHeadphonePill("##stage_hp_pill", pillLabel.c_str(), pillState, maxPillW, btnH,
                                                 dpiScale_, &actualPillW);
     const ImVec2 pillScrP1(pillScrP0.x + actualPillW, pillScrP0.y + btnH);
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-        if (pillState == 2 && isHt) {
-            DolbyTooltip("当前为家庭影院音箱模式，耳机优化已自动旁路；切回耳机后自动恢复", dpiScale_);
-        } else if (pillState == 2 && pausedBySpatial) {
-            DolbyTooltip("已开启「仅开启空间音效时生效」，开启空间音效后自动恢复耳机优化", dpiScale_);
-        } else if (pillState == 1) {
-            DolbyTooltipFmt(dpiScale_, "当前耳机优化：%s（强度 %.0f%%）\n点击切换耳机或关闭优化",
-                            config_.hpCalSelectedName.c_str(), config_.hpCalOptStrength * 100.0f);
-        } else {
-            DolbyTooltip("选择你的耳机型号，自动修正音色偏色并保留自然空间定位", dpiScale_);
+    if (pillState == 2 && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+        if (isHt) {
+            DolbyTooltip("家庭影院模式下耳机校准自动旁路，切回耳机后恢复", dpiScale_);
+        } else if (pausedBySpatial) {
+            DolbyTooltip("原声模式下已暂停，开启空间音效后恢复", dpiScale_);
         }
     }
 
@@ -641,7 +636,7 @@ void SpatialStageApp::renderSoundstageHeadphoneQuickBar(float clusterStartX, flo
             activePage_ = AppPage::Equalizer;
         }
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-            DolbyTooltip("前往「均衡器 → 耳机优化」查看频响曲线、目标曲线与精调", dpiScale_);
+            DolbyTooltip("前往耳机优化", dpiScale_);
         }
     }
 
@@ -882,9 +877,6 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
     ImGui::SetCursorPos(ImVec2(bx0, topY + dp(1.0f)));
     if (DolbyOutlineButton("导入 .txt##proq_imp", ImVec2(bImpW, bH), dpiScale_)) {
         openHpCalFileDialog(/*asHeadphonePreset=*/false);
-    }
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-        DolbyTooltip("导入 .txt 参量配置", dpiScale_);
     }
 
     const bool clearDisabled = !hpBound && isStarterFlatTenBand(p) && std::abs(p.hpCalUserPreampDb) <= 0.05f;
@@ -1526,9 +1518,6 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
             pushParamsAndSave(true);
         }
         if (!canAdd) ImGui::EndDisabled();
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
-            DolbyTooltip(canAdd ? "新增一个参量滤波频段（最多 16 段）" : "已达到 16 段上限", dpiScale_);
-        }
         ImGui::PopFont();
 
         ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, 16.0f);
@@ -1648,9 +1637,6 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
                 const float knobX = b.enabled ? (sp1.x - knobR - dp(2.5f)) : (sp0.x + knobR + dp(2.5f));
                 rdl->AddCircleFilled(ImVec2(knobX, sp0.y + swH * 0.5f), knobR,
                                      b.enabled ? kColTextPrimary : IM_COL32(170, 182, 202, 220), 16);
-                if (sHov && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-                    DolbyTooltip(b.enabled ? "点击临时旁路此频段（保留参数）" : "点击重新启用此频段", dpiScale_);
-                }
             }
 
             // Dim parameter editors visually when this band is bypassed
@@ -1692,9 +1678,6 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
                 markManualEdit(false, i);
                 pushParamsAndSave(true);
             }
-            if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-                DolbyTooltip("中心频率（20 ~ 20000 Hz，支持输入如 2.5k）", dpiScale_);
-            }
 
             ImGui::SetCursorPos(ImVec2(rowLocalStart.x + xGain, boxTopY));
             if (DolbyInlineFloatBox("##row_gn", nullptr, "dB", &b.gainDb, -12.0f, 12.0f, 0.0f,
@@ -1704,9 +1687,6 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
                 proQ_.selectedBand = i;
                 markManualEdit(true, i);
                 pushParamsAndSave(true);
-            }
-            if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-                DolbyTooltip("频段增益（-12.0 ~ +12.0 dB）", dpiScale_);
             }
 
             const float qMin = (b.type == 0) ? 0.30f : 0.40f;
@@ -1720,12 +1700,6 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
                 proQ_.selectedBand = i;
                 markManualEdit(false, i);
                 pushParamsAndSave(true);
-            }
-            if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-                DolbyTooltip(b.type == 0
-                                 ? "带宽系数 Q（0.30 ~ 12.00，值越大峰/谷越窄）"
-                                 : "架式坡度 Q（0.40 ~ 2.00，默认 0.71 平滑过渡）",
-                             dpiScale_);
             }
             ImGui::PopID();
 
@@ -1759,9 +1733,6 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
                     deleteRowIdx = i;
                 }
                 if (!canDel) ImGui::EndDisabled();
-                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
-                    DolbyTooltip(canDel ? "删除此频段" : "至少保留 1 个频段", dpiScale_);
-                }
             }
             ImGui::PopFont();
 
@@ -1837,9 +1808,6 @@ void SpatialStageApp::renderEqualizerHeadphoneSubPage(float width, float height,
     if (DolbyOutlineButton("导入 .txt##hp_imp", ImVec2(bImpW, bH), dpiScale_)) {
         openHpCalFileDialog(/*asHeadphonePreset=*/true);
     }
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-        DolbyTooltip("导入 .txt 耳机配置", dpiScale_);
-    }
 
     ImGui::SetCursorPos(ImVec2(bx0 + bImpW + bGap, topY + dp(1.0f)));
     if (DolbyOutlineButton("粘贴##hp_paste", ImVec2(bPstW, bH), dpiScale_)) {
@@ -1852,9 +1820,6 @@ void SpatialStageApp::renderEqualizerHeadphoneSubPage(float width, float height,
         } else {
             setHpCalToast("剪贴板中没有可用的文本内容", kColAmber);
         }
-    }
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-        DolbyTooltip("粘贴剪贴板中的 EQ 文本", dpiScale_);
     }
 
     const bool knobsAtDefault = (std::abs(config_.hpCalOptStrength - 0.65f) <= 0.005f) &&
@@ -2181,7 +2146,7 @@ void SpatialStageApp::renderEqualizerHeadphoneSubPage(float width, float height,
             pushParamsAndSave(true);
         }
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-            DolbyTooltip("默认 65% 兼顾音色修正与耳机原本韵味（双击恢复 65%）", dpiScale_);
+            DolbyTooltip("控制校准幅度，双击恢复 65%", dpiScale_);
         }
 
         ImGui::SetCursorPosY(ImGui::GetCursorPosY() + secGap);
@@ -2212,8 +2177,7 @@ void SpatialStageApp::renderEqualizerHeadphoneSubPage(float width, float height,
         };
 
         if (drawGuardRow("##hp_guard_hf", "保护高频空间定位",
-                         "默认开启：高频段平滑淡出不作强改，\n"
-                         "避免因个体耳型差异影响前后与头顶的空间定位感。",
+                         "高频段平滑淡出不强改，避免影响空间定位",
                          &config_.hpCalProtectSpatialHf, config_.hpCalCustomMode)) {
             applySelectedHeadphoneCalibration(p.hpCalEqEnabled, /*saveToDisk=*/true);
         }
@@ -2224,15 +2188,13 @@ void SpatialStageApp::renderEqualizerHeadphoneSubPage(float width, float height,
                                         hpUi_.activeFormFactor == HeadphoneFormFactor::OnEar) &&
                                        hpUi_.activeHasSameRigHd650;
         if (drawGuardRow("##hp_guard_sub", "保留原耳机低频下潜",
-                         "默认开启：只压制多余的轰头低频，绝不削弱平板或优质耳机原本干净的超低频下潜\n"
-                         "（仅头戴式耳机在「HD 650」目标曲线且同台具备 HD 650 基准时生效）。",
+                         "只压轰头低频，不削弱原有下潜（仅同台 HD 650 生效）",
                          &config_.hpCalKeepSubBass, !subBassApplicable)) {
             applySelectedHeadphoneCalibration(p.hpCalEqEnabled, /*saveToDisk=*/true);
         }
 
         if (drawGuardRow("##hp_only_spatial", "仅开启空间音效时生效",
-                         "默认关闭：开/关空间音效时保持同一耳机校准，方便公平对比。\n"
-                         "开启后，切回原声立体声时会同步暂停耳机优化，还原耳机出厂原声。",
+                         "关闭空间音效时自动暂停耳机校准",
                          &p.hpCalOnlyWhenSpatialOn, false)) {
             pushParamsAndSave(true);
         }
