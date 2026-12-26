@@ -275,9 +275,16 @@ private:
     int eqSubTab_ = 0; // 0 = 自定义均衡 (Pro-Q Canvas), 1 = 耳机优化 (AutoEq)
     EngineMode preferred71Engine_ = EngineMode::WideStage71OBR;
 
-    // Unified Pro-Q Interactive Parametric Canvas & Single-Row Node Inspector state
+    // Unified Pro-Q Interactive Parametric Canvas & Scrollable Multi-Row Band Table state
     struct ProQUiState {
+        struct BandEditBuf {
+            char freq[24] = "1000";
+            char gain[24] = "0.0";
+            char q[24] = "1.41";
+        };
         int selectedBand = 0;
+        int hoveredRowBand = -1;
+        int scrollToBand = -1;
         int dragCandidateBand = -1;
         int draggingBand = -1;
         bool dragMoved = false;
@@ -288,9 +295,7 @@ private:
         float dragGainDb = 0.0f;
         int contextBand = -1;
 
-        char freqBuf[24] = "1000";
-        char gainBuf[24] = "0.0";
-        char qBuf[24] = "1.41";
+        BandEditBuf rowBufs[kMaxCustomPeqBands]{};
         int activeField = -1; // -1=none, 0=freq, 1=gain, 2=Q
         int activeBand = -1;
         int inspectorEpoch = 0;

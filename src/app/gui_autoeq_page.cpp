@@ -254,19 +254,21 @@ void SpatialStageApp::tickAutoEqOnlineStatus() {
 
 void SpatialStageApp::commitPendingInspectorEdit() {
     if (proQ_.activeField >= 0 && proQ_.activeBand >= 0 &&
-        proQ_.activeBand < config_.params.hpCalPeqCount) {
+        proQ_.activeBand < config_.params.hpCalPeqCount &&
+        proQ_.activeBand < kMaxCustomPeqBands) {
         auto& b = config_.params.hpCalPeq[proQ_.activeBand];
+        const auto& rb = proQ_.rowBufs[proQ_.activeBand];
         bool changed = false;
         if (proQ_.activeField == 0) {
             float v = b.freqHz;
-            if (ParseInlineFloatText(proQ_.freqBuf, 20.0f, 20000.0f, 0, true, v) &&
+            if (ParseInlineFloatText(rb.freq, 20.0f, 20000.0f, 0, true, v) &&
                 std::abs(v - b.freqHz) > 0.1f) {
                 b.freqHz = v;
                 changed = true;
             }
         } else if (proQ_.activeField == 1) {
             float v = b.gainDb;
-            if (ParseInlineFloatText(proQ_.gainBuf, -12.0f, 12.0f, 1, false, v) &&
+            if (ParseInlineFloatText(rb.gain, -12.0f, 12.0f, 1, false, v) &&
                 std::abs(v - b.gainDb) > 0.01f) {
                 b.gainDb = v;
                 changed = true;
@@ -275,7 +277,7 @@ void SpatialStageApp::commitPendingInspectorEdit() {
             const float qMin = (b.type == 0) ? 0.30f : 0.40f;
             const float qMax = (b.type == 0) ? 12.00f : 2.00f;
             float v = b.q;
-            if (ParseInlineFloatText(proQ_.qBuf, qMin, qMax, 2, false, v) &&
+            if (ParseInlineFloatText(rb.q, qMin, qMax, 2, false, v) &&
                 std::abs(v - b.q) > 0.002f) {
                 b.q = v;
                 changed = true;
@@ -934,12 +936,13 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
         proQ_.selectedBand = 0;
     }
 
-    // 2. Large Interactive FabFilter Pro-Q Style Parametric Canvas
-    const float inspectorH = dp(52.0f);
-    const float bottomPad = dp(12.0f);
+    // 2. Large Interactive FabFilter Pro-Q Style Parametric Canvas (pinned on top; multi-row band list scrolls below!)
+    const float bottomPad = dp(10.0f);
     const float canvasGap = dp(10.0f);
     const float canvasY = topY + dp(44.0f);
-    const float canvasH = std::max(dp(180.0f), height - canvasY - inspectorH - canvasGap - bottomPad);
+    const float availH = std::max(dp(340.0f), height - canvasY - bottomPad);
+    const float canvasH = std::clamp(std::floor(availH * 0.54f), dp(205.0f), dp(360.0f));
+    const float tableH  = std::max(dp(135.0f), availH - canvasH - canvasGap);
 
     ImGui::SetCursorPos(ImVec2(padX, canvasY));
     const ImVec2 p0 = ImGui::GetCursorScreenPos();
@@ -1035,7 +1038,6 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
         float bestDist = hitR;
         for (int i = 0; i < p.hpCalPeqCount; ++i) {
             const auto& b = p.hpCalPeq[i];
-            if (!b.enabled) continue;
             const ImVec2 nc(freqToX(b.freqHz), gainToY(b.gainDb));
             const float d = std::hypot(mp.x - nc.x, mp.y - nc.y);
             if (d <= bestDist + dp(1.5f)) {
@@ -1076,6 +1078,7 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
                     const int idx = p.hpCalPeqCount++;
                     p.hpCalPeq[idx] = { true, 0, std::round(xToFreq(mp.x)), yToGain(mp.y), 1.41f };
                     proQ_.selectedBand = idx;
+                    proQ_.scrollToBand = idx;
                     markManualEdit(true, idx);
                     ++proQ_.inspectorEpoch;
                     ++p.hpCalProfileEpoch;
@@ -1091,6 +1094,7 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
                     proQ_.selectedBand = hoveredBand;
                     ++proQ_.inspectorEpoch;
                 }
+                proQ_.scrollToBand = hoveredBand;
                 proQ_.dragCandidateBand = hoveredBand;
                 proQ_.dragStartMouse = mp;
                 proQ_.lastDragMouse = mp;
@@ -1205,7 +1209,9 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
     ImVec2 sumPts[kCurvePts];
     ImVec2 selPts[kCurvePts];
     const int focusBand = (proQ_.draggingBand >= 0) ? proQ_.draggingBand
-                        : ((hoveredBand >= 0) ? hoveredBand : proQ_.selectedBand);
+                        : ((hoveredBand >= 0) ? hoveredBand
+                        : ((proQ_.hoveredRowBand >= 0 && proQ_.hoveredRowBand < p.hpCalPeqCount) ? proQ_.hoveredRowBand
+                                                                                                 : proQ_.selectedBand));
     const bool drawSelFill = (focusBand >= 0 && focusBand < p.hpCalPeqCount &&
                               p.hpCalPeq[focusBand].enabled && std::abs(p.hpCalPeq[focusBand].gainDb) >= 0.05f);
 
@@ -1252,21 +1258,23 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
     // Interactive circular control handles (draw selected node LAST so it's always topmost!)
     auto drawNodeHandle = [&](int i) {
         const auto& b = p.hpCalPeq[i];
-        if (!b.enabled) return;
         const ImVec2 nc(freqToX(b.freqHz), gainToY(b.gainDb));
         const bool isSel = (i == proQ_.selectedBand);
-        const bool isHov = (i == hoveredBand || i == proQ_.draggingBand);
-        const bool nonZero = (std::abs(b.gainDb) >= 0.05f);
+        const bool isHov = (i == hoveredBand || i == proQ_.draggingBand || i == proQ_.hoveredRowBand);
+        const bool nonZero = b.enabled && (std::abs(b.gainDb) >= 0.05f);
         const float r = isSel ? dp(9.5f) : (isHov ? dp(9.0f) : dp(7.8f));
 
         if (isSel || isHov) {
             dl->AddCircleFilled(nc, r + dp(5.0f),
-                                isSel ? IM_COL32(38, 216, 246, 52) : IM_COL32(255, 255, 255, 28), 24);
+                                !b.enabled ? IM_COL32(150, 165, 190, 26)
+                                           : (isSel ? IM_COL32(38, 216, 246, 52) : IM_COL32(255, 255, 255, 28)), 24);
         }
-        const ImU32 fillCol = isSel ? IM_COL32(18, 44, 64, 245)
-                                    : (nonZero ? IM_COL32(16, 32, 50, 238) : IM_COL32(18, 24, 38, 220));
-        const ImU32 rimCol  = isSel ? kColCyanBright
-                                    : (nonZero ? kColCyan : IM_COL32(142, 160, 190, 185));
+        const ImU32 fillCol = !b.enabled ? IM_COL32(14, 18, 28, 175)
+                                         : (isSel ? IM_COL32(18, 44, 64, 245)
+                                                  : (nonZero ? IM_COL32(16, 32, 50, 238) : IM_COL32(18, 24, 38, 220)));
+        const ImU32 rimCol  = !b.enabled ? IM_COL32(110, 124, 148, 130)
+                                         : (isSel ? kColCyanBright
+                                                  : (nonZero ? kColCyan : IM_COL32(142, 160, 190, 185)));
         dl->AddCircleFilled(nc, r, fillCol, 24);
         dl->AddCircle(nc, r, rimCol, 24, isSel ? dp(2.0f) : dp(1.4f));
 
@@ -1276,7 +1284,8 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
         std::snprintf(nBuf, sizeof(nBuf), "%d", i + 1);
         const ImVec2 nts = ImGui::CalcTextSize(nBuf);
         dl->AddText(ImVec2(nc.x - nts.x * 0.5f, nc.y - nts.y * 0.5f),
-                    isSel ? kColCyanBright : (nonZero ? kColTextPrimary : kColTextSecondary), nBuf);
+                    !b.enabled ? IM_COL32(115, 128, 150, 165)
+                               : (isSel ? kColCyanBright : (nonZero ? kColTextPrimary : kColTextSecondary)), nBuf);
         ImGui::PopFont();
     };
     for (int i = 0; i < p.hpCalPeqCount; ++i) {
@@ -1375,6 +1384,12 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
             ImGui::PushFont(fonts_.regular, 16.0f);
             ImGui::TextDisabled("频段 #%d（%.0f Hz）", ci + 1, cb.freqHz);
             ImGui::Separator();
+            if (ImGui::MenuItem(cb.enabled ? "临时旁路此频段" : "重新启用此频段")) {
+                cb.enabled = !cb.enabled;
+                markManualEdit(false, ci);
+                ++proQ_.inspectorEpoch;
+                pushParamsAndSave(true);
+            }
             if (ImGui::MenuItem("归零增益 (0.0 dB)")) {
                 cb.gainDb = 0.0f;
                 markManualEdit(false, ci);
@@ -1428,174 +1443,365 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
     ImGui::PopStyleColor(2);
     ImGui::PopStyleVar(2);
 
-    // 3. Single-Row Selected-Node Inspector Bar (verified >= 105 dp spare at 1020x670 even on Consolas!)
-    const float inspY = canvasY + canvasH + canvasGap;
+    // 3. Scrollable Multi-Row Parametric Band Table Card (all bands #1..#N visible & mouse-wheel scrollable!)
+    const float tableY = canvasY + canvasH + canvasGap;
     const ImVec2 winP0 = ImGui::GetWindowPos();
-    const ImVec2 ic0(winP0.x + padX, winP0.y + inspY);
-    const ImVec2 ic1(ic0.x + contentW, ic0.y + inspectorH);
-    dl->AddRectFilled(ic0, ic1, kColGlassBg, dp(10.0f));
-    dl->AddRect(ic0, ic1, kColHairlineMid, dp(10.0f), 0, 1.0f);
+    const ImVec2 tc0(winP0.x + padX, winP0.y + tableY);
+    const ImVec2 tc1(tc0.x + contentW, tc0.y + tableH);
+    dl->AddRectFilled(tc0, tc1, kColGlassBg, dp(10.0f));
+    dl->AddRect(tc0, tc1, kColHairlineMid, dp(10.0f), 0, 1.0f);
 
-    const float iPadX = dp(12.0f);
-    const float rowCY = inspY + inspectorH * 0.5f;
-    const float ctrlY = rowCY - dp(16.0f);
-    const bool wideInsp = (contentW >= dp(900.0f));
-    const float addW = dp(wideInsp ? 78.0f : 68.0f);
-    const float delW = dp(wideInsp ? 64.0f : 56.0f);
-    const float actGap = dp(wideInsp ? 8.0f : 7.0f);
-    const bool hasBand = (proQ_.selectedBand >= 0 && proQ_.selectedBand < p.hpCalPeqCount);
+    const float padInX = dp(12.0f);
+    const float hdrH = dp(38.0f);
+    const bool wideTbl = (contentW >= dp(900.0f));
+    const float innerW = contentW - padInX * 2.0f;
+    const float scrollReserve = dp(14.0f);
+    const float rowWorkW = std::max(dp(560.0f), innerW - scrollReserve);
 
-    // Right-aligned [+ 新增] & [删除]
-    ImGui::PushFont(fonts_.regular, 16.5f);
-    const float actX0 = padX + contentW - iPadX - addW - actGap - delW;
-    ImGui::SetCursorPos(ImVec2(actX0, ctrlY));
-    const bool canAdd = (p.hpCalPeqCount < kMaxCustomPeqBands);
-    if (!canAdd) ImGui::BeginDisabled();
-    if (DolbyOutlineButton("+ 新增##proq_add", ImVec2(addW, dp(32.0f)), dpiScale_, !hasBand)) {
-        commitPendingInspectorEdit();
-        const int idx = p.hpCalPeqCount++;
-        const float nf = pickSmartNewBandFreq(p.hpCalPeq, idx);
-        p.hpCalPeq[idx] = { true, 0, nf, 0.0f, 1.41f };
-        proQ_.selectedBand = idx;
-        if (hpBound) config_.hpCalManualModified = true;
-        ++proQ_.inspectorEpoch;
-        ++p.hpCalProfileEpoch;
-        pushParamsAndSave(true);
+    // Aligned responsive column geometry (shared by sticky header & every scrolled row!)
+    const float colBadgeW = dp(38.0f);
+    const float colTogW   = dp(36.0f);
+    const float colTypeW  = dp(wideTbl ? 162.0f : 138.0f);
+    const float colFreqBoxW = dp(wideTbl ? 72.0f : 62.0f);
+    const float colGainBoxW = dp(wideTbl ? 68.0f : 60.0f);
+    const float colQBoxW    = dp(wideTbl ? 64.0f : 58.0f);
+    const float unitHzW     = dp(24.0f);
+    const float unitDbW     = dp(24.0f);
+    const float colZeroW    = dp(wideTbl ? 52.0f : 46.0f);
+    const float colDelW     = dp(28.0f);
+    const float actInnerGap = dp(6.0f);
+    const float rightActW   = colZeroW + actInnerGap + colDelW;
+
+    const float baseColsW = colBadgeW + colTogW + colTypeW + (colFreqBoxW + unitHzW) +
+                            (colGainBoxW + unitDbW) + colQBoxW + rightActW;
+    const float extraSp = std::max(0.0f, rowWorkW - baseColsW);
+    const float colGap  = std::clamp(std::floor(extraSp / 6.5f), dp(8.0f), dp(26.0f));
+
+    const float xBadge = dp(8.0f);
+    const float xTog   = xBadge + colBadgeW + colGap * 0.7f;
+    const float xType  = xTog + colTogW + colGap;
+    const float xFreq  = xType + colTypeW + colGap;
+    const float xGain  = xFreq + colFreqBoxW + unitHzW + colGap;
+    const float xQ     = xGain + colGainBoxW + unitDbW + colGap;
+    const float xZero  = std::max(xQ + colQBoxW + dp(10.0f), rowWorkW - rightActW - dp(4.0f));
+    const float xDel   = xZero + colZeroW + actInnerGap;
+
+    // ---- STICKY TABLE HEADER BAR ----
+    {
+        const float hdrMidY = tableY + hdrH * 0.5f;
+        ImGui::PushFont(fonts_.regular, 14.5f);
+        const float txtY = winP0.y + hdrMidY - ImGui::GetTextLineHeight() * 0.5f;
+        const float hdrBaseX = winP0.x + padX + padInX;
+        dl->AddText(ImVec2(hdrBaseX + xBadge + dp(3.0f), txtY), kColTextMuted, "频段");
+        dl->AddText(ImVec2(hdrBaseX + xTog + dp(2.0f),   txtY), kColTextMuted, "开关");
+        dl->AddText(ImVec2(hdrBaseX + xType + dp(4.0f),  txtY), kColTextMuted, "滤波器类型");
+        dl->AddText(ImVec2(hdrBaseX + xFreq + dp(2.0f),  txtY), kColTextMuted, "频率");
+        dl->AddText(ImVec2(hdrBaseX + xGain + dp(2.0f),  txtY), kColTextMuted, "增益");
+        dl->AddText(ImVec2(hdrBaseX + xQ + dp(2.0f),     txtY), kColTextMuted, "Q 值");
+        ImGui::PopFont();
+
+        // Right-aligned band count + [+ 新增频段]
+        ImGui::PushFont(fonts_.regular, 15.5f);
+        const char* addLbl = wideTbl ? "+ 新增频段##proq_add" : "+ 新增##proq_add";
+        const float addBtnW = ImGui::CalcTextSize(wideTbl ? "+ 新增频段" : "+ 新增").x + dp(18.0f);
+        const float addBtnH = dp(28.0f);
+        const float addBtnX = padX + contentW - padInX - addBtnW;
+        const bool canAdd = (p.hpCalPeqCount < kMaxCustomPeqBands);
+        ImGui::SetCursorPos(ImVec2(addBtnX, tableY + (hdrH - addBtnH) * 0.5f));
+        if (!canAdd) ImGui::BeginDisabled();
+        if (DolbyOutlineButton(addLbl, ImVec2(addBtnW, addBtnH), dpiScale_, p.hpCalPeqCount == 0)) {
+            commitPendingInspectorEdit();
+            const int idx = p.hpCalPeqCount++;
+            const float nf = pickSmartNewBandFreq(p.hpCalPeq, idx);
+            p.hpCalPeq[idx] = { true, 0, nf, 0.0f, 1.41f };
+            proQ_.selectedBand = idx;
+            proQ_.scrollToBand = idx;
+            if (hpBound) config_.hpCalManualModified = true;
+            ++proQ_.inspectorEpoch;
+            ++p.hpCalProfileEpoch;
+            pushParamsAndSave(true);
+        }
+        if (!canAdd) ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
+            DolbyTooltip(canAdd ? "在空闲频点新增一个参量滤波频段（最多 16 段）" : "已达到 16 段上限", dpiScale_);
+        }
+        ImGui::PopFont();
+
+        ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, 13.5f);
+        char cntBuf[24];
+        std::snprintf(cntBuf, sizeof(cntBuf), "%d / %d", p.hpCalPeqCount, kMaxCustomPeqBands);
+        const ImVec2 cntTs = ImGui::CalcTextSize(cntBuf);
+        dl->AddText(ImVec2(winP0.x + addBtnX - cntTs.x - dp(10.0f),
+                           winP0.y + hdrMidY - cntTs.y * 0.5f),
+                    kColTextMuted, cntBuf);
+        ImGui::PopFont();
+
+        dl->AddLine(ImVec2(tc0.x + padInX, tc0.y + hdrH),
+                    ImVec2(tc1.x - padInX, tc0.y + hdrH), kColHairlineMid, 1.0f);
     }
-    if (!canAdd) ImGui::EndDisabled();
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
-        DolbyTooltip(canAdd ? "在空闲频点新增一个参量滤波节点（最多 16 段）" : "已达到 16 段上限", dpiScale_);
+
+    // ---- SCROLLABLE MULTI-ROW BAND LIST ----
+    const float listTopY = tableY + hdrH + dp(4.0f);
+    const float listH = std::max(dp(64.0f), tableH - hdrH - dp(10.0f));
+    ImGui::SetCursorPos(ImVec2(padX + padInX, listTopY));
+    ImGui::BeginChild("##proq_band_rows", ImVec2(innerW, listH), ImGuiChildFlags_None);
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(dp(6.0f), dp(2.0f)));
+
+    int nextHoveredRow = -1;
+    int nextActiveBand = -1;
+    int nextActiveField = -1;
+    int deleteRowIdx = -1;
+
+    if (p.hpCalPeqCount <= 0) {
+        ImGui::PushFont(fonts_.regular, 16.5f);
+        ImGui::SetCursorPosY(ImGui::GetCursorPosY() + dp(12.0f));
+        ImGui::TextDisabled("当前没有频段，双击画布空白处或点击右上角「+ 新增频段」添加");
+        ImGui::PopFont();
+    } else {
+        ImDrawList* rdl = ImGui::GetWindowDrawList();
+        const float fullRowW = ImGui::GetContentRegionAvail().x;
+        const float rowH = dp(38.0f);
+        const bool childHov = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
+
+        for (int i = 0; i < p.hpCalPeqCount; ++i) {
+            auto& b = p.hpCalPeq[i];
+            auto& rb = proQ_.rowBufs[i];
+            const bool isSel = (i == proQ_.selectedBand);
+
+            ImGui::PushID(i);
+            const ImVec2 rowLocalStart = ImGui::GetCursorPos();
+            const ImVec2 rp0 = ImGui::GetCursorScreenPos();
+            const ImVec2 rp1(rp0.x + fullRowW, rp0.y + rowH);
+            const float rcy = rp0.y + rowH * 0.5f;
+
+            if (proQ_.scrollToBand == i) {
+                ImGui::SetScrollHereY(0.5f);
+                proQ_.scrollToBand = -1;
+            }
+
+            const bool rowHov = childHov && ImGui::IsMouseHoveringRect(rp0, rp1);
+            if (rowHov) nextHoveredRow = i;
+
+            // Row background wash + selected cyan left rail
+            if (isSel) {
+                rdl->AddRectFilled(rp0, rp1, IM_COL32(38, 216, 246, 26), dp(7.0f));
+                rdl->AddRectFilled(ImVec2(rp0.x, rp0.y + dp(4.0f)),
+                                   ImVec2(rp0.x + dp(3.0f), rp1.y - dp(4.0f)), kColCyan, dp(1.5f));
+            } else if (rowHov) {
+                rdl->AddRectFilled(rp0, rp1, IM_COL32(255, 255, 255, 13), dp(7.0f));
+            }
+
+            // 1. Clickable #N Band Badge (selects band & scrolls/focuses on canvas)
+            {
+                const float bh = dp(26.0f);
+                ImGui::SetCursorPos(ImVec2(rowLocalStart.x + xBadge, rowLocalStart.y + (rowH - bh) * 0.5f));
+                const ImVec2 bp0 = ImGui::GetCursorScreenPos();
+                const ImVec2 bp1(bp0.x + colBadgeW, bp0.y + bh);
+                if (ImGui::InvisibleButton("##row_sel", ImVec2(colBadgeW, bh))) {
+                    if (proQ_.selectedBand != i) {
+                        commitPendingInspectorEdit();
+                        proQ_.selectedBand = i;
+                        ++proQ_.inspectorEpoch;
+                    }
+                }
+                const bool bHov = ImGui::IsItemHovered();
+                const ImU32 bBg = !b.enabled ? IM_COL32(22, 28, 42, 165)
+                                             : (isSel ? IM_COL32(38, 216, 246, 40)
+                                                      : (bHov ? IM_COL32(255, 255, 255, 22) : IM_COL32(255, 255, 255, 10)));
+                const ImU32 bBd = !b.enabled ? IM_COL32(100, 114, 138, 100)
+                                             : (isSel ? IM_COL32(38, 216, 246, 175) : IM_COL32(130, 148, 178, 105));
+                rdl->AddRectFilled(bp0, bp1, bBg, dp(6.0f));
+                rdl->AddRect(bp0, bp1, bBd, dp(6.0f));
+                ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, 14.5f);
+                char bLbl[8];
+                std::snprintf(bLbl, sizeof(bLbl), "#%d", i + 1);
+                const ImVec2 bts = ImGui::CalcTextSize(bLbl);
+                rdl->AddText(ImVec2(bp0.x + (colBadgeW - bts.x) * 0.5f, bp0.y + (bh - bts.y) * 0.5f),
+                             !b.enabled ? kColTextMuted : (isSel ? kColCyanBright : kColTextPrimary), bLbl);
+                ImGui::PopFont();
+            }
+
+            // 2. Compact Per-Band Enable/Bypass Pill Switch (0-click smooth SVF fade!)
+            {
+                const float swW = dp(34.0f);
+                const float swH = dp(19.0f);
+                ImGui::SetCursorPos(ImVec2(rowLocalStart.x + xTog, rowLocalStart.y + (rowH - swH) * 0.5f));
+                const ImVec2 sp0 = ImGui::GetCursorScreenPos();
+                const ImVec2 sp1(sp0.x + swW, sp0.y + swH);
+                if (ImGui::InvisibleButton("##row_en", ImVec2(swW, swH))) {
+                    b.enabled = !b.enabled;
+                    proQ_.selectedBand = i;
+                    markManualEdit(false, i);
+                    pushParamsAndSave(true);
+                }
+                const bool sHov = ImGui::IsItemHovered();
+                const ImU32 sBg = b.enabled ? IM_COL32(20, 145, 172, sHov ? 235 : 205)
+                                            : IM_COL32(36, 44, 62, sHov ? 220 : 185);
+                const ImU32 sBd = b.enabled ? kColCyan : IM_COL32(115, 130, 156, 135);
+                rdl->AddRectFilled(sp0, sp1, sBg, swH * 0.5f);
+                rdl->AddRect(sp0, sp1, sBd, swH * 0.5f);
+                const float knobR = swH * 0.5f - dp(2.5f);
+                const float knobX = b.enabled ? (sp1.x - knobR - dp(2.5f)) : (sp0.x + knobR + dp(2.5f));
+                rdl->AddCircleFilled(ImVec2(knobX, sp0.y + swH * 0.5f), knobR,
+                                     b.enabled ? kColTextPrimary : IM_COL32(170, 182, 202, 220), 16);
+                if (sHov && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+                    DolbyTooltip(b.enabled ? "点击临时旁路此频段（保留参数）" : "点击重新启用此频段", dpiScale_);
+                }
+            }
+
+            // Dim parameter editors visually when this band is bypassed
+            const bool dimBand = !b.enabled;
+            if (dimBand) ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * 0.52f);
+
+            // 3. Filter Type Segmented: [ 峰值 | 低架 | 高架 ]
+            ImGui::PushFont(fonts_.regular, wideTbl ? 15.5f : 14.5f);
+            {
+                const float segH = dp(28.0f);
+                ImGui::SetCursorPos(ImVec2(rowLocalStart.x + xType, rowLocalStart.y + (rowH - segH) * 0.5f));
+                const char* typeLbls[3] = { "峰值", "低架", "高架" };
+                int tIdx = std::clamp(b.type, 0, 2);
+                if (DolbySegmented("##row_type", typeLbls, 3, &tIdx, colTypeW, segH, dpiScale_)) {
+                    commitPendingInspectorEdit();
+                    proQ_.selectedBand = i;
+                    if (b.type != tIdx) {
+                        b.type = tIdx;
+                        if (tIdx != 0) b.q = (b.q > 2.0f) ? 0.71f : clampBandQForType(tIdx, b.q);
+                        markManualEdit(false, i);
+                        ++proQ_.inspectorEpoch;
+                        ++p.hpCalProfileEpoch;
+                        pushParamsAndSave(true);
+                    }
+                }
+            }
+
+            // 4, 5, 6. IME-Safe Numeric Fields (wheelStep=0, wheelMul=0 -> NEVER hijacks table scroll!)
+            ImGui::PushID(proQ_.inspectorEpoch);
+            const float boxTopY = rowLocalStart.y + (rowH - dp(32.0f)) * 0.5f;
+            bool fAct = false, gAct = false, qAct = false;
+
+            ImGui::SetCursorPos(ImVec2(rowLocalStart.x + xFreq, boxTopY));
+            if (DolbyInlineFloatBox("##row_fc", nullptr, "Hz", &b.freqHz, 20.0f, 20000.0f, 1000.0f,
+                                    0, false, true, 0.0f, 0.0f, colFreqBoxW,
+                                    rb.freq, sizeof(rb.freq), proQ_.inspectorEpoch,
+                                    fonts_.mono, dpiScale_, &fAct, nullptr)) {
+                proQ_.selectedBand = i;
+                markManualEdit(false, i);
+                pushParamsAndSave(true);
+            }
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+                DolbyTooltip("中心频率（20 ~ 20000 Hz，支持输入如 2.5k）", dpiScale_);
+            }
+
+            ImGui::SetCursorPos(ImVec2(rowLocalStart.x + xGain, boxTopY));
+            if (DolbyInlineFloatBox("##row_gn", nullptr, "dB", &b.gainDb, -12.0f, 12.0f, 0.0f,
+                                    1, true, false, 0.0f, 0.0f, colGainBoxW,
+                                    rb.gain, sizeof(rb.gain), proQ_.inspectorEpoch,
+                                    fonts_.mono, dpiScale_, &gAct, nullptr)) {
+                proQ_.selectedBand = i;
+                markManualEdit(true, i);
+                pushParamsAndSave(true);
+            }
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+                DolbyTooltip("频段增益（-12.0 ~ +12.0 dB）", dpiScale_);
+            }
+
+            const float qMin = (b.type == 0) ? 0.30f : 0.40f;
+            const float qMax = (b.type == 0) ? 12.00f : 2.00f;
+            const float qDef = (b.type == 0) ? 1.41f : 0.71f;
+            ImGui::SetCursorPos(ImVec2(rowLocalStart.x + xQ, boxTopY));
+            if (DolbyInlineFloatBox("##row_q", nullptr, nullptr, &b.q, qMin, qMax, qDef,
+                                    2, false, false, 0.0f, 0.0f, colQBoxW,
+                                    rb.q, sizeof(rb.q), proQ_.inspectorEpoch,
+                                    fonts_.mono, dpiScale_, &qAct, nullptr)) {
+                proQ_.selectedBand = i;
+                markManualEdit(false, i);
+                pushParamsAndSave(true);
+            }
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+                DolbyTooltip(b.type == 0
+                                 ? "带宽系数 Q（0.30 ~ 12.00，值越大峰/谷越窄）"
+                                 : "架式坡度 Q（0.40 ~ 2.00，默认 0.71 平滑过渡）",
+                             dpiScale_);
+            }
+            ImGui::PopID();
+
+            if (fAct) { nextActiveBand = i; nextActiveField = 0; proQ_.selectedBand = i; }
+            else if (gAct) { nextActiveBand = i; nextActiveField = 1; proQ_.selectedBand = i; }
+            else if (qAct) { nextActiveBand = i; nextActiveField = 2; proQ_.selectedBand = i; }
+
+            if (dimBand) ImGui::PopStyleVar();
+
+            // 7. Row Actions: [ 归零 ] + [ × 删除 ]
+            {
+                const float actH = dp(28.0f);
+                const float actY = rowLocalStart.y + (rowH - actH) * 0.5f;
+                const bool isFlat = (std::abs(b.gainDb) < 0.05f);
+                ImGui::SetCursorPos(ImVec2(rowLocalStart.x + xZero, actY));
+                if (isFlat) ImGui::BeginDisabled();
+                if (DolbyOutlineButton("归零##row_z", ImVec2(colZeroW, actH), dpiScale_)) {
+                    commitPendingInspectorEdit();
+                    b.gainDb = 0.0f;
+                    proQ_.selectedBand = i;
+                    markManualEdit(false, i);
+                    ++proQ_.inspectorEpoch;
+                    pushParamsAndSave(true);
+                }
+                if (isFlat) ImGui::EndDisabled();
+
+                ImGui::SetCursorPos(ImVec2(rowLocalStart.x + xDel, actY));
+                const bool canDel = (p.hpCalPeqCount > 1);
+                if (!canDel) ImGui::BeginDisabled();
+                if (DolbyIconButton("##row_del", VectorIcon::CloseX, ImVec2(colDelW, actH), dpiScale_)) {
+                    deleteRowIdx = i;
+                }
+                if (!canDel) ImGui::EndDisabled();
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
+                    DolbyTooltip(canDel ? "删除此频段" : "至少保留 1 个频段", dpiScale_);
+                }
+            }
+            ImGui::PopFont();
+
+            // Click on empty row space selects band cleanly
+            if (rowHov && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !ImGui::IsAnyItemHovered()) {
+                if (proQ_.selectedBand != i) {
+                    commitPendingInspectorEdit();
+                    proQ_.selectedBand = i;
+                    ++proQ_.inspectorEpoch;
+                }
+            }
+
+            // Advance cursor cleanly to bottom of row
+            ImGui::SetCursorPos(ImVec2(rowLocalStart.x, rowLocalStart.y + rowH));
+            ImGui::Dummy(ImVec2(1.0f, 0.0f));
+            (void)rcy;
+            ImGui::PopID();
+        }
     }
 
-    ImGui::SetCursorPos(ImVec2(actX0 + addW + actGap, ctrlY));
-    const bool canDel = hasBand && (p.hpCalPeqCount > 1);
-    if (!canDel) ImGui::BeginDisabled();
-    if (DolbyOutlineButton("删除##proq_del", ImVec2(delW, dp(32.0f)), dpiScale_)) {
+    ImGui::PopStyleVar();
+    ImGui::EndChild();
+
+    proQ_.hoveredRowBand = nextHoveredRow;
+    proQ_.activeBand = nextActiveBand;
+    proQ_.activeField = nextActiveField;
+
+    // Deferred band deletion (never mutates array during ImGui row iteration!)
+    if (deleteRowIdx >= 0 && deleteRowIdx < p.hpCalPeqCount && p.hpCalPeqCount > 1) {
         commitPendingInspectorEdit();
-        for (int i = proQ_.selectedBand; i + 1 < p.hpCalPeqCount; ++i) {
+        for (int i = deleteRowIdx; i + 1 < p.hpCalPeqCount; ++i) {
             p.hpCalPeq[i] = p.hpCalPeq[i + 1];
         }
         --p.hpCalPeqCount;
         p.hpCalPeq[p.hpCalPeqCount] = PeqBandSpec{};
-        proQ_.selectedBand = std::min(proQ_.selectedBand, p.hpCalPeqCount - 1);
+        if (proQ_.selectedBand >= p.hpCalPeqCount) {
+            proQ_.selectedBand = p.hpCalPeqCount - 1;
+        } else if (proQ_.selectedBand > deleteRowIdx) {
+            --proQ_.selectedBand;
+        }
         if (hpBound) config_.hpCalManualModified = true;
         ++proQ_.inspectorEpoch;
         ++p.hpCalProfileEpoch;
         pushParamsAndSave(true);
-    }
-    if (!canDel) ImGui::EndDisabled();
-    ImGui::PopFont();
-
-    if (!hasBand) {
-        ImGui::PushFont(fonts_.regular, 16.5f);
-        ImGui::SetCursorPos(ImVec2(padX + iPadX, rowCY - ImGui::GetTextLineHeight() * 0.5f));
-        ImGui::TextDisabled("双击画布空白处添加频段，或点击右侧「+ 新增」");
-        ImGui::PopFont();
-    } else {
-        auto& sb = p.hpCalPeq[proQ_.selectedBand];
-        float curX = padX + iPadX;
-
-        // Fixed-width band badge (#1..#16)
-        const float badgeW = dp(wideInsp ? 40.0f : 38.0f);
-        const ImVec2 bp0(winP0.x + curX, winP0.y + ctrlY + dp(2.0f));
-        const ImVec2 bp1(bp0.x + badgeW, bp0.y + dp(28.0f));
-        dl->AddRectFilled(bp0, bp1, IM_COL32(38, 216, 246, 28), dp(6.0f));
-        dl->AddRect(bp0, bp1, IM_COL32(38, 216, 246, 130), dp(6.0f));
-        ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, 15.5f);
-        char bLbl[8];
-        std::snprintf(bLbl, sizeof(bLbl), "#%d", proQ_.selectedBand + 1);
-        const ImVec2 bts = ImGui::CalcTextSize(bLbl);
-        dl->AddText(ImVec2(bp0.x + (badgeW - bts.x) * 0.5f, bp0.y + (dp(28.0f) - bts.y) * 0.5f), kColCyanBright, bLbl);
-        ImGui::PopFont();
-        curX += badgeW + dp(wideInsp ? 12.0f : 8.0f);
-
-        // Filter type segmented: [ 峰值 | 低架 | 高架 ]
-        ImGui::PushFont(fonts_.regular, 16.5f);
-        const float typeW = dp(wideInsp ? 168.0f : 135.0f);
-        ImGui::SetCursorPos(ImVec2(curX, ctrlY));
-        const char* typeLbls[3] = { "峰值", "低架", "高架" };
-        int tIdx = std::clamp(sb.type, 0, 2);
-        if (DolbySegmented("##proq_type", typeLbls, 3, &tIdx, typeW, dp(32.0f), dpiScale_)) {
-            commitPendingInspectorEdit();
-            if (sb.type != tIdx) {
-                sb.type = tIdx;
-                if (tIdx != 0) sb.q = (sb.q > 2.0f) ? 0.71f : clampBandQForType(tIdx, sb.q);
-                markManualEdit(false, proQ_.selectedBand);
-                ++proQ_.inspectorEpoch;
-                ++p.hpCalProfileEpoch; // Discrete type swap -> clickless 10 ms dual-bank crossfade!
-                pushParamsAndSave(true);
-            }
-        }
-        curX += typeW + dp(wideInsp ? 10.0f : 7.0f);
-
-        // Subtle hairline divider
-        dl->AddLine(ImVec2(winP0.x + curX, winP0.y + ctrlY + dp(4.0f)),
-                    ImVec2(winP0.x + curX, winP0.y + ctrlY + dp(28.0f)), kColHairlineMid, 1.0f);
-        curX += dp(wideInsp ? 10.0f : 7.0f);
-
-        // 3 IME-safe editable numeric controls (scoped by selectedBand + inspectorEpoch -> zero cross-band race!)
-        ImGui::PushID(proQ_.selectedBand);
-        ImGui::PushID(proQ_.inspectorEpoch);
-        const float fieldGap = dp(wideInsp ? 18.0f : 11.0f);
-        const float fBoxW = dp(wideInsp ? 66.0f : 58.0f);
-        const float qBoxW = dp(wideInsp ? 62.0f : 56.0f);
-        bool fAct = false, gAct = false, qAct = false;
-        float usedW = 0.0f;
-
-        ImGui::SetCursorPos(ImVec2(curX, ctrlY));
-        if (DolbyInlineFloatBox("##insp_fc", "频率", "Hz", &sb.freqHz, 20.0f, 20000.0f, 1000.0f,
-                                0, false, true, 0.0f, 1.05f, fBoxW,
-                                proQ_.freqBuf, sizeof(proQ_.freqBuf), proQ_.inspectorEpoch,
-                                fonts_.mono, dpiScale_, &fAct, &usedW)) {
-            markManualEdit(false, proQ_.selectedBand);
-            pushParamsAndSave(true);
-        }
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-            DolbyTooltip("中心频率（20 ~ 20000 Hz，支持输入如 2.5k；滚轮微调）", dpiScale_);
-        }
-        curX += usedW + fieldGap;
-
-        ImGui::SetCursorPos(ImVec2(curX, ctrlY));
-        if (DolbyInlineFloatBox("##insp_gn", "增益", "dB", &sb.gainDb, -12.0f, 12.0f, 0.0f,
-                                1, true, false, 0.5f, 0.0f, fBoxW,
-                                proQ_.gainBuf, sizeof(proQ_.gainBuf), proQ_.inspectorEpoch,
-                                fonts_.mono, dpiScale_, &gAct, &usedW)) {
-            markManualEdit(true, proQ_.selectedBand);
-            pushParamsAndSave(true);
-        }
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-            DolbyTooltip("频段增益（-12.0 ~ +12.0 dB；滚轮 ±0.5 dB，双击「增益」归零）", dpiScale_);
-        }
-        curX += usedW + fieldGap;
-
-        const float qMin = (sb.type == 0) ? 0.30f : 0.40f;
-        const float qMax = (sb.type == 0) ? 12.00f : 2.00f;
-        const float qDef = (sb.type == 0) ? 1.41f : 0.71f;
-        ImGui::SetCursorPos(ImVec2(curX, ctrlY));
-        if (DolbyInlineFloatBox("##insp_q", "Q", nullptr, &sb.q, qMin, qMax, qDef,
-                                2, false, false, 0.0f, (sb.type == 0) ? 1.10f : 1.06f, qBoxW,
-                                proQ_.qBuf, sizeof(proQ_.qBuf), proQ_.inspectorEpoch,
-                                fonts_.mono, dpiScale_, &qAct, &usedW)) {
-            markManualEdit(false, proQ_.selectedBand);
-            pushParamsAndSave(true);
-        }
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-            DolbyTooltip(sb.type == 0
-                             ? "带宽系数 Q（0.30 ~ 12.00，值越大峰/谷越窄；滚轮微调，双击 Q 恢复 1.41）"
-                             : "架式坡度 Q（0.40 ~ 2.00，默认 0.71 巴特沃斯平滑过渡；双击 Q 恢复 0.71）",
-                         dpiScale_);
-        }
-
-        if (fAct) { proQ_.activeField = 0; proQ_.activeBand = proQ_.selectedBand; }
-        else if (gAct) { proQ_.activeField = 1; proQ_.activeBand = proQ_.selectedBand; }
-        else if (qAct) { proQ_.activeField = 2; proQ_.activeBand = proQ_.selectedBand; }
-        else if (proQ_.activeBand == proQ_.selectedBand) {
-            proQ_.activeField = -1;
-            proQ_.activeBand = -1;
-        }
-        ImGui::PopID();
-        ImGui::PopID();
-        ImGui::PopFont();
     }
 }
 

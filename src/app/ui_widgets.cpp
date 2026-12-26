@@ -1289,9 +1289,10 @@ bool DolbyInlineFloatBox(const char* id, const char* label, const char* unit,
     auto& st = activeMap[inputId];
     const bool wasActive = !dis && st.active && (st.lastFrame == curFrame - 1) && (st.lastEpoch == resetEpoch);
 
-    const bool allHov = !dis && ImGui::IsMouseHoveringRect(p0, p1);
-    const bool boxHov = !dis && ImGui::IsMouseHoveringRect(boxP0, boxP1);
-    const bool lblHov = !dis && (lblTs.x > 0.0f) && ImGui::IsMouseHoveringRect(lblP0, lblP1);
+    const bool winHov = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
+    const bool allHov = !dis && winHov && ImGui::IsMouseHoveringRect(p0, p1);
+    const bool boxHov = !dis && winHov && ImGui::IsMouseHoveringRect(boxP0, boxP1);
+    const bool lblHov = !dis && winHov && (lblTs.x > 0.0f) && ImGui::IsMouseHoveringRect(lblP0, lblP1);
 
     ImDrawList* dl = ImGui::GetWindowDrawList();
     if (wasActive) {
@@ -1368,7 +1369,7 @@ bool DolbyInlineFloatBox(const char* id, const char* label, const char* unit,
         }
     }
 
-    if (allHov && !isActive) {
+    if (allHov && !isActive && (wheelStep > 0.0f || wheelMul > 1.001f)) {
         ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
         const float wheel = ImGui::GetIO().MouseWheel;
         if (std::abs(wheel) > 0.01f) {
