@@ -652,7 +652,7 @@ bool SpatialStageApp::drawSpatialRadar(float width, float height) {
 
         // Soft reference angle ticks when hovering/dragging width
         if (canDragWidth && hiWidth) {
-            ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, 12.5f);
+            ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, 15.0f);
             for (float tickDeg : { 30.0f, 90.0f, 135.0f }) {
                 for (float sgn : { 1.0f, -1.0f }) {
                     const float a = sgn * tickDeg * kDeg2Rad;
@@ -701,7 +701,7 @@ bool SpatialStageApp::drawSpatialRadar(float width, float height) {
     // =========================================================================
     // LAYER 10: Compass Labels (Guaranteed outside dome apex & 150% halo!)
     // =========================================================================
-    ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, 16.5f);
+    ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, 18.0f);
     const ImVec2 sz0 = ImGui::CalcTextSize("0°");
     const ImVec2 szL = ImGui::CalcTextSize("L");
     const ImVec2 szR = ImGui::CalcTextSize("R");
@@ -785,7 +785,7 @@ void SpatialStageApp::drawCombinedEqPlot(float width, float height) {
     dl->AddPolyline(pts, N, p.eqEnabled ? kColCyan : IM_COL32(120, 134, 158, 130), dp(2.2f), 0);
 
     // Compact in-plot top-right status pill (matches RT auto-preamp + Option A user Preamp bit-for-bit!)
-    ImGui::PushFont(fonts_.regular, 15.0f);
+    ImGui::PushFont(fonts_.regular, 16.5f);
     if (p.eqEnabled) {
         const double fs = static_cast<double>(std::max(engine_.sampleRate(), 44100));
         float autoPeakDb = 0.0f, totalPreDb = 0.0f;
@@ -862,14 +862,14 @@ void SpatialStageApp::drawHpCalEqPlot(float width, float height) {
         dl->AddLine(ImVec2(x, p0.y + dp(6)), ImVec2(x, p1.y - dp(6)), kColHairline, 1.0f);
     }
 
-    // Readable axis micro-labels
-    ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, 13.5f);
-    dl->AddText(ImVec2(p0.x + dp(8), p0.y + dp(4)), IM_COL32(138, 154, 180, 175), "+12 dB");
-    dl->AddText(ImVec2(p0.x + dp(8), p1.y - dp(18)), IM_COL32(138, 154, 180, 175), "-12 dB");
+    // Readable axis labels
+    ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, 15.5f);
+    dl->AddText(ImVec2(p0.x + dp(8), p0.y + dp(3)), IM_COL32(146, 162, 188, 185), "+12 dB");
+    dl->AddText(ImVec2(p0.x + dp(8), p1.y - dp(20)), IM_COL32(146, 162, 188, 185), "-12 dB");
     const std::pair<float, const char*> fTicks[3] = { {100.0f, "100 Hz"}, {1000.0f, "1 kHz"}, {10000.0f, "10 kHz"} };
     for (const auto& ft : fTicks) {
         const float x = freqToX(ft.first);
-        dl->AddText(ImVec2(x + dp(4), p1.y - dp(18)), IM_COL32(138, 154, 180, 170), ft.second);
+        dl->AddText(ImVec2(x + dp(4), p1.y - dp(20)), IM_COL32(146, 162, 188, 180), ft.second);
     }
     ImGui::PopFont();
 
@@ -891,10 +891,13 @@ void SpatialStageApp::drawHpCalEqPlot(float width, float height) {
     }
 
     if (activelyRunning) {
+        const ImDrawListFlags prevFlags = dl->Flags;
+        dl->Flags &= ~ImDrawListFlags_AntiAliasedFill;
         for (int i = 0; i < N - 1; ++i) {
             dl->AddQuadFilled(pts[i], pts[i + 1], ImVec2(pts[i + 1].x, midY), ImVec2(pts[i].x, midY),
                               IM_COL32(38, 216, 246, 32));
         }
+        dl->Flags = prevFlags;
         dl->AddPolyline(pts, N, kColCyan, dp(2.2f), 0);
     } else if (drawCurve && (isHt || pausedBySpatial)) {
         dl->AddPolyline(pts, N, IM_COL32(251, 191, 36, 150), dp(1.9f), 0);
@@ -903,7 +906,7 @@ void SpatialStageApp::drawHpCalEqPlot(float width, float height) {
     }
 
     // Top-right in-plot status badge (transparent equal-loudness + Option A user Preamp!)
-    ImGui::PushFont(fonts_.regular, 15.0f);
+    ImGui::PushFont(fonts_.regular, 16.5f);
     if (isHt && p.hpCalEqEnabled) {
         const char* htMsg = "家庭影院模式 · 已自动旁路";
         const float pw = ImGui::CalcTextSize(htMsg).x + dp(22.0f);

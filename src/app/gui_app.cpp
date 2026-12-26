@@ -1264,7 +1264,7 @@ void SpatialStageApp::renderOutputModeRibbon() {
     float subPillW = 0.0f, subPillH = 0.0f;
     ImVec2 subTs(0, 0);
     if (htSub) {
-        ImGui::PushFont(fonts_.regular, 15.0f);
+        ImGui::PushFont(fonts_.regular, 16.5f);
         subTs = ImGui::CalcTextSize(htSub);
         subPillW = subTs.x + dp(16.0f);
         subPillH = subTs.y + dp(5.0f);
@@ -1292,7 +1292,7 @@ void SpatialStageApp::renderOutputModeRibbon() {
     if (htSub) {
         const ImVec2 sp0(htStartX + htIconR * 2.0f + htGap1 + htTs.x + htGap2, cy - subPillH * 0.5f);
         dl->AddRectFilled(sp0, ImVec2(sp0.x + subPillW, sp0.y + subPillH), IM_COL32(255, 255, 255, 13), subPillH * 0.5f);
-        ImGui::PushFont(fonts_.regular, 15.0f);
+        ImGui::PushFont(fonts_.regular, 16.5f);
         dl->AddText(ImVec2(sp0.x + dp(8.0f), cy - subTs.y * 0.5f),
                     htHov ? kColTextSecondary : IM_COL32(138, 152, 178, 190), htSub);
         ImGui::PopFont();

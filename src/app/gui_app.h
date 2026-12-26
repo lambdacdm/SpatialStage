@@ -293,6 +293,8 @@ private:
         ImVec2 lastDragMouse{};
         double dragLogFreq = 0.0;
         float dragGainDb = 0.0f;
+        float dragStartFreqHz = 1000.0f;
+        bool dragLockedX = false;
         int contextBand = -1;
 
         BandEditBuf rowBufs[kMaxCustomPeqBands]{};

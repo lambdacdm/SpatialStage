@@ -263,7 +263,7 @@ void SpatialStageApp::renderPageAppsGlobal(float width, float height) {
                 if (s.isVoiceExcluded) rightCtrlW = ImGui::CalcTextSize("物理直通").x + dp(16);
                 else if (globalOn)     rightCtrlW = ImGui::CalcTextSize("全局已接入").x + dp(16);
 
-                ImGui::PushFont(fonts_.regular, 16.5f);
+                ImGui::PushFont(fonts_.regular, 17.5f);
                 float pillsTotalW = 0.0f;
                 const bool showPlayPill = !s.isVoiceExcluded && s.isActive;
                 const bool showRestartPill = !s.isVoiceExcluded && !globalOn && s.isRoutedToVirtual && s.isActive && !s.activeStreamOnVirtual;
@@ -283,7 +283,7 @@ void SpatialStageApp::renderPageAppsGlobal(float width, float height) {
                 ImGui::Text("%s", dispExe.c_str());
 
                 float pillX = rp0.x + dp(32) + ImGui::CalcTextSize(dispExe.c_str()).x + dp(14);
-                ImGui::PushFont(fonts_.regular, 16.5f);
+                ImGui::PushFont(fonts_.regular, 17.5f);
                 const float pillY = rcy - (ImGui::GetTextLineHeight() + dp(7.0f)) * 0.5f;
                 if (s.isVoiceExcluded) {
                     DrawStatusPill(sdl, ImVec2(pillX, pillY), "通话 / 专业音频直通", kColAmber, dpiScale_);
@@ -432,11 +432,6 @@ void SpatialStageApp::renderPageAdvanced(float width, float height) {
         resetCurrentSceneToDefault();
     }
     if (advAtDefault) ImGui::EndDisabled();
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
-        DolbyTooltip(advAtDefault ? "当前场景与高级调音参数已是默认设置"
-                                  : "恢复当前场景与高级调音参数为默认设置",
-                     dpiScale_);
-    }
     ImGui::PopFont();
 
     const float colY = dp(68);
@@ -457,7 +452,7 @@ void SpatialStageApp::renderPageAdvanced(float width, float height) {
     ImGui::TextColored(ImVec4(0.84f, 0.89f, 0.96f, 1.0f), "虚拟声场模式");
     if (isNative) {
         ImGui::SameLine();
-        ImGui::PushFont(fonts_.regular, 16.5f);
+        ImGui::PushFont(fonts_.regular, 17.5f);
         const char* nt = "原生多声道直通中";
         ImGui::SetCursorPosX(lw - ImGui::CalcTextSize(nt).x);
         ImGui::TextColored(ImVec4(0.20f, 0.86f, 0.58f, 1.0f), "%s", nt);
@@ -490,7 +485,7 @@ void SpatialStageApp::renderPageAdvanced(float width, float height) {
     ImGui::PushFont(fonts_.regular, 19.5f);
     ImGui::TextColored(ImVec4(0.84f, 0.89f, 0.96f, 1.0f), "7.1 环绕算法");
     ImGui::SameLine();
-    ImGui::PushFont(fonts_.regular, 16.5f);
+    ImGui::PushFont(fonts_.regular, 17.5f);
     const char* algNote = in71Mode ? "当前生效中" : "切至「虚拟 7.1」时生效";
     ImGui::SetCursorPosX(lw - ImGui::CalcTextSize(algNote).x);
     if (in71Mode) ImGui::TextColored(ImVec4(0.15f, 0.85f, 0.96f, 1.0f), "%s", algNote);
@@ -601,7 +596,7 @@ void SpatialStageApp::renderPageAdvanced(float width, float height) {
         ImGui::TextColored(ImVec4(0.38f, 0.85f, 1.0f, 1.0f), "Eary's Spatial Expander 参数（双击滑块恢复默认）");
         ImGui::PopFont();
         ImGui::Dummy(ImVec2(0, dp(6)));
-        advSlider("Leak Center（中置泄漏）", "中置能量向左右前场铺开", &config_.params.earyLeakCenter, 0.0f, 1.5f, 0.00f, "%.2f", false);
+        advSlider("中置泄漏", "中置能量向左右前场铺开", &config_.params.earyLeakCenter, 0.0f, 1.5f, 0.00f, "%.2f", false);
         advSlider("Crosstalk（串扰平滑）", "相邻声道轻微串扰过渡", &config_.params.earyCrosstalk, 0.0f, 0.5f, 0.10f, "%.2f", false);
         advSlider("Rear Bias（后置偏置）", "侧向与后置环绕能量倾向", &config_.params.earyRearBias, 0.0f, 1.0f, 0.50f, "%.2f", false);
         advSlider("LFE 分频点", nullptr, &config_.params.earyLfeCutoffHz, 40.0f, 200.0f, 80.0f, "%.0f Hz", false);
@@ -613,7 +608,7 @@ void SpatialStageApp::renderPageAdvanced(float width, float height) {
                                    (config_.params.roomProfile != RoomProfile::Direct);
 
         if (!isWideMode) ImGui::BeginDisabled();
-        advSlider("Leak Center（中置泄漏）",
+        advSlider("中置泄漏",
                   isWideMode ? "将正中人声向左右前场柔和铺开（等响保持，双击恢复默认）"
                              : "仅在全景声 / 虚拟 7.1 立体声上混模式下生效",
                   &config_.params.leakCenter, 0.0f, 1.5f, defProf.leakCenter, "%.2f", false);
@@ -929,7 +924,7 @@ void SpatialStageApp::renderPageSettings(float width, float height) {
         const float afterHdrY = ImGui::GetCursorPosY();
         ImGui::PopFont();
 
-        ImGui::PushFont(fonts_.regular, 16.0f);
+        ImGui::PushFont(fonts_.regular, 17.5f);
         const bool drvReady = uiSnap_.audioInitialized && uiSnap_.preflight.hasVirtualSink &&
                               uiSnap_.preflight.virtualSinkPassesAudio;
         const char* drvBadge = !uiSnap_.audioInitialized ? "检测驱动中..."
@@ -955,7 +950,7 @@ void SpatialStageApp::renderPageSettings(float width, float height) {
             const ImVec2 c(sp.x + badgeD * 0.5f, sp.y + stepLineH * 0.5f);
             gdl->AddCircleFilled(c, badgeD * 0.5f, IM_COL32(38, 216, 246, 36), 20);
             gdl->AddCircle(c, badgeD * 0.5f, IM_COL32(38, 216, 246, 170), 20, 1.0f);
-            ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, 15.0f);
+            ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, 16.5f);
             const ImVec2 nts = ImGui::CalcTextSize(num);
             gdl->AddText(ImVec2(c.x - nts.x * 0.5f, c.y - nts.y * 0.5f), kColCyanBright, num);
             ImGui::PopFont();
@@ -969,7 +964,7 @@ void SpatialStageApp::renderPageSettings(float width, float height) {
         drawGuideStep("2", "安装后点击「刷新检测」即可开声；若玩原生 7.1 游戏，可在声音面板「配置」中选 7.1 环绕。");
 
         ImGui::SetCursorPosX(leftPad);
-        ImGui::PushFont(fonts_.regular, 17.0f);
+        ImGui::PushFont(fonts_.regular, 17.5f);
         ImGui::TextDisabled("注：推荐使用 48000 Hz 采样率。");
         ImGui::PopFont();
 
@@ -1016,7 +1011,7 @@ void SpatialStageApp::renderPageSettings(float width, float height) {
         const ImVec2 hdrMax = ImGui::GetItemRectMax();
         ImGui::PopFont();
 
-        ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, 16.0f);
+        ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, 17.5f);
         const float pillH = ImGui::GetTextLineHeight() + dp(7.0f);
         const float pillY = hdrMin.y + ((hdrMax.y - hdrMin.y) - pillH) * 0.5f;
         DrawStatusPill(adl, ImVec2(hdrMax.x + dp(12.0f), pillY), verStr.c_str(), kColCyan, dpiScale_);
