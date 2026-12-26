@@ -61,7 +61,7 @@
 ## 技术架构与配套论文（面向进阶玩家与音频工程师）
 
 如果你关心底层声学算法与客观测量数据，可以阅读随仓库附带的 **10 页英文技术论文**：
-- 论文 PDF：[First-Principles Joint Co-Design of Covariance-Domain Stereo-to-Ambisonics Upmixing and Open Binaural Rendering (`paper/spatialstage_fp11_2.pdf`)](paper/spatialstage_fp11_2.pdf)
+- 论文 PDF：[SpatialStage FP12: Phase-Preserving Orthogonal Stereo-to-Ambisonics Upmixing Co-Designed with Open Binaural Rendering (`paper/spatialstage_fp12.pdf`)](paper/spatialstage_fp12.pdf)
 - 全部实测数据与复现脚本位于 [`paper/`](paper/)。
 
 ### 三层第一性原理引擎架构（`WideStage3OA` / `WideStage71OBR`）

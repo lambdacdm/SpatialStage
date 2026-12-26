@@ -1,0 +1,879 @@
+\documentclass[10pt,twocolumn,letterpaper]{article}
+
+% Typography & Layout (arXiv eess.AS / cs.SD two-column engineering preprint)
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{newtxtext,newtxmath}
+\usepackage[top=0.58in,bottom=0.58in,left=0.61in,right=0.61in,columnsep=0.21in]{geometry}
+\usepackage{microtype}
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{enumitem}
+\usepackage{balance}
+\usepackage{titlesec}
+\usepackage{array}
+\usepackage{tabularx}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage{hyperref}
+
+% Vector Figures (TikZ + PGFPlots reading real experimental .dat files)
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,fit,backgrounds,calc}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+
+% Accessible, print-safe academic palette
+\definecolor{cBlue}{HTML}{1B5E9E}
+\definecolor{cTeal}{HTML}{0E8A7D}
+\definecolor{cOrange}{HTML}{D95F02}
+\definecolor{cRed}{HTML}{C0392B}
+\definecolor{cPurple}{HTML}{6A3D9A}
+\definecolor{cGray}{HTML}{555555}
+\definecolor{cLightBg}{HTML}{F4F7FA}
+\definecolor{cCorr}{HTML}{E6F4EA}
+\definecolor{cWarn}{HTML}{FDECEA}
+\definecolor{cGold}{HTML}{B7791F}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=cBlue,
+  citecolor=cBlue,
+  urlcolor=cTeal,
+  pdftitle={SpatialStage FP12: Phase-Preserving Orthogonal Stereo-to-Ambisonics Upmixing Co-Designed with Open Binaural Rendering},
+  pdfauthor={lambdacdm}
+}
+
+% Compact, clean IEEE/AES-style section headings
+\titleformat{\section}{\normalfont\large\bfseries\scshape}{\thesection.}{0.5em}{}
+\titleformat{\subsection}{\normalfont\normalsize\bfseries}{\thesubsection.}{0.45em}{}
+\titlespacing*{\section}{0pt}{8.5pt plus 2pt minus 2pt}{3pt}
+\titlespacing*{\subsection}{0pt}{6pt plus 2pt minus 1pt}{2pt}
+
+\setlength{\parskip}{0pt}
+\setlength{\parindent}{1em}
+\setlength{\textfloatsep}{8.2pt plus 2pt minus 2pt}
+\setlength{\dbltextfloatsep}{10pt plus 2pt minus 2pt}
+\setlength{\dblfloatsep}{8pt plus 2pt minus 2pt}
+\setlength{\abovecaptionskip}{4pt}
+\setlist[itemize]{leftmargin=1.15em,itemsep=0.8pt,topsep=1.5pt}
+\setlist[enumerate]{leftmargin=1.35em,itemsep=0.8pt,topsep=1.5pt}
+
+\newcolumntype{L}{>{\raggedright\arraybackslash}X}
+
+% Custom title block
+\makeatletter
+\renewcommand{\maketitle}{%
+  \twocolumn[{%
+    \begin{@twocolumnfalse}
+      \begin{center}
+        {\footnotesize\color{cGray}\textsc{Spatial Audio Engineering Preprint (\texttt{eess.AS / cs.SD}) \textbar{} SpatialStage FP12 (\texttt{commit bf3927f})}}\par
+        \vspace{3pt}
+        \rule{\textwidth}{0.9pt}\par
+        \vspace{5pt}
+        {\LARGE\bfseries \@title \par}
+        \vspace{5pt}
+        {\large\scshape \@author \par}
+        \vspace{2pt}
+        {\footnotesize\color{cGray} Open-Source SpatialStage Project (\url{https://github.com/lambdacdm/SpatialStage}) \quad\textbullet\quad December 2026 \par}
+        \vspace{4pt}
+        \rule{\textwidth}{0.5pt}
+      \end{center}
+      \vspace{1pt}
+    \end{@twocolumnfalse}%
+  }]%
+}
+\makeatother
+
+\title{SpatialStage FP12: Phase-Preserving Orthogonal Stereo-to-Ambisonics Upmixing Co-Designed with Open Binaural Rendering}
+\author{lambdacdm}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\small
+Cascading a real-time stereo-to-surround upmixer into a Third-Order Ambisonics (3OA) binaural renderer exposes structural acoustic mismatches that neither loudspeaker-domain primary--ambient extraction (PAE) nor standalone head-related impulse response (HRIR) decoding resolves alone. Direct complex analysis of the Alliance for Open Media / Google Open Binaural Renderer (OBR; v2 profiles, module \texttt{v1.0.0}) Neumann KU100 3OA HRIR manifolds across all three virtual rooms (\texttt{Ambient}, \texttt{Direct}, \texttt{Reverberant}) identifies three physical constraints: (i) at $\pm 90^\circ$, symmetric spherical-head diffraction elevates contralateral $1\text{--}8\text{ kHz}$ ear energy by $+2.35\text{ dB}$ (reducing pink-weighted ILD from $+12.94\text{ dB}$ at $58^\circ$ to $+9.11\text{ dB}$), while a sub-sample interaural time difference (ITD) of $+756.5\,\mu\text{s}$ produces a full-wavelength interaural phase wrap at $f_{360}=1/\tau=1322.0\text{ Hz}$ (empirical $-360^\circ$ crossing at $1301\text{ Hz}$, $1\text{--}2\text{ kHz}$ binaural $\mathrm{S/M}=-5.42\text{ dB}$); (ii) at $\pm 135^\circ$, third-order spatial truncation induces a $60\%$ ITD cliff ($658.7 \to 266.4\,\mu\text{s}$); and (iii) below $80\text{ Hz}$, routing stereo bass through mono frontal 3OA attenuates wide stereo bass by up to $-3.5\text{ dB}$, whereas unguarded dry stereo bypass creates an unrealistic dead-ear ILD discontinuity. We present \textbf{SpatialStage FP12} (\texttt{commit bf3927f}), a zero-RT-allocation C++20 engine that replaces heavy ERB-smeared covariance matrices with a compact phase-preserving decomposition: (1) $2\times$ zero-padded Hann WOLA with $C^1$ anti-phase-guarded center extraction, rear-arc-gated quadratic center peeling, and a per-bin $50\text{ ms}$ Gram--Schmidt / Wiener orthogonal unilateral basis ($L_\perp = L - \beta_L R$) that leaves pure $L/R$ diffuse ambience intact while cancelling centered vocal/dialogue bleed out of lateral streams; (2) an exact Pythagorean constant-power three-anchor sweep that pairs auto-derived lateral peaks ($\theta_S^\star \in \{58^\circ,61^\circ\}$) with $90^\circ$ dual-anchor diffuse fill (lifting diffuse $1\text{--}2\text{ kHz}$ $\mathrm{S/M}$ from $-2.18$ to $-0.93\text{ dB}$), strict $0^\circ\!\to\!30^\circ\!\to\!\theta_S^\star$ cinema monotonicity at $90^\circ$, and $d^2$ rear-surround wrap to $135^\circ$ on hard pans; (3) exact full-3D $7\times 7$ SN3D acoustic-power Gram conservation ($c_3=176/105$) plus foreground-gated equal-loudness ambience control ($0.40\text{ LUFS}$ drift on real music over $0\text{--}150\%$ while preserving $-5.33\text{ dB}$ pure diffuse noise attenuation); and (4) phase-aligned $<80\text{ Hz}$ stereo headphone bypass with $c=0.15$ crossfeed guard and a $2.0\text{ ms}$ lookahead $4\times$ oversampled Q28 zero-overshoot true-peak limiter. Across a 10-track corpus, \texttt{FP12 3OA} ($135^\circ$) achieves the lowest (widest) 7-stereo ISO~3382 $\mathrm{IACC}=0.297\pm 0.080$ (vs.\ clean-room Eary~7.1 $0.344$, academic Linear LS-PAE $0.368$, Passive 7.1 $0.433$, and Dry $0.485$), halves $6\text{--}10\text{ kHz}$ spectral error ($1.60$ vs.\ $3.18\text{ dB}$), yields $0$ hard-clipped samples across all 10 masters, achieves $-78.7\text{ dB}$ broadband ($-113.8\text{ dB}$ $>4\text{ kHz}$) 9-tone modulation purity ($+43.9\text{ dB}$ cleaner than clean-room Eary), preserves drum transients ($-41.5\text{ dB}$ pre-ringing), and wins an $N=1$ 50-trial balanced double-blind paired-comparison pilot ($16\text{--}4$, $80.0\%$, Bradley--Terry Elo $1698.3$, $p=0.0059$) at $7.37\pm 0.19\%$ of one CPU core.
+\end{abstract}
+
+\noindent\textbf{Index Terms:} Stereo-to-Ambisonics upmixing, Third-Order Ambisonics (3OA), Open Binaural Renderer (OBR), Gram--Schmidt / Wiener projection, SN3D power conservation, KU100 HRIR manifold, real-time spatial audio.
+
+% =============================================================================
+\section{Introduction}
+\label{sec:intro}
+
+Two-channel stereo remains the primary distribution format for recorded music, streaming video, and desktop media, yet direct headphone playback collapses externalized spatial cues into an internalized intracranial image~\cite{blauert1997spatial}. Real-time stereo-to-binaural spatializers traditionally fall into three families with opposing weaknesses: (i) static virtual-speaker HRIR convolvers (e.g., HeSuVi~\cite{hesuvi}) preserve linear fidelity for virtual 2.0 monitoring ($\pm 30^\circ$) or fixed passive matrices, but either confine the image to the front stereo arc or collapse directional localization when static $L-R$ side sums leak contralaterally; (ii) classical covariance-domain linear primary--ambient extraction (PAE) frameworks~\cite{avendano2004frequency,faller2006multiple,goodwin2007primary,merimaa2007aes,pulkki2007spatial,he2014linear,kraft2015dafx,kraft2016aes} maintain clean linear statistics in loudspeaker arrays, yet sound narrow on headphones because broadband covariance smoothing and cross-channel subtraction dilute unilateral separation and inject anti-phase blur into complex mixes; and (iii) aggressive bin-wise magnitude-subtractive upmixers (such as Eary's Spatial Expander~\cite{eary2024spatial}) achieve bold lateral separation and rear envelopment on music, but introduce severe time--frequency modulation grit, outer diffuse noise inflation, unstable loudness, and center-image drift.
+
+On the binaural rendering side, the Alliance for Open Media / Google Open Binaural Renderer (OBR)~\cite{aom_obr2025,rudzki2025obr} standardizes real-time Higher-Order Ambisonics (HOA)~\cite{zotter2019ambisonics} rendering for IAMF and Eclipsa Audio using Third-Order Ambisonics (3OA) Magnitude Least Squares (MagLS)~\cite{schorkhuber2018magls} Neumann KU100 HRIRs~\cite{bernschutz2013ku100} across three virtual rooms (\texttt{Ambient}, \texttt{Direct}, \texttt{Reverberant}), recently evaluated perceptually on multichannel and scene-based audio~\cite{sochaczewska2026obr}. However, loudspeaker-centric PAE algorithms assume azimuth-invariant radiators (ITU-R BS.775-3~\cite{itur_bs775} and BS.2051-3~\cite{itur_bs2051}), whereas OBR's embedded KU100 3OA HRIRs exhibit pronounced azimuth-dependent diffraction, interaural phase wrap, and spherical-harmonic truncation cliffs.
+
+This paper presents \textbf{SpatialStage FP12} (\texttt{commit bf3927f}), an open-source C++20 real-time spatial audio engine developed to co-design stereo-to-3OA upmixing directly with OBR's physical HRIR boundaries (Fig.~\ref{fig:arch}). Compared to an earlier covariance-matrix prototype (FP11.3, which relied on MVDR beamforming, $0.45$-ERB covariance smearing, symmetric real-covariance orthogonalization, and diffuse-field high-frequency damping), FP12 cuts upmixer code complexity in half, reduces single-core CPU load from $8.24\%$ to $7.37\%$, and resolves the perceptual separation gap identified in blinded listening while eliminating modulation grit and outer-noise inflation. Our main contributions are:
+\begin{enumerate}
+  \item \textbf{OBR KU100 3OA HRIR Manifold \& Sub-Bass Coupling Analysis} (Section~\ref{sec:physics}): Complex characterization across all three OBR virtual rooms quantifying the $\pm 90^\circ$ contralateral bright-spot rise ($+2.35\text{ dB}$) and full-wavelength phase wrap ($f_{360}=1322.0\text{ Hz}$), the $\pm 135^\circ$ $60\%$ ITD cliff, and $<80\text{ Hz}$ group-delay phase alignment ($79\text{ samples}$ @ $48\text{ kHz}$, $\le 1.5^\circ$ crossover phase error across all three rooms).
+  \item \textbf{Phase-Preserving Orthogonal Decomposition \& Pythagorean 3-Anchor Sweep} (Section~\ref{sec:method}): A compact six-stage formulation combining $C^1$ anti-phase-guarded center extraction, rear-arc-gated quadratic center peeling, per-bin Gram--Schmidt / Wiener unilateral projection ($L_\perp=L-\beta_L R$) that keeps diffuse ambience cross-bleed-free while cancelling vocal bleed out of side/rear streams, exact full-3D $7\times 7$ SN3D acoustic-power conservation ($c_3=176/105$), and foreground-gated equal-loudness ambience control.
+  \item \textbf{End-to-End Real-Time Engineering \& Safeguards} (Section~\ref{sec:layer3}): Phase-aligned $<80\text{ Hz}$ stereo headphone bypass with mild $c=0.15$ crossfeed guard, a $2.0\text{ ms}$ $4\times$ oversampled Q28 zero-overshoot true-peak limiter, native 5.1/7.1 ITU-R BS.775 downmix bypass, and physical 5.1/7.1 Home Theater speaker decoding.
+  \item \textbf{Reproducible Objective \& Pilot Double-Blind Subjective Evaluation} (Sections~\ref{sec:eval}--\ref{sec:results}): Compiled C++20 benchmarks against clean-room Eary~7.1, classical academic Linear LS-PAE~\cite{he2014linear,merimaa2007aes}, Virtual~2.0, and Passive~7.1 Matrix inside the identical OBR decoder, including separated pre-/post-limiter telemetry, 3-room generalization, a 9-row ablation study, transient attack/pre-ringing measurements, deterministic C++20 unit suites, and an $N=1$ 50-trial balanced double-blind paired-comparison pilot study.
+\end{enumerate}
+
+\begin{figure*}[t]
+\centering
+\begin{tikzpicture}[
+  node distance=4.2mm and 5.0mm,
+  blk/.style={rectangle,rounded corners=2.5pt,draw=cBlue,fill=cLightBg,line width=0.7pt,align=center,font=\scriptsize,inner sep=3.0pt,minimum height=8.2mm},
+  blkG/.style={blk,draw=cTeal,fill=cCorr!65},
+  blkO/.style={blk,draw=cOrange,fill=orange!10},
+  blkP/.style={blk,draw=cPurple,fill=cPurple!8},
+  arr/.style={-{Latex[length=2.0mm,width=1.4mm]},line width=0.75pt,color=cGray}
+]
+  % Top Row: Input, LR4, Layer 1
+  \node[blk,minimum width=17mm] (in) {\textbf{Input Audio}\\2.0 Stereo\\(or 5.1/7.1)};
+  \node[blk,right=3.5mm of in,minimum width=23mm] (lr4) {\textbf{LR4 80 Hz Split}\\HPF $\to$ STFT\\LPF + $D_{\text{STFT}}{+}\tau_{\text{lf}}$};
+
+  \node[blk,right=7.5mm of lr4,minimum width=28mm] (wola) {\textbf{Zero-Padded WOLA}\\Hann $L_a$, $2\times$ ZP FFT\\$50\text{ ms}$ Per-Bin Cov.\ EMA};
+  \node[blk,right=3.3mm of wola,minimum width=31mm] (decomp) {\textbf{Phase-Intact Decomp.}\\$C^1$ Guard $C_0$ + Quad.\ Peel\\$L_\perp{=}L{-}\beta_L R$ (Unilateral)};
+  \node[blk,right=3.3mm of decomp,minimum width=31mm] (sn3d) {\textbf{SN3D Conservation}\\$7{\times}7$ Exact $1/(2n{+}1)$ Gram\\Fg-Gated Eq-Loud Amb};
+
+  % Bottom Row: Layer 2 and Layer 3
+  \node[blkG,below=10.5mm of decomp,minimum width=45mm] (proj) {\textbf{Pythagorean 3-Anchor Constant-Power Sweep}\\Dual-Anchor Diffuse ($\theta_S^\star{+}90^\circ$) + $d^2 t_{\text{rear}}$ Wrap\\$90^\circ$: $0{\to}30{\to}\theta_S^\star$ \textbar{} $135^\circ$: $\theta_S^\star/90^\circ/135^\circ$};
+  \node[blkG,left=3.5mm of proj,minimum width=28mm] (ola) {\textbf{3 ms Gain EMA}\\7-Stream COLA IFFT\\(5-Stream if $\theta_{\text{user}}{\le}90^\circ$)};
+
+  \node[blkO,right=7.5mm of proj,yshift=6.5mm,minimum width=39mm] (hp) {\textbf{Headphones: OBR 3OA / 7.1}\\Auto $\theta_S^\star$, Stereo $<80\text{ Hz}$ ($c{=}0.15$)\\$2\text{ ms}$ Q28 $4\times$ True-Peak Limiter};
+  \node[blkP,right=7.5mm of proj,yshift=-6.8mm,minimum width=39mm] (ht) {\textbf{Home Theater: 5.1 / 7.1}\\Std.\ BS.775/2051 ($30^\circ/90^\circ/135^\circ$)\\2D max-$r_E$ Voronoi Matrix + LFE};
+
+  % Layer boxes
+  \begin{scope}[on background layer]
+    \node[draw=cBlue!65,dashed,rounded corners=4pt,fill=cBlue!4,fit=(wola)(decomp)(sn3d),inner sep=4.5pt,label={[font=\scriptsize\bfseries,color=cBlue,yshift=-1pt]above:Layer 1: Renderer-Agnostic Phase-Preserving Orthogonal Decomposition}] (L1) {};
+    \node[draw=cTeal!70,dashed,rounded corners=4pt,fill=cTeal!4,fit=(proj)(ola),inner sep=4.5pt,label={[font=\scriptsize\bfseries,color=cTeal,anchor=south west,xshift=2pt,yshift=0pt]north west:Layer 2: Unified Pythagorean 3-Anchor Arc}] (L2) {};
+    \node[draw=cOrange!75,dashed,rounded corners=4pt,fill=orange!4,fit=(hp)(ht),inner sep=4.5pt,label={[font=\scriptsize\bfseries,color=cOrange,yshift=1pt]below:Layer 3: Physical Boundary}] (L3) {};
+  \end{scope}
+
+  % Main signal paths
+  \draw[arr] (in) -- (lr4);
+  \draw[arr] (lr4) -- node[above,font=\tiny,pos=0.44]{HPF} (wola);
+  \draw[arr] (wola) -- (decomp);
+  \draw[arr] (decomp) -- (sn3d);
+  \draw[arr] (sn3d.south) -- ++(0,-3.2mm) -| ($(proj.north)+(17mm,0)$);
+  \draw[arr] (proj) -- (ola);
+  \draw[arr] (ola.south) -- ++(0,-4.5mm) -| ($(hp.west)+(-4.8mm,1.2mm)$) -- ($(hp.west)+(0,1.2mm)$);
+  \draw[arr] ($(hp.west)+(-4.8mm,1.2mm)$) |- ($(ht.west)+(0,1.2mm)$);
+
+  % Sub-bass bypass along clean bottom channel #2
+  \coordinate (subTurn) at ($(ola.south)+(0,-8.8mm)$);
+  \coordinate (subSplit) at ($(hp.west |- subTurn)+(-2.2mm,0)$);
+  \draw[arr,cPurple,densely dashed] (lr4.south) |- (subTurn) -- node[pos=0.50,below,font=\tiny,color=cPurple]{Phase-Aligned Stereo Sub-Bass ($\le 80\text{ Hz}$, $c{=}0.15$ HP / Mono LFE HT)} (subSplit) |- ($(hp.west)+(0,-2.0mm)$);
+  \draw[arr,cPurple,densely dashed] (subSplit) |- ($(ht.west)+(0,-2.0mm)$);
+\end{tikzpicture}
+\caption{\textbf{SpatialStage FP12 three-layer orthogonal architecture.} Layer~1 executes a zero-ERB-smearing, phase-preserving decomposition with Gram--Schmidt / Wiener unilateral projection and exact SN3D acoustic-power conservation. Layer~2 distributes symmetric diffuse energy across dual anchors ($\theta_S^\star + 90^\circ$) and sweeps unilateral energy continuously via Pythagorean constant-power angles. Layer~3 adapts only the physical lateral anchor $\theta_S^\star$, sub-bass coupling ($<80\text{ Hz}$ stereo with $c=0.15$ crossfeed guard on headphones; mono LFE on physical speakers), and $2.0\text{ ms}$ Q28 true-peak limiting. Native 5.1/7.1 inputs bypass STFT upmixing automatically.}
+\label{fig:arch}
+\end{figure*}
+
+% =============================================================================
+\section{Notation and Formal Metric Definitions}
+\label{sec:notation}
+
+Discrete time indices are denoted by $m$, STFT frame indices by $t$, frequency bin indices by $k$, physical frequency by $f$ (Hz), Ambisonic order by $n\in\{0,1,2,3\}$, ACN channel indices by $q\in\{0,\dots,15\}$, and stationary directional upmixer streams by $s\in\{0,\dots,6\}$ corresponding to $\{\mathrm{C},\mathrm{M}_L,\mathrm{M}_R,\mathrm{S}_L,\mathrm{S}_R,\mathrm{R}_L,\mathrm{R}_R\}$. Stereo STFT input spectra are $X_L(t,k), X_R(t,k)\in\mathbb{C}$; rendered binaural output spectra are $Y_L, Y_R\in\mathbb{C}$ with mid $M=\tfrac{1}{2}(Y_L+Y_R)$ and side $S=\tfrac{1}{2}(Y_L-Y_R)$. The 16-channel ACN/SN3D 3OA encoding vector at azimuth $\theta$ (CCW, $+90^\circ$ left) and elevation $\phi$ is $\mathbf{y}(\theta,\phi)\in\mathbb{R}^{16}$, which satisfies Euclidean norm $\|\mathbf{y}\|_2^2=4$ and SN3D acoustic-power norm
+\begin{equation}
+  \langle\mathbf{a},\mathbf{b}\rangle_{\text{SN3D}} \triangleq \frac{1}{c_3}\sum_{q=0}^{15}\frac{a_q b_q}{2 n_q + 1},
+  \qquad c_3 = \sum_{n=0}^{3}\frac{1}{2n+1} = \frac{176}{105},
+  \label{eq:sn3d_ip}
+\end{equation}
+so that $\langle\mathbf{y}(\theta,\phi),\mathbf{y}(\theta,\phi)\rangle_{\text{SN3D}} \equiv 1$ for every direction $(\theta,\phi)$ on the unit sphere~\cite{zotter2019ambisonics}. For a horizontal point source at $\theta$, OBR renders ear transfer functions $H_L(\theta,f)=\mathbf{y}(\theta,0)^\top\boldsymbol{\mathcal{H}}_L(f)$ and $H_R(\theta,f)=\mathbf{y}(\theta,0)^\top\boldsymbol{\mathcal{H}}_R(f)$.
+
+All objective evaluation metrics are formally specified in Table~\ref{tab:metrics}. Interaural time difference uses the convention $\mathrm{ITD}>0$ when the left ear leads the right ear (extracted from $Y_R Y_L^*$ or $H_R H_L^*$). Welch spectral estimates use Hann windows with $75\%$ overlap ($N_{\text{FFT}}=4096$ for corpus and diffuse neutrality; $N_{\text{FFT}}=2048$ for vocal/comb/directional probes, trimming startup/tail transients).
+
+\begin{table}[t]
+\centering
+\caption{Formal definitions of all objective metrics evaluated at $f_s=48\text{ kHz}$.}
+\label{tab:metrics}
+\scriptsize
+\setlength{\tabcolsep}{2.9pt}
+\renewcommand{\arraystretch}{1.11}
+\begin{tabularx}{\columnwidth}{@{}lL@{}}
+\toprule
+\textbf{Metric} & \textbf{Mathematical Definition \& Band} \\
+\midrule
+$\mathrm{IACC}$ & ISO~3382-1~\cite{iso3382} broadband interaural cross-correlation $\max_{|\tau|\le 1\text{ ms}}|\mathrm{CCF}_{Y_L Y_R}(\tau)|$ over $[0.2,4]\text{ kHz}$ (lower = wider spatial envelopment). \\
+$\mathrm{S/M}_{\mathrm{mid}}, \mathrm{S/M}_{\mathrm{hi}}$ & $10\log_{10}\!\big(\sum_{f\in\mathcal{B}} P_{SS}(f)\big/\sum_{f\in\mathcal{B}} P_{MM}(f)\big)$ over $[0.3,3]\text{ kHz}$ and $[3,12]\text{ kHz}$ (dB). \\
+$r$ & Zero-lag interaural correlation $\frac{\operatorname{Re}\sum_{f\in[0.5,4]\text{k}} P_{Y_L Y_R}}{\sqrt{\sum P_{Y_L Y_L}\sum P_{Y_R Y_R}}} \in [-1,1]$. \\
+$\mathrm{ILD}_{\mathrm{mid}}, \mathrm{ILD}_{\mathrm{hi}}$ & $10\log_{10}\!\big(\sum_{\mathcal{B}} P_{Y_L Y_L}\big/\sum_{\mathcal{B}} P_{Y_R Y_R}\big)$ over $[0.3,3]\text{ kHz}$ and $[3,10]\text{ kHz}$ (dB); $\mathrm{ILD}_{1\text{--}8\text{k}}$ uses $1/f$ pink weighting for HRIR scans and flat $[1,8]\text{ kHz}$ for audio probes. \\
+$\mathrm{ITD}$ & Peak lag of $\mathcal{F}^{-1}\{P_{Y_R Y_L^*}\mathbb{I}_{\mathcal{B}}\}$ ($\mu\text{s}$, $L$-leading $>0$): parabolic sub-sample over $[0.3,2.5]\text{ kHz}$ (HRIRs); integer lag over $[0.2,1.5]\text{ kHz}$ (audio probes). \\
+$\mathrm{VocW}, \mathrm{Voc}_{12}$ & Delay-aligned magnitude-squared coherence $\gamma^2_{M_{\text{dry}},M_{\text{wet}}}(f)$ over $[0.3,3.5]\text{ kHz}$ and $[1.0,2.5]\text{ kHz}$ (power-weighted on corpus; band-mean on comb probe). \\
+$\mathrm{CombM}$ & Peak-to-peak / std.\ dev.\ (dB) of $10\log_{10}(P_{MM}/P_{RR})$ minus its 9-bin moving average over $[0.3,4]\text{ kHz}$. \\
+$\mathrm{Spur}, \mathrm{HiGrit}$ & Out-of-tone to in-tone ($\pm 25\text{ Hz}$ guard) power ratio on a modulated 9-tone complex ($0.3\text{--}6.3\text{ kHz}$) over $[0.04,18]\text{ kHz}$ and $[4,18]\text{ kHz}$ (dB). \\
+$\mathrm{PreRing}, \Delta\mathrm{Cr}$ & Transient pre-ringing energy ratio ($[-20,-1]\text{ ms}$ vs.\ $[-1,+15]\text{ ms}$, dB), crest-factor delta ($\Delta\mathrm{Cr}$, dB), and $0\text{--}5\text{ ms}$ onset energy retention (dB) on sharp $0.3\text{ ms}$-attack bursts. \\
+$\Delta\mathrm{LUFS}, \mathrm{TP}$ & Integrated ITU-R BS.1770-4~\cite{itur_bs1770} loudness delta ($\mathrm{LUFS}_{\text{wet}}-\mathrm{LUFS}_{\text{dry}}$) and $4\times$ Catmull--Rom true peak (dBTP), measured both pre-limiter and post-limiter. \\
+$\Delta_{6\text{--}10\text{k}}, \Delta_{10\text{--}16\text{k}}$ & Mid-referenced ($[0.3,3]\text{ kHz}$) upper-band tilt vs.\ Dry: $(P_{\mathcal{B}}-P_{\mathrm{mid}})_{\text{wet}}-(P_{\mathcal{B}}-P_{\mathrm{mid}})_{\text{dry}}$ (dB). \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+% =============================================================================
+\section{Acoustic Physics of OBR KU100 3OA HRIR Manifolds}
+\label{sec:physics}
+
+Direct complex analysis of OBR's embedded 16-channel 3OA KU100 MagLS HRIR filters (\texttt{Ambient}: 8192 taps; \texttt{Direct}: 256 taps; \texttt{Reverberant}: 8192 taps at $48\text{ kHz}$) at $1^\circ$ azimuth resolution exposes three physical constraints that govern joint upmixer--renderer co-design (Fig.~\ref{fig:hrir_manifold}).
+
+\begin{figure*}[t]
+\centering
+\begin{tikzpicture}
+  % Left Panel (a): 3-Room HRIR Azimuth Manifold
+  \begin{axis}[
+    name=axA,
+    width=0.41\textwidth,
+    height=4.65cm,
+    xlabel={Source Azimuth $\theta$ (degrees)},
+    ylabel={Pink $\mathrm{ILD}_{1\text{--}8\text{k}}$ (dB)},
+    ylabel style={font=\scriptsize,color=cBlue},
+    xlabel style={font=\scriptsize},
+    tick label style={font=\scriptsize},
+    xmin=0, xmax=180,
+    xtick={0,30,58,90,120,135,180},
+    xticklabels={0,30,58,90,120,135,180},
+    ymin=0, ymax=18.2,
+    grid=major,
+    grid style={dashed,gray!25},
+    axis y line*=left,
+    title={\footnotesize\bfseries (a) 3-Room KU100 3OA HRIR Manifold ($\mathrm{ILD}_{1\text{--}8\text{k}}$ \& $\mathrm{ITD}$)},
+    title style={yshift=14pt},
+    legend style={font=\tiny,at={(0.5,1.02)},anchor=south,legend columns=3,draw=gray!35,fill=white,inner sep=1.5pt}
+  ]
+    \fill[cWarn,opacity=0.55] (axis cs:78,0) rectangle (axis cs:102,18.2);
+    \fill[cLightBg,opacity=0.85] (axis cs:130,0) rectangle (axis cs:142,18.2);
+    \addplot[cBlue,very thick,mark=none] table[x=deg,y=amb_ild] {data/hrir_manifold_3rooms.dat};
+    \addlegendentry{Amb ILD}
+    \addplot[cTeal,thick,mark=none] table[x=deg,y=dir_ild] {data/hrir_manifold_3rooms.dat};
+    \addlegendentry{Dir ILD}
+    \addplot[cPurple,thick,mark=none] table[x=deg,y=rev_ild] {data/hrir_manifold_3rooms.dat};
+    \addlegendentry{Rev ILD}
+    \addplot[only marks,mark=*,mark size=1.7pt,cBlue] coordinates {(58,12.94) (120,9.84)};
+    \addplot[only marks,mark=triangle*,mark size=1.8pt,cRed] coordinates {(90,9.11) (135,7.23)};
+    \node[font=\tiny\bfseries,color=cBlue,fill=white,fill opacity=0.85,inner sep=0.8pt,anchor=south] at (axis cs:55,15.65) {$\theta_S^\star{=}58^\circ\text{--}61^\circ$};
+    \node[font=\tiny\bfseries,color=cRed,fill=cWarn,fill opacity=0.88,inner sep=0.8pt,anchor=center,align=center] at (axis cs:90,5.5) {$90^\circ$\\Bright Spot};
+    \node[font=\tiny\bfseries,color=cOrange,fill=white,fill opacity=0.88,inner sep=0.8pt,anchor=west,align=left] at (axis cs:143,9.2) {$135^\circ$\\ITD Cliff};
+    \draw[-{Latex[length=1.4mm]},cOrange,thin] (axis cs:143,8.5) -- (axis cs:136,6.1);
+  \end{axis}
+  \begin{axis}[
+    at={(axA.south west)}, anchor=south west,
+    width=0.41\textwidth,
+    height=4.65cm,
+    xmin=0, xmax=180,
+    xtick=\empty,
+    ymin=0, ymax=910,
+    ylabel={Sub-sample $\mathrm{ITD}$ ($\mu\text{s}$)},
+    ylabel style={font=\scriptsize,color=cOrange,yshift=2pt},
+    tick label style={font=\scriptsize},
+    axis y line*=right,
+    axis x line=none,
+    legend style={font=\tiny,at={(0.98,0.03)},anchor=south east,draw=gray!35,fill=white,fill opacity=0.92,inner sep=1.2pt}
+  ]
+    \addplot[cOrange,thick,dashed,mark=none] table[x=deg,y=amb_itd] {data/hrir_manifold_3rooms.dat};
+    \addlegendentry{Amb ITD}
+    \addplot[cGold,thick,dotted,mark=none] table[x=deg,y=dir_itd] {data/hrir_manifold_3rooms.dat};
+    \addlegendentry{Dir ITD}
+    \addplot[only marks,mark=square*,mark size=1.5pt,cOrange] coordinates {(120,658.68) (135,266.38)};
+  \end{axis}
+
+  % Right Panel (b): 90 deg Crater vs 58 deg & Dual-Anchor 58+90 Fill
+  \begin{axis}[
+    name=axB,
+    at={($(axA.south east)+(2.45cm,0)$)}, anchor=south west,
+    width=0.40\textwidth,
+    height=4.65cm,
+    xmode=log,
+    xlabel={Frequency $f$ (Hz)},
+    ylabel={Binaural $\mathrm{S/M}(f)$ (dB)},
+    ylabel style={font=\scriptsize,color=cBlue},
+    xlabel style={font=\scriptsize},
+    tick label style={font=\scriptsize},
+    xmin=200, xmax=6500,
+    xtick={250,500,661,1322,2500,5000},
+    xticklabels={250,500,661,1322,2.5k,5k},
+    ymin=-19, ymax=22.5,
+    grid=major,
+    grid style={dashed,gray!25},
+    axis y line*=left,
+    title={\footnotesize\bfseries (b) $90^\circ$ Phase-Wrap Trough vs.\ $58^\circ$ \& Dual $58^\circ{+}90^\circ$ Fill},
+    title style={yshift=14pt},
+    legend style={font=\tiny,at={(0.5,1.02)},anchor=south,legend columns=3,draw=gray!35,fill=white,inner sep=1.3pt}
+  ]
+    \draw[cTeal,densely dotted,thick] (axis cs:661,-19) -- (axis cs:661,22.5);
+    \draw[cRed,densely dotted,thick] (axis cs:1322,-19) -- (axis cs:1322,22.5);
+    \addplot[cRed,thick,mark=none] table[x=freq_hz,y=amb90_sm] {data/hrir_90deg_spectrum.dat};
+    \addlegendentry{Amb $90^\circ$}
+    \addplot[cTeal,very thick,dashed,mark=none] table[x=freq_hz,y=amb_dual58_90_sm] {data/hrir_90deg_spectrum.dat};
+    \addlegendentry{Dual $58^\circ{+}90^\circ$}
+    \addplot[cBlue,thick,mark=none] table[x=freq_hz,y=amb58_sm] {data/hrir_90deg_spectrum.dat};
+    \addlegendentry{Amb $58^\circ$}
+    \node[font=\tiny\bfseries,color=cTeal,fill=white,fill opacity=0.88,inner sep=1pt,anchor=west] at (axis cs:695,18.8) {$f_{180}{=}661\text{ Hz}$};
+    \node[font=\tiny\bfseries,color=cRed,fill=white,fill opacity=0.90,inner sep=1pt,anchor=west,align=left] at (axis cs:1800,-14.6) {$f_{360}{=}1322\text{ Hz}$\\(in-phase return)};
+    \draw[-{Latex[length=1.4mm]},cRed,thin] (axis cs:1770,-14.6) -- (axis cs:1345,-11.5);
+  \end{axis}
+  \begin{axis}[
+    at={(axB.south west)}, anchor=south west,
+    width=0.40\textwidth,
+    height=4.65cm,
+    xmode=log,
+    xmin=200, xmax=6500,
+    xtick=\empty,
+    ymin=-190, ymax=190,
+    ytick={-180,-90,0,90,180},
+    ylabel={$\angle(H_R H_L^*)$ (deg)},
+    ylabel style={font=\scriptsize,color=cGray},
+    tick label style={font=\scriptsize},
+    axis y line*=right,
+    axis x line=none,
+    legend style={font=\tiny,at={(0.98,0.97)},anchor=north east,draw=gray!35,fill=white,fill opacity=0.92,inner sep=1.2pt}
+  ]
+    \addplot[cGray,only marks,mark=*,mark size=0.8pt,opacity=0.8] table[x=freq_hz,y=dir90_phase_wrap] {data/hrir_90deg_spectrum.dat};
+    \addlegendentry{Dir $90^\circ$ $\angle$}
+  \end{axis}
+\end{tikzpicture}
+\caption{\textbf{OBR KU100 3OA HRIR physical coupling manifolds.} \textbf{(a)} Pink-weighted $1\text{--}8\text{ kHz}$ ILD (left) and sub-sample $0.3\text{--}2.5\text{ kHz}$ ITD (right) across $\theta\in[0^\circ,180^\circ]$ for \texttt{Ambient}, \texttt{Direct}, and \texttt{Reverberant}. Lateral ILD peaks near $\theta_S^\star=58^\circ\text{--}61^\circ$, drops into the $90^\circ$ contralateral bright-spot trough, rebounds near $120^\circ$, and suffers a $60\%$ ITD cliff at $135^\circ$ ($658.7 \to 266.4\,\mu\text{s}$). \textbf{(b)} Complex binaural $\mathrm{S/M}(f)$ at $90^\circ$ vs.\ $58^\circ$ and FP12's equal-power dual-anchor diffuse fill ($58^\circ{+}90^\circ$): single-azimuth $90^\circ$ suffers a deep $1\text{--}2\text{ kHz}$ in-phase coherence return ($\mathrm{S/M}=-5.42\text{ dB}$ around $f_{360}=1322\text{ Hz}$), whereas splitting diffuse energy across $58^\circ$ and $90^\circ$ raises $1\text{--}2\text{ kHz}$ $\mathrm{S/M}$ by $+2.2\text{ dB}$ (to $-3.23\text{ dB}$ single-source, $-0.93\text{ dB}$ stereo diffuse).}
+\label{fig:hrir_manifold}
+\end{figure*}
+
+\subsection{Contralateral Diffraction Bright Spot, \texorpdfstring{$f_{360}$}{f360} Phase Wrap, and the \texorpdfstring{$135^\circ$}{135 deg} ITD Cliff}
+By spherical-head diffraction theory~\cite{woodworth1938experimental,blauert1997spatial}, lateral incidence at $\theta=90^\circ$ maximizes the interaural delay $\tau(\theta)$, measured at $+756.5\,\mu\text{s}$ in \texttt{Ambient} ($+754.0\,\mu\text{s}$ \texttt{Direct}, $+754.3\,\mu\text{s}$ \texttt{Reverberant}). Two distinct physical effects arise at $\pm 90^\circ$:
+\begin{enumerate}
+  \item \textbf{Contralateral Bright-Spot Diffraction}: Symmetric wave paths around the spherical head converge constructively at the antipode of lateral incidence, raising contralateral $1\text{--}8\text{ kHz}$ ear energy by $+2.35\text{ dB}$ in \texttt{Ambient} ($+2.28\text{ dB}$ in \texttt{Direct}) between $58^\circ$ and $90^\circ$ while ipsilateral energy varies by $<0.2\text{ dB}$. Consequently, pink-weighted $\mathrm{ILD}_{1\text{--}8\text{k}}$ drops from $+12.94\text{ dB}$ ($58^\circ$) to $+9.11\text{ dB}$ ($90^\circ$) in \texttt{Ambient} ($+15.20 \to +10.56\text{ dB}$ in \texttt{Direct}).
+  \item \textbf{Full-Wavelength Interaural Phase Wrap}: Writing $H_R(90^\circ,f)\approx\alpha(f)H_L(90^\circ,f)e^{-j2\pi f\tau}$, the objective binaural side-to-mid ratio satisfies
+  \begin{equation}
+    \frac{|S(f)|^2}{|M(f)|^2} = \frac{1 + \alpha^2 - 2\alpha\cos(2\pi f\tau)}{1 + \alpha^2 + 2\alpha\cos(2\pi f\tau)}.
+    \label{eq:sm_phase}
+  \end{equation}
+  At $f_{360}=1/\tau=1322.0\text{ Hz}$ (empirical $-360^\circ$ crossing at $1300.8\text{ Hz}$ \texttt{Ambient}, $1347.7\text{ Hz}$ \texttt{Direct}), interaural phase returns to $0\pmod{2\pi}$. Psychoacoustically, human listeners do \emph{not} judge spatial width at $1.3\text{ kHz}$ by literal ear-signal subtraction $L-R$; rather, the primary auditory bottlenecks at $\pm 90^\circ$ are the diffraction-induced ILD reduction above, combined with elevated interaural coherence / phase ambiguity around $f_{360}$ that reduces binaural decorrelation (raising IACC) when a single $\pm 90^\circ$ anchor carries all diffuse energy. Splitting diffuse ambience equally across $\theta_S^\star$ ($58^\circ$) and $90^\circ$ decorrelates their respective phase-wrap frequencies ($1/\tau(58^\circ)\approx 1.65\text{ kHz}$ vs.\ $1.32\text{ kHz}$), lifting single-source $1\text{--}2\text{ kHz}$ $\mathrm{S/M}$ from $-5.42$ to $-3.23\text{ dB}$ (Fig.~\ref{fig:hrir_manifold}(b)) and stereo diffuse $1\text{--}2\text{ kHz}$ $\mathrm{S/M}$ from $-2.18$ to $-0.93\text{ dB}$ (Table~\ref{tab:ablation}).
+\end{enumerate}
+
+Behind the interaural axis, third-order spherical-harmonic truncation creates a $60\%$ ITD cliff between $120^\circ$ and $135^\circ$ ($658.7 \to 266.4\,\mu\text{s}$ \texttt{Ambient}; $\mathrm{ILD}_{1\text{--}8\text{k}}: 9.84 \to 7.23\text{ dB}$). In FP12, moderate pans ($+3\text{ to }+6\text{ dB}$) and diffuse ambience remain in the high-ILD / high-ITD lateral arc ($\theta_S^\star$ and $90^\circ$), whereas strong unilateral events ($d^2 t_{\text{rear}}$) wrap cleanly onto $\pm 135^\circ$ where pinna rear spectral cues convey unmistakable behind-the-head surround envelopment (validated by our 50-trial blind pilot on hard-panned bursts such as Pink Floyd's \emph{Money}).
+
+\subsection{Sub-Bass (\texorpdfstring{$<80\text{ Hz}$}{<80 Hz}) HRIR Physics and Group-Delay Alignment}
+Below $80\text{ Hz}$ ($\lambda > 4.2\text{ m}$, $24\times$ head diameter), direct inspection of all six OBR 3OA room IRs reveals: (i) low-frequency reverberation tail energy is minimal ($0\%\text{--}6.1\%$ across all three rooms), and (ii) the frontal $0^\circ$ HRIR shares a nearly identical low-frequency group delay of $\tau_{\text{lf}}=79\text{ samples}$ ($1.65\text{ ms}$ @ $48\text{ kHz}$) across rooms, yielding $80\text{ Hz}$ crossover phase alignment errors of only $+1.50^\circ$ (\texttt{Ambient}, $+0.06\text{ dB}$), $+0.07^\circ$ (\texttt{Direct}, $-0.01\text{ dB}$), and $+1.10^\circ$ (\texttt{Reverberant}, $+0.04\text{ dB}$). Simultaneously, OBR's KU100 HRIR attenuates $40\text{--}80\text{ Hz}$ lateral dipoles by $-6\text{ to }-11\text{ dB}$ via head diffraction, while mono sub-bass summing loses $-3.0\text{ to }-3.5\text{ dB}$ on wide stereo bass ($r\approx 0$). Conversely, unguarded dry stereo bypass jumps abruptly to $\mathrm{ILD}=+\infty\text{ dB}$ below $80\text{ Hz}$ vs.\ $+2.3\text{ dB}$ inside OBR just above $80\text{ Hz}$, creating a dead-ear seam on vintage hard-panned bass. Adding a mild linear crossfeed guard $c=0.15$ bounds hard-L DC ILD to $+15.1\text{ dB}$ ($+9.07\text{ dB}$ at $60\text{ Hz}$ including LR4 transition) while preserving both mono $0.00\text{ dB}$ crossover unity and stereo bass fullness.
+
+% =============================================================================
+\section{SpatialStage FP12: Three-Layer Orthogonal Architecture}
+\label{sec:method}
+
+FP12 retains SpatialStage's strict three-layer separation (Fig.~\ref{fig:arch}) while replacing the heavy FP11.3 covariance-matrix pipeline ($1284$ lines) with a compact phase-preserving formulation ($550$ core lines). To maintain clear academic separation, Table~\ref{tab:params_split} explicitly distinguishes first-principles derivations from engineering design constants.
+
+\begin{table}[t]
+\centering
+\caption{Explicit separation between first-principles mathematical/physical derivations and engineering design constants in SpatialStage FP12.}
+\label{tab:params_split}
+\scriptsize
+\setlength{\tabcolsep}{2.9pt}
+\renewcommand{\arraystretch}{1.10}
+\begin{tabularx}{\columnwidth}{@{}lL@{}}
+\toprule
+\textbf{Category} & \textbf{FP12 Component} \\
+\midrule
+\textbf{First-Principles} & Exact $2\times$ ZP symmetric Hann COLA WOLA; $C^1$ phase guard $g_\phi$; zero-parameter quadratic peeling $\delta^2/|C_0|$ ($\gamma{=}0.5$); Gram--Schmidt/Wiener MMSE projection $\beta_{L/R}$; Pythagorean 3-anchor sweep ($d_1^2{+}d_3^2{+}d_5^2{\equiv}\delta^2$); exact $7{\times}7$ SN3D acoustic-power Gram norm ($c_3{=}176/105$); wideband power-moment equal-loudness identity; HRIR self-derived $\theta_S^\star$, $\tau_{\text{lf}}$, and $60\text{ Hz}$ gain $g_{\text{LF}}$; LR4 crossover. \\
+\textbf{Engineering} & Per-bin cov.\ EMA $\tau_{\text{cov}}{=}50\text{ ms}$; gain EMA $\tau_g{=}3\text{ ms}$; wideband moment EMA $\tau_w{=}120\text{ ms}$; directional separation lift $+2.0\text{ dB}$ ($k_{\text{dir}}{=}1.2589$); sub-bass crossover $f_c{=}80\text{ Hz}$ \& crossfeed guard $c{=}0.15$; limiter ceiling $-1.0\text{ dBTP}$, lookahead $2.0\text{ ms}$, fast/slow release $25/160\text{ ms}$; 3-room scalar trims $\mathrm{modeTrimDb}$. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Layer 1: Phase-Preserving Orthogonal Decomposition}
+\label{sec:layer1}
+
+\paragraph{Zero-Padded WOLA \& Zero-ERB-Smearing Covariance EMA.}
+Audio above the $80\text{ Hz}$ LR4 crossover~\cite{linkwitz1976active} enters a $2\times$ zero-padded symmetric Hann WOLA filterbank ($N_{\text{FFT}}=2L_a$) supporting three sample-rate-scaled profiles: \texttt{VideoLowLatency} ($L_a=512, H=64$, $8\times$ OLA, $9.33\text{ ms}$ algorithmic delay @ $48\text{ kHz}$), \texttt{MusicBalanced} ($L_a=1024, H=64$, $16\times$ OLA, $20.00\text{ ms}$), and \texttt{MusicHighRes} ($L_a=2048, H=128$, $16\times$ OLA, $40.00\text{ ms}$). Rather than applying ERB frequency smearing (which halves instantaneous inter-channel level contrast in dense mixes), FP12 tracks a single per-bin $50\text{ ms}$ exponential moving average $(\bar{S}_{LL}, \bar{S}_{RR}, \bar{S}_{LR})$ updated strictly on active bins ($p_{\text{in}}=|X_L|^2+|X_R|^2 > 10^{-24}$), yielding positive magnitude-squared coherence, balance, and MMSE Wiener projection coefficients:
+\begin{align}
+  \mathrm{MSC}_+ &= \operatorname{clip}\!\left(\frac{\bar{S}_{LR,+}^2}{\bar{S}_{LL}\bar{S}_{RR}+\epsilon},0,1\right), \quad
+  \bar{u} = \frac{|\bar{S}_{LL}-\bar{S}_{RR}|}{\bar{S}_{LL}+\bar{S}_{RR}+\epsilon}, \nonumber \\
+  \beta_L &= \operatorname{clip}\!\left(\frac{\bar{S}_{LR,+}}{\bar{S}_{RR}+\epsilon},0,1\right), \quad
+  \beta_R = \operatorname{clip}\!\left(\frac{\bar{S}_{LR,+}}{\bar{S}_{LL}+\epsilon},0,1\right),
+  \label{eq:cov_wiener}
+\end{align}
+where $\bar{S}_{LR,+}=\max(0,\bar{S}_{LR})$.
+
+\paragraph{$C^1$ Anti-Phase-Guarded Center Extraction \& Quadratic Peeling.}
+Denoting $m_L=|X_L|$, $m_R=|X_R|$, and $r_{LR}=\operatorname{Re}(X_L X_R^*)$, we guard against anti-phase center collapse via
+\begin{align}
+  \cos\Delta\phi &= \operatorname{clip}\!\left(\frac{r_{LR}}{m_L m_R},0,1\right), \quad
+  g_\phi = 1 - (1-\cos\Delta\phi)^2, \nonumber \\
+  |C_0| &= \min(m_L, m_R)\,g_\phi, \qquad C_0 = |C_0|\frac{X_L+X_R}{|X_L+X_R|}.
+  \label{eq:c0_guard}
+\end{align}
+Residual unilateral magnitudes $m_{L,\text{res}}=|X_L-C_0|$ and $m_{R,\text{res}}=|X_R-C_0|$ define symmetric diffuse energy $m_{\text{diff}}=\min(m_{L,\text{res}}, m_{R,\text{res}})$ and unilateral excess $\delta_L=\max(0, m_{L,\text{res}}-m_{R,\text{res}})$, $\delta_R=\max(0, m_{R,\text{res}}-m_{L,\text{res}})$. Because $\min(m_L,m_R)$ leaves $50\%$ of a $+6\text{ dB}$ panned instrument glued to $0^\circ$ center, FP12 applies rear-arc-gated quadratic center peeling with exponent $p=1+2\gamma$ (default $\gamma=0.50\Rightarrow p=2$, zero extra parameters):
+\begin{align}
+  \mathrm{strip}_L &= |C_0|\min\!\left(1,\frac{\delta_L}{|C_0|}\right)^{1+2\gamma} t_{\text{rear}}, \nonumber \\
+  c &= \max(0, |C_0|-\mathrm{strip}_L-\mathrm{strip}_R),
+  \label{eq:quad_peel}
+\end{align}
+and symmetrically for $\mathrm{strip}_R$. At $90^\circ$ cinema mode ($t_{\text{rear}}=0$), peeling disables identically to preserve strict front-stage linearity; at $135^\circ$ music mode ($t_{\text{rear}}=1$), pure mono and symmetric noise peel $0\%$, subtle $+1.5\text{ dB}$ pans peel $<4\%$, and $+6\text{ dB}$ instruments peel $100\%$ off center onto the lateral peak anchor $\theta_S^\star$.
+
+\paragraph{Gram--Schmidt / Wiener Orthogonal Unilateral Basis.}
+In complex mixes where a centered vocal/dialogue $V$ overlaps an independent unilateral instrument or footstep $I$ ($X_L=V+I, X_R=V$), routing raw $X_L$ into lateral/rear streams leaks $V$ off-center, biasing dialogue by $+1.28\text{ dB}$ (Table~\ref{tab:ablation}, Row~4). Conversely, applying global cross-subtraction to diffuse ambience injects anti-phase blur. FP12 resolves this tension by splitting the basis by physical role:
+\begin{itemize}
+  \item \textbf{Symmetric diffuse $m_{\text{diff}}$} rides strictly on phase-intact pure $X_L$ and $X_R$ (zero cross-bleed).
+  \item \textbf{Unilateral components ($\mathrm{strip}_{L/R}+\delta_{L/R}$)} ride the Gram--Schmidt / Wiener orthogonal basis
+  \begin{equation}
+    L_\perp = X_L - \beta_L X_R, \qquad R_\perp = X_R - \beta_R X_L,
+    \label{eq:gs_basis}
+  \end{equation}
+  unit-normalized whenever $|L_\perp|>0.05\,m_L$ (else falling back to $X_L$). On pure mono, any single panned instrument ($X_L=aS, X_R=bS$), uncorrelated diffuse noise ($\beta=0$), and anti-phase signals ($\beta=0$), $L_\perp/|L_\perp|\equiv X_L/|X_L|$ identically; during dual-source overlap, $L_\perp$ cancels centered vocal bleed out of lateral/rear streams automatically with zero extra smoothing or tuning.
+\end{itemize}
+
+\paragraph{Exact $7\times 7$ SN3D Acoustic-Power Conservation \& Foreground-Gated Equal-Loudness Ambience.}
+Let $w_{L,s}, w_{R,s}$ ($s\in\{0,\dots,6\}$) denote the linear stream weights produced by Layer~2, and let $G_{ab}=\langle\mathbf{y}_a,\mathbf{y}_b\rangle_{\text{SN3D}}$ be the exact full-3D $7\times 7$ SN3D Gram matrix from~\eqref{eq:sn3d_ip}. Using the true $1/(2n+1)$ SN3D weights rather than naive Euclidean $0.25\,\mathbf{y}_a^\top\mathbf{y}_b$ eliminates a $+2.47\text{ dB}$ zeroth-order $W$-channel inflation on multi-anchor diffuse streams (Table~\ref{tab:ablation}, Row~5). With quadratic coefficients $q_{LL}=\mathbf{w}_L^\top\mathbf{G}\mathbf{w}_L$, $q_{RR}=\mathbf{w}_R^\top\mathbf{G}\mathbf{w}_R$, and $q_{LR}=\mathbf{w}_L^\top\mathbf{G}\mathbf{w}_R$, total 3OA acoustic power is conserved via
+\begin{align}
+  P_{\text{out}} &= q_{LL}|X_L|^2 + q_{RR}|X_R|^2 + 2 q_{LR}\max(0, r_{LR}), \nonumber \\
+  g_N &= \operatorname{clip}\!\left(\sqrt{\frac{p_{\text{in}}}{P_{\text{out}}}},0.35,2.0\right),
+  \label{eq:sn3d_norm}
+\end{align}
+where clamping $\max(0,r_{LR})$ guards anti-phase dipoles from gain overshoot. Orthogonal user controls apply outside $g_N$: headphone directional separation lift $g_{\text{dir}}=1+\max(d_L,d_R)\,t_{\text{front}}(k_{\text{dir}}-1)$ ($k_{\text{dir}}=10^{2/20}$, unity on speakers and at $30^\circ$), and diffuse ambience scaling $a_{\text{raw}}\in[-6,+2]\text{ dB}$ over $a\in[0,1.5]$ targeting diffuse share $w_{\text{side}}=1-\bar{u}^2$ and incoherent center leakage $f_{\text{bg}}=(1-\mathrm{MSC}_+)w_{\text{side}}$.
+
+To guarantee that adjusting the user ambience slider maintains constant loudness on real music without disabling noise suppression on pure diffuse backgrounds, each frame accumulates four slider-independent wideband power moments $(E_{\text{ref}}, E_{\text{fg}}, E_{\text{lin}}, E_{\text{quad}})$ smoothed with $\tau_w=120\text{ ms}$, where $E_{\text{amb}}(d)=E_{\text{ref}}+2d\,E_{\text{lin}}+d^2 E_{\text{quad}}$ ($d=a_{\text{raw}}-1$) predicts exact post-slider wideband power. Letting $r_{\text{fg}}=E_{\text{fg}}/E_{\text{ref}}\in[0,1]$ denote foreground (mono + panned) energy share and $S(x)=3x^2-2x^3$ the Hermite smoothstep on $[0,1]$, the broadband compensation gain is
+\begin{equation}
+  g_{\text{eq}} = \operatorname{clip}\!\left(\frac{E_{\text{ref}}}{E_{\text{amb}}(d)},0.25,4.0\right)^{\frac{1}{2} S(\min(1, 2 r_{\text{fg}}))},
+  \label{eq:amb_eqloud}
+\end{equation}
+smoothed in $3\text{ ms}$ lockstep with the per-bin real gain EMA $\mathbf{g}_{\text{sm}}$. At default $a=100\%$ ($d=0$), $g_{\text{eq}}\equiv 1.000000$ bit-exactly; on real music ($r_{\text{fg}}\ge 0.5$), $S=1$ locks loudness within $0.40\text{ LUFS}$; on pure diffuse background noise ($r_{\text{fg}}\to 0$), $S\to 0$ preserves full $-5.33\text{ dB}$ attenuation at $a=0\%$.
+
+\subsection{Layer 2: Unified Pythagorean Three-Anchor Sweep}
+\label{sec:layer2}
+
+Given user stretch $\theta_{\text{user}}\in[30^\circ,135^\circ]$, define $t_{\text{front}}=\operatorname{clip}((\theta_{\text{user}}-30^\circ)/60^\circ,0,1)$ and $t_{\text{rear}}=\operatorname{clip}((\theta_{\text{user}}-90^\circ)/45^\circ,0,1)$. On headphones (\texttt{applyObrEq=true}), the three hemisphere anchor azimuths are
+\begin{align}
+  \theta_M &= 30^\circ + t_{\text{rear}}(\theta_S^\star - 30^\circ), \nonumber \\
+  \theta_S &= 30^\circ + t_{\text{front}}(\theta_S^\star - 30^\circ) + t_{\text{rear}}(90^\circ - \theta_S^\star), \nonumber \\
+  \theta_R &= \theta_S + t_{\text{rear}}(135^\circ - \theta_S),
+  \label{eq:anchors}
+\end{align}
+mapping continuously from $(30^\circ,30^\circ,30^\circ)$ at $30^\circ$, to $(30^\circ,\theta_S^\star,\theta_S^\star)$ at $90^\circ$ (Cinema), to $(\theta_S^\star,90^\circ,135^\circ)$ at $135^\circ$ (Music, with rear elevation $\phi=12^\circ\,h\,t_{\text{rear}}$). On physical loudspeakers, $(\theta_M,\theta_S,\theta_R)=(30^\circ,\min(\theta_{\text{user}},90^\circ),\max(\theta_{\text{user}},\theta_S))$.
+
+Letting $d_L=\delta_L/(|C_0|+m_{L,\text{res}}+m_{R,\text{res}})$ denote normalized unilateral dominance, unilateral excess $\delta_L$ is distributed across $(\theta_M, \theta_S, \theta_R)$ via exact Pythagorean constant-power angles:
+\begin{align}
+  a_{\text{rear}} &= \tfrac{\pi}{2} d_L^2 t_{\text{rear}}, &
+  a_{\text{front}} &= \tfrac{\pi}{2}\big(t_{\text{rear}} + (1-t_{\text{rear}})d_L^2\big), \nonumber \\
+  d_{5,L} &= \delta_L\sin a_{\text{rear}}, &
+  d_{1,L} &= \delta_L\cos a_{\text{rear}}\cos a_{\text{front}}, \nonumber \\
+  d_{3,L} &= \delta_L\cos a_{\text{rear}}\sin a_{\text{front}},
+  \label{eq:pythag}
+\end{align}
+satisfying $d_{1,L}^2 + d_{3,L}^2 + d_{5,L}^2 \equiv \delta_L^2$ identically. Symmetric diffuse energy $m_{\text{diff}}$ splits $1/\sqrt{2}$ each across $\theta_M$ and $\theta_S$ (providing the $58^\circ{+}90^\circ$ dual-anchor crater fill at $135^\circ$), while peeled energy $\mathrm{strip}_L$ routes onto $\theta_M$ ($58^\circ$). When $\theta_{\text{user}}\le 90^\circ$ ($t_{\text{rear}}=0$), streams $5/6$ are skipped to save two IFFTs and enforce strictly monotonic $0^\circ\to 30^\circ\to 58^\circ$ cinema localization without dual-source contralateral comb overshoot.
+
+\subsection{Layer 3: Physical Boundary, Sub-Bass Guard, and Q28 Lookahead Limiter}
+\label{sec:layer3}
+
+During initialization, Layer~3 extracts each OBR room's lateral peak anchor $\theta_S^\star=\arg\max_{\theta\in[50^\circ,80^\circ]}[\mathrm{ILD}_{1\text{--}8\text{k}}^{\text{pink}}]_+\cdot|\mathrm{ITD}|$ ($58^\circ$ \texttt{Ambient}/\texttt{Direct}, $61^\circ$ \texttt{Reverberant}, invariant across $48$ and $96\text{ kHz}$), measures low-frequency group delay $\tau_{\text{lf}}$ ($79\text{ samples}$ @ $48\text{ kHz}$), and computes each room's exact $60\text{ Hz}$ frontal magnitude and polarity $g_{\text{LF},r}$. On headphones, LR4 $<80\text{ Hz}$ sub-bass delayed by $D_{\text{STFT}}+\tau_{\text{lf}}$ is injected directly into the rendered stereo ears with mild crossfeed $c=0.15$ ($1-2c=0.70$):
+\begin{equation}
+  Y_{\text{sub},L/R} = \sqrt{2}\,g_{\text{LF},r}\!\left(\tfrac{X_{L,\text{lp}}+X_{R,\text{lp}}}{2} \pm 0.70\,\tfrac{X_{L,\text{lp}}-X_{R,\text{lp}}}{2}\right),
+  \label{eq:sub_bypass}
+\end{equation}
+matched in M/S room-split gain whenever user vocal-direct or ambient-send controls are engaged. Unlike FP11.3, FP12 intentionally omits $W_{\text{DF}}(f)$ high-frequency damping and the $16\times 16$ Gram stretch LUT: blind listening showed that $W_{\text{DF}}$ dulled $8\text{--}16\text{ kHz}$ air, while SN3D acoustic-power conservation already keeps $30^\circ\to 135^\circ$ loudness drift to $0.32\text{ LUFS}$ ($0.11\text{ LUFS}$ in $7.1\to\text{OBR}$) with zero lookup tables.
+
+To eliminate hard clipping on $-6\text{ to }-10\text{ LUFS}$ loudness-war masters whose peaks rebound above $0\text{ dBFS}$ after HRIR phase dispersion, Layer~3 upgrades the safety limiter to a $2.0\text{ ms}$ ($L=96\text{ samples}$ @ $48\text{ kHz}$) lookahead $4\times$ Catmull--Rom oversampled true-peak limiter ($-1.0\text{ dBTP}$ ceiling, $-0.02\text{ dB}$ internal target headroom). It pairs an $O(1)$ circular monotonic minimum-gain deque ($W=L+1$ covering all four interpolation taps) with a drift-free \texttt{int64\_t} Q28 three-stage boxcar FIR attack ($N_1+N_2+N_3=L-2$) and dual-time-constant release ($25\text{ ms}$ fast transient recovery + $25/160\text{ ms}$ macro release), guaranteeing zero hard-clamp hits and bit-exact $1.0$ unity transparency whenever peaks remain below $-1.0\text{ dBTP}$.
+
+On physical Home Theater 5.1/7.1 speakers, Layer~3 bypasses OBR, projects 3OA via a 2D horizontal max-$r_E$~\cite{gerzon1992optimum,zotter2019ambisonics} Voronoi speaker matrix (BS.775-3 / BS.2051-3), and feeds LR4 mono sub-bass to LFE. Native 5.1/7.1 game/cinema inputs bypass STFT upmixing entirely, adding dry 120~Hz LPF delay-aligned LFE and ITU-R BS.775 downmix for glitch-free \texttt{Win+Alt+V} A/B bypass. On Windows, the per-application WASAPI router (\texttt{Windows.Media.Internal.AudioPolicyConfig}) executes a startup SEH read-only self-probe and degrades gracefully to Global Takeover upon OS ABI faults.
+
+% =============================================================================
+\section{Experimental Methodology}
+\label{sec:eval}
+
+All primary measurements use compiled C++20 Release binaries (\texttt{render\_wav\_bench}, \texttt{dsp\_tests}, \texttt{audio\_bridge\_tests}, \texttt{calibrate\_modes}) built from SpatialStage \texttt{commit bf3927f} (OAR \texttt{3ef592f2}, OBR \texttt{v1.0.0}) at $48\text{ kHz}$ inside the identical OBR \texttt{3OAAmbient} KU100 decoder across eight systems:
+\begin{enumerate}
+  \item \textbf{Dry}: Unprocessed stereo reference.
+  \item \textbf{Virtual 2.0}: Pure $\pm 30^\circ$ virtual studio monitors in OBR (compiled C++20).
+  \item \textbf{Passive Fixed 7.1 Matrix $\to$ OBR}: Classical LTI matrix ($\mathrm{FL}=L, \mathrm{FR}=R, \mathrm{C}=0.5(L+R), \mathrm{SL/RL}=+0.7(L-R), \mathrm{SR/RR}=-0.7(L-R)$, normalized by $1/\sqrt{3.21}$ and level-matched by $-1.39\text{ dB}$ to 7-stereo mean Dry LUFS).
+  \item \textbf{Linear LS-PAE (He et al.~\cite{he2014linear} / Merimaa et al.~\cite{merimaa2007aes}) $\to$ OBR}: Classical academic covariance-domain least-squares primary--ambient extractor implemented in the identical $1024/64$ $2\times$ ZP Hann WOLA filterbank ($40\text{ ms}$ covariance EMA, principal eigenvector primary VBAP across $\mathrm{FL/C/FR}$, ambient across $\mathrm{SL/SR/RL/RR}$, SN3D-normalized and level-matched by $+0.82\text{ dB}$ to 7-stereo mean Dry LUFS).
+  \item \textbf{Eary 7.1 (clean-room ref.) $\to$ OBR}: Clean-room algorithmic reimplementation of Eary's Spatial Expander~\cite{eary2024spatial} inside the identical OBR decoder (compiled C++20, level-matched $-3.27\text{ dB}$), enabling strictly controlled upmixer comparison without external VST3 wrapper differences.
+  \item \textbf{FP12 $7.1\to\text{OBR}$ ($135^\circ$)}: Proposed core mapped via discrete 7.1 VBAP into OBR (compiled C++20).
+  \item \textbf{FP12 3OA $90^\circ$ (\texttt{MusicBalanced} \& \texttt{VideoLowLatency})}: Cinema/directional mode ($\theta_M=30^\circ,\theta_S=58^\circ$, peeling off).
+  \item \textbf{FP12 3OA $135^\circ$ (\texttt{MusicBalanced})}: Default music surround mode ($\theta_M=58^\circ,\theta_S=90^\circ,\theta_R=135^\circ$, $\gamma=0.50$, $2.4^\circ$ rear elevation).
+\end{enumerate}
+
+\paragraph{Corpus Transparency \& Pre-/Post-Limiter Isolation.}
+Our 10-track real-world evaluation corpus (\texttt{01}--\texttt{10}) spans pure mono vocal (\texttt{01\_CafeMaison}), seven commercial and independent stereo masters covering pop, panned rock, warm synth, bright electronic, lossless wide mixes, and wide AI anti-phase production (\texttt{02}--\texttt{08}, reported as $\mathrm{Mean}\pm\mathrm{SD}$), an off-axis spoken narrator (\texttt{09\_UPZhu}), and Pink Floyd's \emph{Money} intro (\texttt{10\_Money}). Because commercial recordings cannot be redistributed under copyright, every non-corpus experiment---HRIR scans, pan ladder, dual-source cinema, pan sweep, comb, 9-tone grit, transient drum burst, diffuse white-noise FR, and C++20 unit suites---is synthesized deterministically inside the self-contained repository script \texttt{paper/scripts/collect\_fp12\_paper\_data.py}. To separate limiter dynamics from upmixer gain cleanly, every corpus track is evaluated twice on the compiled C++20 binary: at nominal $0\text{ dB}$ (post-limiter) and scaled by $-18\text{ dB}$ with $+18\text{ dB}$ restoration (exact pre-limiter). For 3-room generalization and the 9-row ablation study, we use a Python--OBR mirror of FP12 validated against the compiled C++20 pre-limiter binary across all 7 stereo masters to $\le 0.0127\text{ dB}$ in $\mathrm{S/M}_{\mathrm{mid}}$ and $\le 0.0059\text{ dB}$ in $\Delta\mathrm{LUFS}$.
+
+% =============================================================================
+\section{Experimental Results}
+\label{sec:results}
+
+\subsection{10-Track Corpus, Pre-/Post-Limiter Telemetry, and 3-Room Generalization}
+\label{sec:results_corpus}
+
+\begin{table*}[t]
+\centering
+\caption{\textbf{10-Track Real-World Evaluation (Compiled C++20 Binary, OBR \texttt{3OAAmbient}) and 3-Room Generalization.} Top: per-track metrics for \texttt{FP12 3OA $135^\circ$} vs.\ \texttt{Dry} and clean-room \texttt{Eary 7.1}, including exact pre-/post-limiter $\Delta\mathrm{LUFS}$, true-peak rebound ($\mathrm{PreTP}\to\mathrm{PostTP}$), and hard-clipping count (\texttt{Clips}). Middle: 7-stereo (\texttt{02}--\texttt{08}) $\mathrm{Mean}\pm\mathrm{SD}$ across all eight systems plus exact pre-limiter \texttt{FP12}. Bottom: 3-room generalization (Python--OBR mirror validated to $\le 0.0059\text{ dB}$ $\Delta\mathrm{LUFS}$ / $\le 0.0127\text{ dB}$ $\mathrm{S/M}_{\mathrm{mid}}$ vs.\ compiled C++20).}
+\label{tab:corpus}
+\scriptsize
+\setlength{\tabcolsep}{2.8pt}
+\renewcommand{\arraystretch}{1.07}
+\begin{tabular}{@{}l ccc ccc cccc ccc@{}}
+\toprule
+& \multicolumn{3}{c}{\textbf{Dry Input}} & \multicolumn{3}{c}{\textbf{Eary 7.1 (ref.)}} & \multicolumn{4}{c}{\textbf{FP12 3OA $135^\circ$ (Music)}} & \multicolumn{3}{c}{\textbf{FP12 Limiter Telemetry}}\\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}\cmidrule(lr){8-11}\cmidrule(l){12-14}
+\textbf{Track / Aggregate} & $\mathrm{S/M_{m/h}}$ & $\mathrm{IACC}$ & $\mathrm{TP}$ & $\mathrm{S/M_{m/h}}$ & $\mathrm{IACC}$ & $\mathrm{Voc}_{12}$ & $\mathrm{S/M_{m/h}}$ & $\mathrm{IACC}$ & $\mathrm{Voc}_{12}$ & $\Delta_{10\text{--}16}$ & $\Delta\mathrm{LU}_{\text{pre/post}}$ & $\mathrm{TP}_{\text{pre/post}}$ & Clips \\
+\midrule
+\texttt{01 CafeMaison} (Mono) & $-249/-220$ & $1.000$ & $-8.1$ & $-18.7/-18.0$ & $.978$ & $.979$ & $-18.7/-18.0$ & $.978$ & $.979$ & $+5.84$ & $-0.81/-0.81$ & $-8.2/-8.2$ & $0$ \\
+\texttt{02 SophieWorld} (Pop) & $-7.9/-8.0$ & $.706$ & $-3.5$ & $-2.8/-3.2$ & $.394$ & $.825$ & $-2.1/-2.6$ & $.318$ & $.735$ & $+4.30$ & $+0.23/+0.23$ & $-1.0/-1.0$ & $0$ \\
+\texttt{03 Comxxpuda} (Pan)   & $-4.6/-4.5$ & $.499$ & $+0.3$ & $+1.9/+1.0$ & $.219$ & $.657$ & $+0.6/-0.8$ & $.222$ & $.573$ & $+0.47$ & $+0.38/-0.65$ & $+6.3/-1.0$ & $0$ \\
+\texttt{04 DreamReal} (Warm)  & $-7.6/-3.5$ & $.704$ & $-2.9$ & $-1.7/+0.8$ & $.261$ & $.772$ & $-1.3/-0.1$ & $.221$ & $.702$ & $+4.34$ & $-0.40/-0.40$ & $-3.3/-3.3$ & $0$ \\
+\texttt{05 RunwayShow} (Brgt) & $-4.5/-2.8$ & $.642$ & $+0.2$ & $+1.0/+2.1$ & $.353$ & $.697$ & $-0.3/+0.7$ & $.456$ & $.660$ & $+3.75$ & $+0.46/-0.34$ & $+5.3/-1.0$ & $0$ \\
+\texttt{06 WakeUp} (Wide)     & $-0.5/-1.3$ & $.110$ & $+0.2$ & $+4.3/+3.0$ & $.235$ & $.708$ & $+2.7/+1.8$ & $.282$ & $.822$ & $+2.10$ & $+1.00/-1.57$ & $+5.8/-1.0$ & $0$ \\
+\texttt{07 Cosmic} (AntiPh)   & $+1.2/-8.2$ & $.381$ & $-2.9$ & $+6.0/-1.1$ & $.560$ & $.525$ & $+2.0/-4.2$ & $.273$ & $.823$ & $+0.32$ & $+0.09/+0.09$ & $-3.1/-3.1$ & $0$ \\
+\texttt{08 UserPop} (Ref)     & $-3.0/-6.7$ & $.348$ & $-1.9$ & $+2.8/-1.6$ & $.385$ & $.712$ & $+1.8/-2.8$ & $.309$ & $.694$ & $+2.20$ & $+0.79/+0.77$ & $-0.2/-1.0$ & $0$ \\
+\texttt{09 UPZhu} (Narrator)  & $-14.7/-0.7$ & $.926$ & $-3.0$ & $-6.8/+3.1$ & $.695$ & $.912$ & $-7.0/+2.1$ & $.701$ & $.856$ & $+6.08$ & $-1.43/-1.43$ & $-4.8/-4.8$ & $0$ \\
+\texttt{10 Money} (Hard Pan)  & $-1.9/-4.6$ & $.317$ & $-18.9$ & $+1.2/-2.8$ & $.237$ & $.592$ & $+2.2/-1.4$ & $.267$ & $.643$ & $+1.28$ & $+1.96/+1.96$ & $-16.2/-16.2$ & $0$ \\
+\midrule
+\multicolumn{14}{@{}l}{\textbf{7-Stereo Real-Music Summary (Tracks \texttt{02}--\texttt{08}, Compiled C++20 Binary + Academic Baselines, Mean $\pm$ SD):}} \\
+\midrule
+\textbf{System} & \multicolumn{2}{c}{$\mathrm{IACC}_{0.2\text{--}4\text{k}}$} & \multicolumn{2}{c}{$\mathrm{S/M}_{\mathrm{mid}}$ (dB)} & \multicolumn{2}{c}{$\mathrm{S/M}_{\mathrm{hi}}$ (dB)} & \multicolumn{2}{c}{$r_{0.5\text{--}4\text{k}}$} & \multicolumn{2}{c}{$\Delta\mathrm{LUFS}$} & \multicolumn{2}{c}{$\mathrm{VocW} / \mathrm{Voc}_{12}$} & $|{\Delta}_{6\text{--}10}| / |{\Delta}_{10\text{--}16}|$ \\
+\midrule
+Dry Input                           & \multicolumn{2}{c}{$.485 \pm .221$} & \multicolumn{2}{c}{$-3.85 \pm 3.39$} & \multicolumn{2}{c}{$-5.01 \pm 2.69$} & \multicolumn{2}{c}{$+.342 \pm .373$} & \multicolumn{2}{c}{$+0.00 \pm .00$} & \multicolumn{2}{c}{$1.000 / 1.000$} & $0.00 / 0.00$ \\
+Virtual 2.0 ($\pm 30^\circ$)        & \multicolumn{2}{c}{$.562 \pm .157$} & \multicolumn{2}{c}{$-3.13 \pm 3.83$} & \multicolumn{2}{c}{$-4.14 \pm 2.57$} & \multicolumn{2}{c}{$+.161 \pm .411$} & \multicolumn{2}{c}{$-0.40 \pm .97$} & \multicolumn{2}{c}{$.964 / .939$} & $0.50 / 2.24$ \\
+Passive Fixed 7.1 Matrix            & \multicolumn{2}{c}{$.433 \pm .193$} & \multicolumn{2}{c}{$+5.07 \pm 3.00$} & \multicolumn{2}{c}{$+1.02 \pm 2.39$} & \multicolumn{2}{c}{$-.522 \pm .291$} & \multicolumn{2}{c}{$+0.00 \pm .48$} & \multicolumn{2}{c}{$.920 / .858$} & $2.17 / 2.17$ \\
+Linear LS-PAE~\cite{he2014linear}   & \multicolumn{2}{c}{$.368 \pm .132$} & \multicolumn{2}{c}{$-0.92 \pm 2.92$} & \multicolumn{2}{c}{$-3.27 \pm 3.05$} & \multicolumn{2}{c}{$+.010 \pm .370$} & \multicolumn{2}{c}{$-0.00 \pm .35$} & \multicolumn{2}{c}{$.889 / .767$} & $1.44 / 1.87$ \\
+Eary 7.1 (clean-room ref.)          & \multicolumn{2}{c}{$.344 \pm .119$} & \multicolumn{2}{c}{$+1.64 \pm 3.11$} & \multicolumn{2}{c}{$+0.15 \pm 2.19$} & \multicolumn{2}{c}{$-.262 \pm .366$} & \multicolumn{2}{c}{$-0.14 \pm 1.20$} & \multicolumn{2}{c}{$.814 / .699$} & $3.18 / 2.35$ \\
+FP12 $7.1\to\text{OBR}$ ($135^\circ$) & \multicolumn{2}{c}{$.307 \pm .083$} & \multicolumn{2}{c}{$+0.27 \pm 1.91$} & \multicolumn{2}{c}{$-1.29 \pm 2.27$} & \multicolumn{2}{c}{$-.087 \pm .268$} & \multicolumn{2}{c}{$-0.27 \pm .75$} & \multicolumn{2}{c}{$.857 / .725$} & $1.56 / 2.45$ \\
+FP12 3OA $90^\circ$ (Cinema)        & \multicolumn{2}{c}{$.417 \pm .170$} & \multicolumn{2}{c}{$-1.06 \pm 3.67$} & \multicolumn{2}{c}{$-2.13 \pm 2.27$} & \multicolumn{2}{c}{$-.009 \pm .423$} & \multicolumn{2}{c}{$-0.63 \pm .62$} & \multicolumn{2}{c}{$.929 / .860$} & $1.35 / 2.43$ \\
+\textbf{FP12 3OA $135^\circ$ (post-lim)} & \multicolumn{2}{c}{$\mathbf{.297 \pm .080}$} & \multicolumn{2}{c}{$\mathbf{+0.50 \pm 1.80}$} & \multicolumn{2}{c}{$\mathbf{-1.14 \pm 2.14}$} & \multicolumn{2}{c}{$\mathbf{-.104 \pm .255}$} & \multicolumn{2}{c}{$\mathbf{-0.27 \pm .75}$} & \multicolumn{2}{c}{$\mathbf{.847 / .715}$} & $\mathbf{1.60 / 2.50}$ \\
+FP12 3OA $135^\circ$ (pre-limiter)  & \multicolumn{2}{c}{$.298 \pm .080$} & \multicolumn{2}{c}{$+0.56 \pm 1.78$} & \multicolumn{2}{c}{$-1.13 \pm 2.16$} & \multicolumn{2}{c}{$-.110 \pm .261$} & \multicolumn{2}{c}{$+0.37 \pm .46$} & \multicolumn{2}{c}{$.849 / .718$} & $1.58 / 2.56$ \\
+\midrule
+\multicolumn{14}{@{}l}{\textbf{3-Room Generalization (FP12 3OA $135^\circ$, Pre-Limiter Mirror Validated to $\le 0.0059\text{ dB}$ $\Delta\mathrm{LUFS}$, Tracks \texttt{02}--\texttt{08}):}} \\
+\midrule
+\textbf{OBR Room} $(\theta_S^\star,\theta_R^\star)$ & \multicolumn{2}{c}{$\mathrm{IACC}_{0.2\text{--}4\text{k}}$} & \multicolumn{2}{c}{$\mathrm{S/M}_{\mathrm{mid}}$ (dB)} & \multicolumn{2}{c}{$\mathrm{S/M}_{\mathrm{hi}}$ (dB)} & \multicolumn{2}{c}{$\mathrm{Voc}_{12}$} & \multicolumn{2}{c}{$\Delta\mathrm{LUFS}$ (pre)} & \multicolumn{2}{c}{$|{\Delta}_{6\text{--}10}|$ (dB)} & $|{\Delta}_{10\text{--}16}|$ (dB) \\
+\midrule
+\texttt{Ambient} $(58^\circ, 120^\circ)$     & \multicolumn{2}{c}{$.298 \pm .080$} & \multicolumn{2}{c}{$+0.57 \pm 1.78$} & \multicolumn{2}{c}{$-1.13 \pm 2.16$} & \multicolumn{2}{c}{$.718 \pm .087$} & \multicolumn{2}{c}{$+0.37 \pm .46$} & \multicolumn{2}{c}{$1.59$} & $2.56$ \\
+\texttt{Direct} $(58^\circ, 122^\circ)$      & \multicolumn{2}{c}{$.296 \pm .076$} & \multicolumn{2}{c}{$+0.55 \pm 1.83$} & \multicolumn{2}{c}{$-1.09 \pm 2.24$} & \multicolumn{2}{c}{$.769 \pm .102$} & \multicolumn{2}{c}{$+0.39 \pm .46$} & \multicolumn{2}{c}{$1.72$} & $2.68$ \\
+\texttt{Reverberant} $(61^\circ, 120^\circ)$ & \multicolumn{2}{c}{$.292 \pm .085$} & \multicolumn{2}{c}{$+0.38 \pm 1.52$} & \multicolumn{2}{c}{$-1.08 \pm 1.80$} & \multicolumn{2}{c}{$.657 \pm .081$} & \multicolumn{2}{c}{$+0.66 \pm .37$} & \multicolumn{2}{c}{$1.93$} & $1.37$ \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+Table~\ref{tab:corpus} summarizes the 10-track corpus, exact pre-/post-limiter telemetry, and 3-room generalization:
+\begin{itemize}
+  \item \textbf{Spatial Envelopment vs.\ Vocal \& Spectral Discipline (\texttt{02}--\texttt{08})}: \texttt{FP12 3OA $135^\circ$} achieves the lowest (widest) ISO~3382 $\mathrm{IACC}$ across all eight evaluated systems ($0.297\pm 0.080$ vs.\ clean-room Eary~7.1 $0.344\pm 0.119$, academic Linear LS-PAE $0.368\pm 0.132$, Passive~7.1 $0.433\pm 0.193$, and Dry $0.485\pm 0.221$), with $42\%$ lower $\mathrm{S/M}_{\mathrm{mid}}$ cross-track standard deviation than clean-room Eary ($1.80$ vs.\ $3.11\text{ dB}$). Clean-room Eary produces higher raw $\mathrm{S/M}_{\mathrm{mid}}$ ($+1.64$ vs.\ $+0.50\text{ dB}$) primarily by over-amplifying outer diffuse ambience and injecting anti-phase inversion on wide/anti-phase tracks (\texttt{07\_Cosmic}: Eary $\mathrm{Voc}_{12}$ collapses to $0.525$ with $\mathrm{IACC}=0.560$, whereas FP12 maintains $\mathrm{Voc}_{12}=0.823$ and $\mathrm{IACC}=0.273$). Removing $W_{\text{DF}}$ damping halves $6\text{--}10\text{ kHz}$ deviation relative to clean-room Eary ($1.60$ vs.\ $3.18\text{ dB}$), while leaving $10\text{--}16\text{ kHz}$ deviation ($2.50\text{ dB}$) comparable to \texttt{Virtual 2.0} ($2.24\text{ dB}$) and \texttt{Eary 7.1} ($2.35\text{ dB}$) due to OBR's native KU100 frontal contour (evident on pure mono \texttt{01\_CafeMaison}, where every renderer shares $+4.27\text{ to }+5.85\text{ dB}$ and FP12 preserves $\mathrm{Voc}_{12}=0.979$, $\mathrm{IACC}=0.978$).
+  \item \textbf{Pre- vs.\ Post-Limiter Separation}: On streaming-normalized tracks ($\le -15\text{ LUFS}$: \texttt{01}, \texttt{02}, \texttt{04}, \texttt{07}, \texttt{09}, \texttt{10}), pre- and post-limiter loudness are identical to $0.00\text{ dB}$ ($\mathrm{GR}\approx 0\text{ dB}$). On loud mastered tracks ($-6.25\text{ to }-9.80\text{ LUFS}$: \texttt{03}, \texttt{05}, \texttt{06}), spatial phase dispersion rebounds true peaks to $+5.31\text{ to }+6.31\text{ dBTP}$, explaining the gap between pre-limiter $\Delta\mathrm{LUFS}=+0.37\pm 0.46$ and post-limiter $-0.27\pm 0.75$. Critically, the $2.0\text{ ms}$ Q28 lookahead limiter holds every peak cleanly to $-1.02\text{ dBTP}$ with \textbf{zero hard-clipped samples across all 10 tracks} (eliminating $1{,}733$ hard-clamp hits observed under the legacy $1.0\text{ ms}$ IIR limiter).
+  \item \textbf{Off-Axis Narrator (\texttt{09\_UPZhu}) \& Hard-Pan Rear Wrap (\texttt{10\_Money})}: On loop-stabilized \texttt{09\_UPZhu} (Dry $1\text{--}4\text{ kHz}$ ILD $+1.81\text{ dB}$), \texttt{FP12 $90^\circ$} (Cinema/Voice mode, peeling disabled) stabilizes ILD at $+1.28\text{ dB}$ (\texttt{Video} $+1.19\text{ dB}$, vs.\ Eary $+3.24\text{ dB}$); at $135^\circ$ (Music mode), quadratic peeling raises $1\text{--}4\text{ kHz}$ ILD to $+3.96\text{ dB}$ while keeping midband ILD at $+0.69\text{ dB}$ and $\mathrm{ITD}=0\,\mu\text{s}$ (vs.\ Eary $+1.14\text{ dB}/+42\,\mu\text{s}$). On Pink Floyd's \emph{Money} Hard-R/Hard-L bursts, \texttt{FP12 $90^\circ$} focuses onto the $58^\circ$ peak anchor at $-13.27/+12.78\text{ dB}$ ($-646/+688\,\mu\text{s}$), whereas \texttt{FP12 $135^\circ$} wraps behind the head onto $\pm 135^\circ$ at $-8.60/+8.28\text{ dB}$ ($-438/+479\,\mu\text{s}$), delivering rear-surround perception versus \texttt{Passive Matrix}'s collapsed $-2.71/+3.37\text{ dB}$ and \texttt{Linear LS-PAE}'s front-confined $\pm 30^\circ$ ITD ($-250/+313\,\mu\text{s}$).
+  \item \textbf{3-Room Generalization}: Across \texttt{Ambient}, \texttt{Direct}, and \texttt{Reverberant}, self-derived $\theta_S^\star$ and $60\text{ Hz}$ frontal gains maintain consistent $\mathrm{IACC}$ ($0.292\text{--}0.298$) and pre-limiter loudness ($+0.37\text{ to }+0.66\text{ LUFS}$) with zero per-room retuning.
+\end{itemize}
+
+\subsection{Single-Source Pan Ladder: \texorpdfstring{$90^\circ$}{90 deg} Cinema vs.\ \texorpdfstring{$135^\circ$}{135 deg} Music}
+\label{sec:results_pan}
+
+\begin{figure*}[t]
+\centering
+\begin{tikzpicture}
+  % Left panel: ILD_hi
+  \begin{axis}[
+    name=axP1,
+    width=0.45\textwidth,
+    height=4.45cm,
+    xlabel={Input Stereo Pan Ratio (dB)},
+    ylabel={Rendered $\mathrm{ILD}_{\mathrm{hi}}$ (3--10 kHz, dB)},
+    ylabel style={font=\scriptsize},
+    xlabel style={font=\scriptsize},
+    tick label style={font=\scriptsize},
+    xmin=0, xmax=6,
+    xtick={0,1,2,3,4,5,6},
+    xticklabels={0,+0.5,+1.5,+3.1,+6,+12,Hard L},
+    ymin=-0.5, ymax=16.5,
+    grid=major,
+    grid style={dashed,gray!25},
+    title={\footnotesize\bfseries (a) High-Band Directional Separation ($\mathrm{ILD}_{\mathrm{hi}}$)},
+    title style={yshift=17pt},
+    legend to name=panLegend,
+    legend columns=6,
+    legend style={font=\tiny,draw=gray!35,fill=white,inner sep=1.8pt,/tikz/every even column/.style={column sep=4pt}}
+  ]
+    \addplot[cBlue,very thick,mark=*,mark size=1.5pt] table[x=idx,y=fp12_90m_ild_h] {data/pan_ladder_fp12.dat};
+    \addlegendentry{FP12 $90^\circ$}
+    \addplot[cTeal,very thick,mark=square*,mark size=1.4pt] table[x=idx,y=fp12_135_ild_h] {data/pan_ladder_fp12.dat};
+    \addlegendentry{FP12 $135^\circ$}
+    \addplot[cRed,thick,dashed,mark=triangle*,mark size=1.6pt] table[x=idx,y=eary71_ild_h] {data/pan_ladder_fp12.dat};
+    \addlegendentry{Eary 7.1 (ref.)}
+    \addplot[cOrange,thick,densely dotted,mark=pentagon*,mark size=1.5pt] table[x=idx,y=lspae_ild_h] {data/pan_ladder_fp12.dat};
+    \addlegendentry{Linear LS-PAE}
+    \addplot[cGray,thick,dotted,mark=diamond*,mark size=1.4pt] table[x=idx,y=virt20_ild_h] {data/pan_ladder_fp12.dat};
+    \addlegendentry{Virtual 2.0}
+    \addplot[cPurple,thick,dashdotted,mark=x,mark size=1.9pt] table[x=idx,y=passive_mat_ild_h] {data/pan_ladder_fp12.dat};
+    \addlegendentry{Passive 7.1}
+    \node[font=\tiny\bfseries,color=cBlue,fill=white,fill opacity=0.88,inner sep=1pt,anchor=east] at (axis cs:5.25,15.3) {$58^\circ$: $+14.1\text{ dB}$};
+    \draw[-{Latex[length=1.4mm]},cBlue,thin] (axis cs:5.27,15.25) -- (axis cs:5.94,14.18);
+    \node[font=\tiny\bfseries,color=cTeal,fill=white,fill opacity=0.90,inner sep=1pt,anchor=east] at (axis cs:3.25,14.2) {$+6\text{ dB}$: $+13.2\text{ dB}$};
+    \draw[-{Latex[length=1.4mm]},cTeal,thin] (axis cs:3.27,14.1) -- (axis cs:3.94,13.26);
+    \node[font=\tiny\bfseries,color=cTeal,fill=white,fill opacity=0.90,inner sep=1pt,anchor=north east] at (axis cs:5.85,5.3) {$135^\circ$ rear wrap};
+    \draw[-{Latex[length=1.4mm]},cTeal,thin] (axis cs:5.62,5.35) -- (axis cs:5.97,7.40);
+  \end{axis}
+
+  % Right panel: ITD
+  \begin{axis}[
+    name=axP2,
+    at={($(axP1.south east)+(1.45cm,0)$)}, anchor=south west,
+    width=0.45\textwidth,
+    height=4.45cm,
+    xlabel={Input Stereo Pan Ratio (dB)},
+    ylabel={Rendered $\mathrm{ITD}$ (0.2--1.5 kHz, $\mu\text{s}$)},
+    ylabel style={font=\scriptsize},
+    xlabel style={font=\scriptsize},
+    tick label style={font=\scriptsize},
+    xmin=0, xmax=6,
+    xtick={0,1,2,3,4,5,6},
+    xticklabels={0,+0.5,+1.5,+3.1,+6,+12,Hard L},
+    ymin=-20, ymax=810,
+    grid=major,
+    grid style={dashed,gray!25},
+    title={\footnotesize\bfseries (b) Interaural Time Delay Trajectory ($\mathrm{ITD}$)},
+    title style={yshift=17pt}
+  ]
+    \addplot[cBlue,very thick,mark=*,mark size=1.5pt] table[x=idx,y=fp12_90m_itd] {data/pan_ladder_fp12.dat};
+    \addplot[cTeal,very thick,mark=square*,mark size=1.4pt] table[x=idx,y=fp12_135_itd] {data/pan_ladder_fp12.dat};
+    \addplot[cRed,thick,dashed,mark=triangle*,mark size=1.6pt] table[x=idx,y=eary71_itd] {data/pan_ladder_fp12.dat};
+    \addplot[cOrange,thick,densely dotted,mark=pentagon*,mark size=1.5pt] table[x=idx,y=lspae_itd] {data/pan_ladder_fp12.dat};
+    \addplot[cGray,thick,dotted,mark=diamond*,mark size=1.4pt] table[x=idx,y=virt20_itd] {data/pan_ladder_fp12.dat};
+    \addplot[cPurple,thick,dashdotted,mark=x,mark size=1.9pt] table[x=idx,y=passive_mat_itd] {data/pan_ladder_fp12.dat};
+    \node[font=\tiny\bfseries,color=cTeal,fill=white,fill opacity=0.90,inner sep=1pt,anchor=south east] at (axis cs:4.15,745) {$+6\text{ dB}$: $+729\,\mu\text{s}$};
+    \node[font=\tiny\bfseries,color=cBlue,fill=white,fill opacity=0.90,inner sep=1pt,anchor=south east] at (axis cs:5.95,705) {$90^\circ$: $+688\,\mu\text{s}$};
+  \end{axis}
+  \node[anchor=south] at ($(axP1.north east)!0.5!(axP2.north west)+(0,0.03cm)$) {\pgfplotslegendfromname{panLegend}};
+\end{tikzpicture}
+\caption{\textbf{Single-source directional localization ladder ($0\text{ dB}\to\text{Hard L}$, compiled C++20 binary + academic baselines).} \texttt{FP12 $90^\circ$} provides a strictly monotonic trajectory peaking at the $58^\circ$ anchor ($+14.08\text{ dB}$, $+688\,\mu\text{s}$). \texttt{FP12 $135^\circ$} suppresses micro-pan jitter at $+0.5/+1.5\text{ dB}$ ($+0.01/+0.84\text{ dB}$ vs.\ Eary $+0.41/+1.72\text{ dB}$), then matches/surpasses Eary at $+3.1/+6/+12\text{ dB}$ ($+5.23/+13.16/+11.54\text{ dB}$, $+229/+729/+688\,\mu\text{s}$) while nearly tripling Linear LS-PAE's $+6\text{ dB}$ separation ($+4.48\text{ dB}/+104\,\mu\text{s}$), before wrapping hard-panned bursts cleanly onto the $135^\circ$ rear surround.}
+\label{fig:pan_ladder}
+\end{figure*}
+
+Figure~\ref{fig:pan_ladder} reveals the sharp contrast between FP12, clean-room Eary~7.1, and classical Linear LS-PAE on coherent pink-shaped noise pans:
+\begin{itemize}
+  \item \textbf{$90^\circ$ Cinema Mode}: Strictly monotonic across all 7 pan points in both $\mathrm{ILD}_{\mathrm{hi}}$ ($-0.02 \to +0.63 \to +1.97 \to +4.23 \to +7.98 \to +12.16 \to +14.08\text{ dB}$) and $\mathrm{ITD}$ ($0 \to +21 \to +42 \to +104 \to +208 \to +458 \to +688\,\mu\text{s}$), with \texttt{VideoLowLatency} matching \texttt{MusicBalanced} to within $0.01\text{ dB}$.
+  \item \textbf{$135^\circ$ Music Mode}: Quadratic center peeling suppresses near-center micro-pan pull ($+0.5\text{ dB} \to +0.01\text{ dB}$, $+1.5\text{ dB} \to +0.84\text{ dB}$, half of Eary's $+1.72\text{ dB}$), while unleashing bold musical separation across $+3.1\text{ to }+12\text{ dB}$ ($+5.23/+13.16/+11.54\text{ dB}$, peaking at $+729\,\mu\text{s}$ ITD---surpassing Eary's $+12.28\text{ dB}/+646\,\mu\text{s}$ and nearly tripling Linear LS-PAE's $+4.48\text{ dB}/+104\,\mu\text{s}$), before wrapping Hard-L cleanly behind the listener at $135^\circ$.
+\end{itemize}
+
+\subsection{9-Row Single-Module Ablation Study}
+\label{sec:results_ablation}
+
+\begin{table*}[t]
+\centering
+\caption{\textbf{9-Row Single-Module Ablation Study (OBR \texttt{3OAAmbient}, Verified Pre-Limiter FP12 Mirror + Classical Baselines).} Row~1 is full \texttt{FP12 3OA $135^\circ$}; bold values in Rows~2--9 mark the primary failure mode exposed when each pillar is disabled: diffuse $1\text{--}2\text{ kHz}$ crater ($\mathrm{SM}_{12}$), mid-pan collapse ($\mathrm{Pan}_{+6}$), dual-source dialogue pull ($\mathrm{DlgB}$), outer diffuse noise inflation ($\mathrm{DiffEx}$), wide-stereo sub-bass drop ($\mathrm{WBass}$, $45\text{--}75$ vs.\ $110\text{--}180\text{ Hz}$ PSD), or music ambience loudness drift ($\mathrm{AmbSp}$, $0\text{--}150\%$ on \texttt{03\_Comxxpuda}).}
+\label{tab:ablation}
+\scriptsize
+\setlength{\tabcolsep}{2.9pt}
+\renewcommand{\arraystretch}{1.07}
+\begin{tabular}{@{}l cccc cccccc@{}}
+\toprule
+& \multicolumn{4}{c}{\textbf{7-Stereo Mean (\texttt{02}--\texttt{08})}} & \textbf{Pan $+6$} & \textbf{Dual} & \textbf{Diffuse} & \textbf{Diffuse} & \textbf{Wide} & \textbf{Amb $0\text{--}150\%$}\\
+\cmidrule(lr){2-5}\cmidrule(lr){6-6}\cmidrule(lr){7-7}\cmidrule(lr){8-8}\cmidrule(lr){9-9}\cmidrule(lr){10-10}\cmidrule(l){11-11}
+\textbf{Configuration} & $\mathrm{IACC}$ & $\mathrm{S/M_m}$ & $\mathrm{S/M_h}$ & $\mathrm{Voc}_{12}$ & $\mathrm{ILD}_{\mathrm{hi}}$ & $\mathrm{DlgB}$ & $\mathrm{DiffEx}$ & $\mathrm{SM}_{12}$ & $\mathrm{WBass}$ & $\mathrm{AmbSp}$ \\
+\midrule
+\textbf{1. Full SpatialStage (FP12)} & $\mathbf{.298}$ & $\mathbf{+0.57}$ & $\mathbf{-1.13}$ & $\mathbf{.718}$ & $\mathbf{+13.17}$ & $\mathbf{+0.11}$ & $\mathbf{+0.17}$ & $\mathbf{-0.93}$ & $\mathbf{-0.66}$ & $\mathbf{0.43}$ \\
+2. w/o $58^\circ{+}90^\circ$ Dual-Anchor Diffuse & $.304$ & $+0.28$ & $-1.34$ & $.719$ & $+13.17$ & $+0.36$ & $+0.46$ & $\mathbf{-2.18}$ & $-0.64$ & $0.45$ \\
+3. w/o Quadratic Center Peeling & $\mathbf{.324}$ & $\mathbf{-0.00}$ & $\mathbf{-1.73}$ & $.782$ & $\mathbf{+7.11}$ & $-0.49$ & $-0.07$ & $-0.71$ & $-0.66$ & $0.35$ \\
+4. w/o Gram--Schmidt Basis ($\beta=0$) & $.315$ & $+0.20$ & $-1.56$ & $.708$ & $+13.17$ & $\mathbf{+1.28}$ & $+0.11$ & $-1.05$ & $-0.65$ & $0.40$ \\
+5. w/o SN3D Norm (Euclidean $0.25$) & $.301$ & $+0.32$ & $-1.30$ & $.721$ & $+13.17$ & $+0.23$ & $\mathbf{+1.05}$ & $-1.18$ & $-1.31$ & $0.91$ \\
+6. w/o $<80\text{ Hz}$ $c{=}0.15$ (100 Mono) & $.300$ & $+0.55$ & $-1.13$ & $.718$ & $+13.17$ & $+0.11$ & $+0.17$ & $-0.93$ & $\mathbf{-1.70}$ & $0.40$ \\
+7. w/o Equal-Loudness Ambience Gate & $.298$ & $+0.57$ & $-1.13$ & $.718$ & $+13.17$ & $+0.11$ & $+0.17$ & $-0.93$ & $-0.66$ & $\mathbf{3.86}$ \\
+8. Linear LS-PAE~\cite{he2014linear} $\to$ OBR & $\mathbf{.368}$ & $\mathbf{-0.92}$ & $\mathbf{-3.27}$ & $.767$ & $\mathbf{+4.48}$ & $-0.45$ & $-0.75$ & $+0.39$ & $+1.10$ & --- \\
+9. Passive Fixed 7.1 Matrix $\to$ OBR & $\mathbf{.433}$ & $+5.07$ & $+1.02$ & $.858$ & $\mathbf{+2.75}$ & $-0.06$ & $\mathbf{+2.84}$ & $+8.22$ & $-0.57$ & --- \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+Table~\ref{tab:ablation} verifies the causal necessity of every single pillar in FP12:
+\begin{enumerate}
+  \item \textbf{$58^\circ{+}90^\circ$ Dual-Anchor Diffuse Fill (Row~2)}: Collapsing diffuse energy onto $90^\circ$ alone drops diffuse $1\text{--}2\text{ kHz}$ $\mathrm{S/M}$ from $-0.93$ to $-2.18\text{ dB}$ ($-1.25\text{ dB}$ crater), narrows 7-stereo $\mathrm{S/M}$ ($+0.57\to+0.28\text{ dB}$), and triples dialogue bias ($+0.11\to+0.36\text{ dB}$).
+  \item \textbf{Quadratic Center Peeling (Row~3)}: Setting $\mathrm{strip}=0$ collapses $+6\text{ dB}$ pan separation by $-6.06\text{ dB}$ ($+13.17\to+7.11\text{ dB}$) and narrows 7-stereo $\mathrm{IACC}$ ($0.298\to 0.324$).
+  \item \textbf{Gram--Schmidt Unilateral Basis (Row~4)}: Setting $\beta_{L/R}=0$ causes dual-source simultaneous dialogue bias to surge $11.6\times$ ($+0.11\to +1.28\text{ dB}$) while narrowing 7-stereo $\mathrm{IACC}$ ($0.298\to 0.315$).
+  \item \textbf{SN3D Acoustic-Power Normalization (Row~5)}: Reverting to Euclidean $0.25\sum y_q^2$ inflates pure diffuse outer-noise loudness relative to mono by $+0.88\text{ dB}$ ($+0.17\to +1.05\text{ dB}$) and doubles ambience drift ($0.43\to 0.91\text{ LUFS}$).
+  \item \textbf{$<80\text{ Hz}$ $c=0.15$ Stereo Sub-Bass Bypass (Row~6)}: Reverting to $100\text{ Hz}$ mono sub-bass drops wide-stereo $45\text{--}75\text{ Hz}$ energy by $-1.04\text{ dB}$ ($-0.66\to -1.70\text{ dB}$) and eliminates sub-bass width.
+  \item \textbf{Foreground-Gated Equal-Loudness Ambience (Row~7)}: Disabling~\eqref{eq:amb_eqloud} inflates $0\text{--}150\%$ real-music loudness drift $9.0\times$ ($0.43\to 3.86\text{ LUFS}$).
+\end{enumerate}
+
+\subsection{Pilot Double-Blind Paired-Comparison Subjective Study}
+\label{sec:results_pilot}
+
+\begin{table}[t]
+\centering
+\caption{\textbf{$N=1$ Pilot Double-Blind Paired-Comparison Study (50 Balanced Round-Robin Trials, Sennheiser HD~490 Pro, $0.00\text{ dB}$ 7-Track LUFS-Matched).} Exact $5\times 5$ head-to-head W--L matrix (row vs.\ column), order-independent Bradley--Terry Elo~\cite{bradley1952rank}, one-sided exact binomial $p$ vs.\ $50\%$, and separation-focused subset (Trials 20--28). Position check: A won $25$, B won $25$ ($50.0\%/50.0\%$).}
+\label{tab:pilot_elo}
+\scriptsize
+\setlength{\tabcolsep}{1.8pt}
+\renewcommand{\arraystretch}{1.08}
+\begin{tabular}{@{}l ccccc ccc c@{}}
+\toprule
+\textbf{Candidate} & \textbf{FP12*} & \textbf{E-M} & \textbf{11.4} & \textbf{Eary} & \textbf{B23} & \textbf{W--L} & \textbf{Elo} & $p$ & \textbf{Sep} \\
+\midrule
+\textbf{FP12* (B23-Max)} & --- & $4\text{--}1$ & $3\text{--}2$ & $5\text{--}0$ & $4\text{--}1$ & $\mathbf{16\text{--}4}$ & $\mathbf{1698}$ & $\mathbf{.0059}$ & $\mathbf{4\text{--}0}$ \\
+Eary-Max (clean)         & $1\text{--}4$ & --- & $5\text{--}0$ & $4\text{--}1$ & $2\text{--}3$ & $12\text{--}8$ & $1559$ & $.2517$ & $3\text{--}1$ \\
+FP11.4 (Phase C)         & $2\text{--}3$ & $0\text{--}5$ & --- & $2\text{--}3$ & $4\text{--}1$ & $8\text{--}12$ & $1435$ & $.8684$ & $0\text{--}3$ \\
+Eary 7.1 (ref.)          & $0\text{--}5$ & $1\text{--}4$ & $3\text{--}2$ & --- & $3\text{--}2$ & $7\text{--}13$ & $1404$ & $.9423$ & $1\text{--}3$ \\
+B23-3m ($90^\circ$)      & $1\text{--}4$ & $3\text{--}2$ & $1\text{--}4$ & $2\text{--}3$ & --- & $7\text{--}13$ & $1404$ & $.9423$ & $1\text{--}2$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+To validate whether the architectural shift from covariance-matrix L{\"o}wdin (FP11.4) to phase-preserving dual-anchor peeling (FP12) translates into real listening preference, an experienced listener ($N=1$, author) completed 50 balanced round-robin double-blind A/B trials inside the live application on Sennheiser HD~490 Pro headphones (5 trials per unordered pair across 5 candidates matched to $0.00\text{ dB}$ mean LUFS over the 7-track stereo corpus, with 50/50 A/B label randomization and the spatial radar hidden to eliminate visual cueing). Trials 1--19 and 29--50 evaluated diverse indie, pop, rock, and electronic tracks for overall preference; Trials 20--28 specifically targeted separation-critical passages.
+
+As shown in Table~\ref{tab:pilot_elo}, \texttt{Best23-Max} (the direct predecessor promoted verbatim with Gram--Schmidt vocal-bleed protection into \texttt{FP12}) finished first across all three trial segments with $16\text{--}4$ ($80.0\%$, Bradley--Terry Elo $1698.3$, exact one-sided binomial $p=0.0059$), sweeping clean-room \texttt{Eary 7.1} $5\text{--}0$, defeating \texttt{Best23-3m} (single $90^\circ$ diffuse anchor) $4\text{--}1$, and scoring $4\text{--}0$ on separation-focused passages where legacy \texttt{FP11.4} scored $0\text{--}3$. We explicitly treat this as an $N=1$ pilot validation rather than a population-level listening test; multi-listener ITU-R BS.1534 MUSHRA evaluation~\cite{itur_bs1534} remains planned future work (Section~\ref{sec:limitations}).
+
+\subsection{Diffuse Neutrality, Equal-Loudness Ambience, Cinema, Grit, and Transients}
+\label{sec:results_probes}
+
+\begin{figure*}[t]
+\centering
+\begin{tikzpicture}
+  % Left Panel (a): Pure Diffuse White-Noise 8-Band Neutrality
+  \begin{axis}[
+    name=axD1,
+    width=0.45\textwidth,
+    height=4.4cm,
+    xlabel={Frequency Band (Hz)},
+    ylabel={Mid-Aligned Response vs.\ Dry (dB)},
+    ylabel style={font=\scriptsize},
+    xlabel style={font=\scriptsize},
+    tick label style={font=\scriptsize},
+    xmin=0.65, xmax=8.35,
+    xtick={1,2,3,4,5,6,7,8},
+    xticklabels={30--80,100--300,300--1k,1--2k,2--4k,4--6k,6--10k,10--16k},
+    x tick label style={rotate=20,anchor=east,font=\tiny},
+    ymin=-6.9, ymax=2.9,
+    grid=major,
+    grid style={dashed,gray!25},
+    title={\footnotesize\bfseries (a) Pure Diffuse White-Noise 8-Band Neutrality},
+    title style={yshift=20pt},
+    legend style={font=\tiny,at={(0.5,1.02)},anchor=south,legend columns=3,draw=gray!35,fill=white,inner sep=1.3pt}
+  ]
+    \draw[cGray,thin,dashed] (axis cs:0.65,0) -- (axis cs:8.35,0);
+    \addplot[cBlue,very thick,mark=*,mark size=1.4pt] table[x=band_idx,y=fp12_135] {data/diffuse_fr_fp12.dat};
+    \addlegendentry{FP12 3OA $135^\circ$}
+    \addplot[cTeal,thick,mark=square*,mark size=1.2pt] table[x=band_idx,y=fp12_71] {data/diffuse_fr_fp12.dat};
+    \addlegendentry{FP12 7.1 (OBR)}
+    \addplot[cRed,thick,dashed,mark=triangle*,mark size=1.5pt] table[x=band_idx,y=eary71] {data/diffuse_fr_fp12.dat};
+    \addlegendentry{Eary 7.1 (ref.)}
+    \addplot[cOrange,thick,densely dotted,mark=pentagon*,mark size=1.4pt] table[x=band_idx,y=ls_pae] {data/diffuse_fr_fp12.dat};
+    \addlegendentry{Linear LS-PAE}
+    \addplot[cGray,thick,dotted,mark=diamond*,mark size=1.3pt] table[x=band_idx,y=virt20] {data/diffuse_fr_fp12.dat};
+    \addlegendentry{Virtual 2.0}
+    \addplot[cPurple,thick,dashdotted,mark=x,mark size=1.7pt] table[x=band_idx,y=passive_mat] {data/diffuse_fr_fp12.dat};
+    \addlegendentry{Passive 7.1}
+  \end{axis}
+
+  % Right Panel (b): Foreground-Gated Ambience Equal-Loudness (Music vs Pure Diffuse Noise)
+  \begin{axis}[
+    name=axD2,
+    at={($(axD1.south east)+(1.55cm,0)$)}, anchor=south west,
+    width=0.44\textwidth,
+    height=4.4cm,
+    xlabel={Ambience Control Setting (\%)},
+    ylabel={$\Delta\mathrm{LUFS}$ vs.\ Nominal ($100\%,135^\circ$)},
+    ylabel style={font=\scriptsize},
+    xlabel style={font=\scriptsize},
+    tick label style={font=\scriptsize},
+    xmin=-8, xmax=158,
+    xtick={0,50,100,125,150},
+    ymin=-6.0, ymax=2.4,
+    grid=major,
+    grid style={dashed,gray!25},
+    title={\footnotesize\bfseries (b) Foreground-Gated Equal-Loudness Ambience},
+    title style={yshift=20pt},
+    legend style={font=\tiny,at={(0.5,1.02)},anchor=south,legend columns=2,draw=gray!35,fill=white,inner sep=1.3pt}
+  ]
+    \draw[cGray,thin,dashed] (axis cs:-8,0) -- (axis cs:158,0);
+    \addplot[cBlue,very thick,mark=*,mark size=1.5pt] table[x=amb_pct,y=d135] {data/ambience_stretch_grid_fp12.dat};
+    \addlegendentry{Music $135^\circ$ (span $0.40\text{ LUFS}$)}
+    \addplot[cTeal,thick,dashed,mark=square*,mark size=1.4pt] table[x=amb_pct,y=d90] {data/ambience_stretch_grid_fp12.dat};
+    \addlegendentry{Music $90^\circ$ (span $0.23\text{ LUFS}$)}
+    \addplot[cOrange,thick,dotted,mark=triangle*,mark size=1.6pt] table[x=amb_pct,y=d30] {data/ambience_stretch_grid_fp12.dat};
+    \addlegendentry{Music $30^\circ$ (span $0.17\text{ LUFS}$)}
+    \addplot[cRed,very thick,dashdotted,mark=diamond*,mark size=1.6pt] table[x=amb_pct,y=d_diffnoise135] {data/ambience_stretch_grid_fp12.dat};
+    \addlegendentry{Pure Diffuse Noise ($-5.33 / +1.82\text{ dB}$)}
+    \node[font=\tiny\bfseries,color=cRed,fill=white,fill opacity=0.90,inner sep=1pt,anchor=west] at (axis cs:10,-5.25) {Noise suppressed $-5.33\text{ dB}$};
+  \end{axis}
+\end{tikzpicture}
+\caption{\textbf{Broadband diffuse neutrality and foreground-gated equal-loudness ambience (compiled C++20 binary).} \textbf{(a)} 8-band pure uncorrelated white-noise frequency response aligned to $0.3\text{--}6\text{ kHz}$: \texttt{FP12 3OA $135^\circ$} tracks natural KU100 balance across $100\text{ Hz--}10\text{ kHz}$ ($[-1.14,+0.95]\text{ dB}$) and raises $30\text{--}80\text{ Hz}$ wide sub-bass $+3.1\text{ dB}$ over Passive 7.1 ($-3.35$ vs.\ $-6.47\text{ dB}$). \textbf{(b)} Hermite foreground gate~\eqref{eq:amb_eqloud} locks real-music (\texttt{03\_Comxxpuda}) loudness within $0.40\text{ LUFS}$ across $0\text{--}150\%$ ambience ($0.23\text{ LUFS}$ at $90^\circ$), while retaining $-5.33\text{ dB}$ suppression / $+1.82\text{ dB}$ lift on pure diffuse noise.}
+\label{fig:diffuse_grid}
+\end{figure*}
+
+Figure~\ref{fig:diffuse_grid} confirms both FP12's broadband diffuse neutrality (Fig.~\ref{fig:diffuse_grid}(a)) and its dual-regime foreground-gated ambience control (Fig.~\ref{fig:diffuse_grid}(b)): on real stereo music (\texttt{03\_Comxxpuda}), sweeping ambience from $0\%$ to $150\%$ changes loudness by only $0.40\text{ LUFS}$ at $135^\circ$ ($0.23\text{ LUFS}$ at $90^\circ$; $0.41\text{ LUFS}$ on the multi-genre \texttt{calibrate\_modes} suite), whereas on pure uncorrelated diffuse noise ($r_{\text{fg}}\to 0$) the slider retains full $-5.33\text{ dB}$ to $+1.82\text{ dB}$ noise control.
+
+\begin{table*}[t]
+\centering
+\caption{\textbf{Dual-Source Cinema, Dynamic Pan Sweep, Comb Ripple, 9-Tone Intermodulation Grit, and Transient Drum-Attack Preservation (Compiled C++20 Binary + Academic Baselines).} $\mathrm{Mono}_{\mathrm{hi}}$ passes when $\mathrm{MaxRev} < 0.4\text{ dB}$. Note that STFT delays are algorithmic delays (plus $2.0\text{ ms}$ limiter lookahead); full Windows virtual-cable end-to-end latency is discussed in Section~\ref{sec:limitations}.}
+\label{tab:cinema_grit}
+\scriptsize
+\setlength{\tabcolsep}{2.5pt}
+\renewcommand{\arraystretch}{1.07}
+\begin{tabular}{@{}l cc cc cc cc cc ccc@{}}
+\toprule
+& \multicolumn{2}{c}{\textbf{Dual: Half-L}} & \multicolumn{2}{c}{\textbf{Dual: Hard-L}} & \multicolumn{2}{c}{\textbf{Pan Sweep}} & \multicolumn{2}{c}{\textbf{Comb}} & \multicolumn{2}{c}{\textbf{9-Tone Grit}} & \multicolumn{3}{c}{\textbf{Transient Burst (0.3 ms)}} \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}\cmidrule(lr){6-7}\cmidrule(lr){8-9}\cmidrule(lr){10-11}\cmidrule(l){12-14}
+\textbf{System (STFT Delay)} & Foot & DlgB & Foot & DlgB & Mono & Rev & $\mathrm{Voc}_{12}$ & $\mathrm{CombM}$ & $\mathrm{Spur}$ & $\mathrm{HiGrit}$ & $\mathrm{PreRing}$ & $\Delta\mathrm{Cr}$ & $\mathrm{Onset}_{5}$ \\
+\midrule
+Dry Input ($0\text{ ms}$)             & --- & --- & --- & --- & --- & --- & $.883$ & $0.66/.15$ & $-117.4$ & $-128.6$ & $-249.4$ & $+0.00$ & $+0.00$ \\
+Virtual 2.0 ($0\text{ ms}$)           & $+5.21$ & $-0.03$ & $+11.15$ & $-0.04$ & Yes & $-2.11$ & $.842$ & $3.59/.67$ & $-117.2$ & $-126.3$ & $-39.6$ & $+0.27$ & $-0.31$ \\
+Passive 7.1 ($0\text{ ms}$)           & $+3.39$ & $-0.03$ & $+2.97$ & $-0.06$ & --- & --- & $.833$ & $3.25/.62$ & $-116.8$ & $-127.8$ & $-39.5$ & $-0.42$ & $-0.77$ \\
+Linear LS-PAE ($20.0\text{ ms}$)      & $+2.25$ & $-0.22$ & $+3.71$ & $-0.45$ & Yes & $-1.71$ & $.829$ & $3.27/.65$ & $-111.0$ & $-121.9$ & $-38.6$ & $-0.03$ & $+0.26$ \\
+Eary 7.1 ref.\ ($20.7\text{ ms}$)     & $+6.87$ & $+0.35$ & $+8.72$ & $-0.13$ & No & $+1.62$ & $.742$ & $4.89/.79$ & $\mathbf{-34.8}$ & $\mathbf{-39.1}$ & $-38.3$ & $+0.05$ & $\mathbf{-3.56}$ \\
+\midrule
+FP12 7.1$\to$OBR ($20.0\text{ ms}$)   & $+6.00$ & $+0.14$ & $+11.45$ & $+0.03$ & No & $+1.09$ & $.715$ & $4.40/.74$ & $\mathbf{-78.6}$ & $\mathbf{-114.2}$ & $-41.5$ & $-1.07$ & $+0.99$ \\
+\textbf{FP12 3OA $135^\circ$ ($20.0\text{ ms}$)} & $+6.68$ & $+0.13$ & $\mathbf{+11.97}$ & $\mathbf{+0.03}$ & No$^\dagger$ & $+1.27$ & $.700$ & $4.28/.74$ & $\mathbf{-78.7}$ & $\mathbf{-113.8}$ & $\mathbf{-41.5}$ & $-1.02$ & $\mathbf{+1.04}$ \\
+\textbf{FP12 3OA $90^\circ$ Mus ($20.0\text{ ms}$)} & $+4.98$ & $\mathbf{+0.01}$ & $+10.75$ & $-0.39$ & \textbf{Yes} & $\mathbf{-2.20}$ & $.829$ & $\mathbf{3.38/.63}$ & $\mathbf{-83.2}$ & $\mathbf{-115.5}$ & $-41.2$ & $\mathbf{-0.35}$ & $+0.86$ \\
+\textbf{FP12 3OA $90^\circ$ Vid ($9.33\text{ ms}$)} & $+4.86$ & $-0.06$ & $+10.87$ & $-0.52$ & \textbf{Yes} & $\mathbf{-2.18}$ & $.830$ & $3.44/.63$ & $\mathbf{-59.3}$ & $\mathbf{-89.3}$ & $-40.8$ & $-0.41$ & $+0.75$ \\
+\bottomrule
+\multicolumn{14}{@{}l}{\tiny $^\dagger$Expected rear-wrap ILD rebound as hard-panned sources pass from the $58^\circ$ lateral peak ($+13.2\text{ dB}$) onto the $135^\circ$ rear surround ($+7.6\text{ dB}$); $90^\circ$ cinema mode is strictly monotonic.}
+\end{tabular}
+\end{table*}
+
+Table~\ref{tab:cinema_grit} quantifies cinema overlap, dynamic panning, comb ripple, intermodulation grit, and transient preservation:
+\begin{itemize}
+  \item \textbf{Dual-Source Cinema \& Pan Sweep}: On simultaneous center dialogue + Hard-L footstep, \texttt{FP12 3OA $135^\circ$} separates the footstep by $+11.97\text{ dB}$ (vs.\ Eary $+8.72\text{ dB}$, LS-PAE $+3.71\text{ dB}$, Passive~7.1 $+2.97\text{ dB}$) while anchoring dialogue to $+0.03\text{ dB}$ bias; \texttt{FP12 $90^\circ$} provides strict sweep monotonicity ($\mathrm{MaxRev}=-2.20/-2.18\text{ dB}$ in Music/Video) and $+0.01\text{ dB}$ Half-L dialogue bias.
+  \item \textbf{Comb Ripple \& 9-Tone Intermodulation Grit}: \texttt{FP12} cuts comb ripple below clean-room Eary in every mode ($3.38\text{ dB}$ at $90^\circ$, $4.28\text{ dB}$ at $135^\circ$ vs.\ Eary $4.89\text{ dB}$) and achieves $-78.7\text{ to }-83.2\text{ dB}$ broadband ($-113.8\text{ to }-115.5\text{ dB}$ $>4\text{ kHz}$) 9-tone purity---$+43.9\text{ dB}$ cleaner broadband and $+74.7\text{ dB}$ cleaner above $4\text{ kHz}$ than Eary ($-34.8/-39.1\text{ dB}$), while \texttt{VideoLowLatency} ($9.33\text{ ms}$) maintains $-59.3/-89.3\text{ dB}$.
+  \item \textbf{Transient Attack \& Pre-Ringing Preservation}: On sharp $0.3\text{ ms}$-attack percussive bursts, \texttt{FP12}'s active-bin cold-start guard and $3\text{ ms}$ gain EMA keep pre-ringing at $-41.5\text{ dB}$ ($-40.8\text{ dB}$ in Video mode, lower than OBR's native $-39.6\text{ dB}$ Virtual 2.0 IR floor and clean-room Eary's $-38.3\text{ dB}$) while preserving full $0\text{--}5\text{ ms}$ onset punch ($+0.75\text{ to }+1.04\text{ dB}$, whereas Eary attenuates initial drum attacks by $-3.56\text{ dB}$).
+\end{itemize}
+
+\subsection{Real-Time Load and Deterministic C++20 Verification}
+\label{sec:results_rt}
+
+\begin{table}[t]
+\centering
+\caption{\textbf{Reproducibility Environment, Real-Time Load, and Deterministic C++20 Test Suite (\texttt{commit bf3927f}).}}
+\label{tab:rt_repro}
+\scriptsize
+\setlength{\tabcolsep}{2.9pt}
+\renewcommand{\arraystretch}{1.07}
+\begin{tabularx}{\columnwidth}{@{}lL@{}}
+\toprule
+\textbf{Category} & \textbf{Verified Specification / Measurement} \\
+\midrule
+\textbf{Hardware / OS} & Intel Core Ultra 9 275HX (24C/24T), 31.43~GiB RAM, Windows~11 x64 (build 26300); MSVC C++20 Ninja Release (\texttt{/O2 /Ob2 /arch:AVX2}); OAR \texttt{3ef592f2} (OBR \texttt{v1.0.0}). \\
+\textbf{RT CPU \& Safety} & \textbf{$7.37\pm 0.19\%$} of 1 core (3 runs: $7.19\%, 7.35\%, 7.56\%$; $-10.6\%$ vs.\ FP11.3's $8.24\%$), \textbf{0} RT heap allocs, \textbf{0} NaN/Inf across $480{,}000$ samples. \\
+\textbf{DSP Delays} & STFT: $448$ ($9.33\text{ ms}$), $960$ ($20.00\text{ ms}$), $1920$ ($40.00\text{ ms}$) samples @ $48\text{ kHz}$, plus exact $96$-sample ($2.00\text{ ms}$) Q28 limiter lookahead (exact unity impulse verified). \\
+\midrule
+\textbf{\texttt{dsp\_tests}} & \textbf{15/15 PASS}: 3OA SH err $=0.00$; phase-sweep span $4.30\text{ dB}$ ($<5.0$), max $10^\circ$ step $1.40\text{ dB}$ ($<1.5$); 3-room \& $96\text{ kHz}$ $80\text{ Hz}$ mono crossover notch $\le 0.33\text{ dB}$, Hard-L $60\text{ Hz}$ ILD $+9.07\text{ dB}$ ($c{=}0.15$ guard); 48k/96k HRIR anchor parity; $90^\circ$ monotonic ILD ($-0.01\to 11.77\text{ dB}$); dual-source bias $+0.00\text{ dB}$ ($90^\circ$) / $+0.94\text{ dB}$ ($135^\circ$); ambience $0\%=-5.63\text{ dB}$ / $150\%=+1.92\text{ dB}$ on diffuse noise; Native 5.1/7.1 BS.775 bypass \& dry LFE ($0.00\text{ dB}$ 3-room parity); $2.0\text{ ms}$ Q28 limiter $0$ clamp hits on $+8\text{ dBFS}$ $f_s/4$ transients. \\
+\textbf{\texttt{calibrate\_modes}} & $30^\circ\to 135^\circ$ stretch span $=0.32\text{ LUFS}$ (3OA) / $0.11\text{ LUFS}$ (7.1); ambience $0\text{--}150\%$ music span $=0.41\text{ LUFS}$; Native 7.1 3-room parity $=0.00\text{ dB}$. \\
+\textbf{\texttt{audio\_bridge}} & \textbf{8/8 PASS}: ASRC drift lock $\pm 200\text{ ppm}$ ($\text{err}=0.62/5.15\text{ ppm}$); Home Theater 7.1 isolation \& exact $10.00\text{ dB}$ LFE AVR trim; SEH \texttt{AppRouter} self-probe \& registry scrub; Blue/Green 8-slot config migration. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Table~\ref{tab:rt_repro} summarizes the complete build environment and deterministic verification: all 15 DSP tests, all 8 audio-bridge tests, and all 5 GUI smoke pages pass with zero RT heap allocations at $7.37\pm 0.19\%$ of a single desktop CPU core.
+
+% =============================================================================
+\section{Limitations and Future Work}
+\label{sec:limitations}
+
+An honest engineering assessment identifies four concrete limitations that define the next development phase:
+\begin{enumerate}
+  \item \textbf{Complex Cross-Covariance Imaginary-Part Blind Spot}: Like most stereo-panning PAE engines, Eq.~\eqref{eq:cov_wiener} tracks only the real cross-spectrum $\operatorname{Re}(X_L X_R^*)$. On spaced-microphone recordings (e.g., AB stereo pairs or Decca Tree orchestral captures) containing fixed inter-channel arrival delays $\Delta t$, $\operatorname{Re}(X_L X_R^*)$ oscillates as $\cos(2\pi f\Delta t)$ across frequency, potentially splitting one acoustic instrument between center and side bands. Naively substituting complex magnitude $|\hat{S}_{LR}|$ fails on anti-phase mixes and collapses intended Haas ($5\text{--}25\text{ ms}$) widening effects; future work will investigate group-delay coherence gating restricted to natural head-width delays ($|\Delta t|<1\text{ ms}$).
+  \item \textbf{Algorithmic vs.\ System End-to-End Latency}: While \texttt{VideoLowLatency} achieves $9.33\text{ ms}$ STFT delay ($+2.0\text{ ms}$ limiter lookahead), Windows virtual-audio-cable loopback capture requires a conservative SPSC ring-buffer target ($\ge 1056\text{ frames}\approx 22\text{ ms}$ in \texttt{wasapi\_bridge.cpp}) plus driver periods, placing total system end-to-end latency around $35\text{--}55\text{ ms}$ (reported explicitly in the diagnostic panel). Achieving true esports latency ($<20\text{ ms}$ end-to-end) requires low-jitter short-buffer WASAPI tuning rather than shrinking the STFT window below $9.33\text{ ms}$.
+  \item \textbf{Non-Individualized KU100 HRTFs \& 2.0 Underdetermined Ceiling}: Fixed KU100 HRIRs cannot match every listener's pinna geometry, and two-channel mixtures impose an information-theoretic ceiling when vocals and instruments overlap densely. Planned Phase~2 extensions include custom \texttt{.sofa} personalized HRTF loading (with envelope/group-delay ITD estimation replacing waveform cross-correlation to eliminate local single-peak jumps), $3\text{OA}$ Wigner-D head tracking, an independent decorrelated \texttt{.4} height dome, and optional music-only causal streaming AI vocal/stem separation.
+  \item \textbf{Pilot Subjective Sample Size}: The 50-trial blind study in Section~\ref{sec:results_pilot} provides controlled $N=1$ evidence on one open-back reference headphone; multi-listener ITU-R BS.1534 MUSHRA validation~\cite{itur_bs1534} across multiple headphones and classical/live recordings is needed to generalize statistical preference claims.
+\end{enumerate}
+
+% =============================================================================
+\section{Conclusion}
+\label{sec:conclusion}
+
+We have presented \textbf{SpatialStage FP12} (\texttt{commit bf3927f}), a phase-preserving stereo-to-Ambisonics upmixer co-designed with AOMedia/Google OBR's Neumann KU100 3OA HRIR manifolds. By replacing heavy ERB-smeared covariance matrices with $C^1$ anti-phase-guarded center extraction, rear-arc-gated quadratic peeling, a per-bin Gram--Schmidt / Wiener orthogonal unilateral basis, a Pythagorean three-anchor sweep pairing $58^\circ{+}90^\circ$ dual-anchor diffuse fill with $135^\circ$ hard-pan rear wrap, exact $7\times 7$ SN3D acoustic-power conservation, foreground-gated equal-loudness ambience control, phase-aligned $<80\text{ Hz}$ $c=0.15$ stereo sub-bass bypass, and a $2.0\text{ ms}$ Q28 zero-overshoot true-peak limiter, FP12 achieves the widest real-music envelopment across all eight evaluated systems ($\mathrm{IACC}=0.297$), halves $6\text{--}10\text{ kHz}$ spectral deviation ($1.60\text{ dB}$), delivers zero hard clipping on loud masters, maintains $+43.9\text{ dB}$ lower modulation grit and cleaner drum transients than subtractive baselines, wins a 50-trial double-blind pilot ($16\text{--}4$, BT-Elo $1698.3$, $p=0.0059$), and executes at $7.37\%$ of a single desktop CPU core with zero real-time heap allocations.
+
+\section*{Acknowledgments}
+The SpatialStage project is authored and maintained by \texttt{lambdacdm}. AI coding and research assistants were utilized during mathematical prototyping, adversarial code auditing, and benchmark script automation; all DSP architecture decisions, perceptual listening judgments, and final repository releases were directed and verified by the human author.
+
+{\footnotesize
+\setlength{\bibsep}{1.2pt plus 0.3pt}
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+}
+
+\end{document}
