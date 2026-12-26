@@ -77,6 +77,7 @@ void EqBank::initLoudnessGrid() noexcept {
 void EqBank::prepare(double sampleRate) {
     sampleRate_ = std::clamp(sampleRate, 22050.0, 384000.0);
     preampAlpha_ = 1.0f - std::exp(-1.0f / static_cast<float>(std::max(1.0, sampleRate_ * 0.010)));
+    coeffAlpha_  = 1.0 - std::exp(-1.0 / std::max(1.0, sampleRate_ * 0.008));
     initLoudnessGrid();
     lastParamHash_ = 0;
     hashValid_ = false;
@@ -87,15 +88,53 @@ void EqBank::reset() noexcept {
     for (auto& ch : state_) {
         for (auto& s : ch) s.reset();
     }
+    for (auto& c : sections_) {
+        c.cG = c.g;
+        c.cK = c.k;
+        c.m0 = c.tM0;
+        c.m1 = c.tM1;
+        c.m2 = c.tM2;
+        if (c.active && c.cG > 0.0) {
+            c.a1 = 1.0 / (1.0 + c.cG * (c.cG + c.cK));
+            c.a2 = c.cG * c.a1;
+            c.a3 = c.cG * c.a2;
+            c.running = true;
+        } else {
+            c.a1 = c.a2 = c.a3 = 0.0;
+            c.running = false;
+        }
+        c.settled = true;
+    }
+    anyRunning_ = anyActive_;
+    allSettled_ = true;
     smoothPreamp_ = enabled_ ? autoPreampGain_ : 1.0f;
 }
 
-void EqBank::makeSvf(SvfCoeffs& c, int type, float freqHz, float gainDb, float q) const noexcept {
-    // Defensive NaN/Inf/domain guard (C++ std::clamp(NaN, lo, hi) returns NaN and would permanently latch SVF!)
-    if (!std::isfinite(freqHz) || !std::isfinite(gainDb) || !std::isfinite(q) || freqHz <= 0.0f || q <= 0.0f) {
-        c.active = false;
+void EqBank::makeSvfUnityTarget(SvfCoeffs& c, bool snap) const noexcept {
+    c.active = false;
+    c.gainDb = 0.0f;
+    c.tM0 = 1.0;
+    c.tM1 = 0.0;
+    c.tM2 = 0.0;
+    if (snap || !c.running || c.cG <= 0.0) {
+        c.running = false;
+        c.settled = true;
         c.a1 = c.a2 = c.a3 = 0.0;
         c.m0 = 1.0; c.m1 = 0.0; c.m2 = 0.0;
+        c.g = 0.0; c.k = 1.0;
+        c.cG = 0.0; c.cK = 1.0;
+    } else {
+        // Hold current cG/cK while smoothly gliding m0/m1/m2 -> (1, 0, 0) (zero 0-dB crossing click!)
+        c.g = c.cG;
+        c.k = c.cK;
+        c.settled = false;
+    }
+}
+
+void EqBank::makeSvf(SvfCoeffs& c, int type, float freqHz, float gainDb, float q, bool snap) const noexcept {
+    // Defensive NaN/Inf/domain guard (C++ std::clamp(NaN, lo, hi) returns NaN and would permanently latch SVF!)
+    if (!std::isfinite(freqHz) || !std::isfinite(gainDb) || !std::isfinite(q) || freqHz <= 0.0f || q <= 0.0f) {
+        makeSvfUnityTarget(c, true);
         return;
     }
     c.type = type;
@@ -104,52 +143,72 @@ void EqBank::makeSvf(SvfCoeffs& c, int type, float freqHz, float gainDb, float q
     c.q = std::clamp(q, 0.25f, 16.0f);
 
     if (std::abs(c.gainDb) < 0.02f) {
-        c.active = false;
-        c.a1 = c.a2 = c.a3 = 0.0;
-        c.m0 = 1.0; c.m1 = 0.0; c.m2 = 0.0;
+        makeSvfUnityTarget(c, snap);
         return;
     }
 
+    const bool wasRunning = c.running && c.cG > 0.0;
     c.active = true;
     const double A = std::pow(10.0, static_cast<double>(c.gainDb) / 40.0);
     const double gBase = std::tan(kPi * static_cast<double>(c.freqHz) / sampleRate_);
 
     if (type == 0) {
         // Bell / Peaking (Cytomic TPT SVF)
-        const double g = gBase;
-        const double k = 1.0 / (static_cast<double>(c.q) * A);
-        c.g = g;
-        c.k = k;
-        c.a1 = 1.0 / (1.0 + g * (g + k));
-        c.a2 = g * c.a1;
-        c.a3 = g * c.a2;
-        c.m0 = 1.0;
-        c.m1 = k * (A * A - 1.0);
-        c.m2 = 0.0;
+        c.g = gBase;
+        c.k = 1.0 / (static_cast<double>(c.q) * A);
+        c.tM0 = 1.0;
+        c.tM1 = c.k * (A * A - 1.0);
+        c.tM2 = 0.0;
     } else if (type == 1) {
         // Low Shelf
-        const double g = gBase / std::sqrt(A);
-        const double k = 1.0 / static_cast<double>(c.q);
-        c.g = g;
-        c.k = k;
-        c.a1 = 1.0 / (1.0 + g * (g + k));
-        c.a2 = g * c.a1;
-        c.a3 = g * c.a2;
-        c.m0 = 1.0;
-        c.m1 = k * (A - 1.0);
-        c.m2 = A * A - 1.0;
+        c.g = gBase / std::sqrt(A);
+        c.k = 1.0 / static_cast<double>(c.q);
+        c.tM0 = 1.0;
+        c.tM1 = c.k * (A - 1.0);
+        c.tM2 = A * A - 1.0;
     } else {
         // High Shelf
-        const double g = gBase * std::sqrt(A);
-        const double k = 1.0 / static_cast<double>(c.q);
-        c.g = g;
-        c.k = k;
-        c.a1 = 1.0 / (1.0 + g * (g + k));
-        c.a2 = g * c.a1;
-        c.a3 = g * c.a2;
-        c.m0 = A * A;
-        c.m1 = k * (1.0 - A) * A;
-        c.m2 = 1.0 - A * A;
+        c.g = gBase * std::sqrt(A);
+        c.k = 1.0 / static_cast<double>(c.q);
+        c.tM0 = A * A;
+        c.tM1 = c.k * (1.0 - A) * A;
+        c.tM2 = 1.0 - A * A;
+    }
+
+    if (snap || !wasRunning) {
+        // Brand-new or snapped band: start cleanly at target g/k (and if turning on live from idle,
+        // glide m0/m1/m2 from unity (1,0,0) -> target over ~8 ms so zero click!)
+        c.cG = c.g;
+        c.cK = c.k;
+        c.a1 = 1.0 / (1.0 + c.cG * (c.cG + c.cK));
+        c.a2 = c.cG * c.a1;
+        c.a3 = c.cG * c.a2;
+        if (snap) {
+            c.m0 = c.tM0;
+            c.m1 = c.tM1;
+            c.m2 = c.tM2;
+            c.settled = true;
+        } else {
+            c.m0 = 1.0;
+            c.m1 = 0.0;
+            c.m2 = 0.0;
+            c.settled = false;
+        }
+        c.running = true;
+    } else {
+        c.running = true;
+        c.settled = (std::abs(c.cG - c.g) < 1e-7 * std::max(c.g, 1e-6) &&
+                     std::abs(c.cK - c.k) < 1e-6 &&
+                     std::abs(c.m0 - c.tM0) < 1e-6 &&
+                     std::abs(c.m1 - c.tM1) < 1e-6 &&
+                     std::abs(c.m2 - c.tM2) < 1e-6);
+        if (c.settled) {
+            c.cG = c.g; c.cK = c.k;
+            c.m0 = c.tM0; c.m1 = c.tM1; c.m2 = c.tM2;
+            c.a1 = 1.0 / (1.0 + c.cG * (c.cG + c.cK));
+            c.a2 = c.cG * c.a1;
+            c.a3 = c.cG * c.a2;
+        }
     }
 }
 
@@ -166,8 +225,8 @@ double EqBank::evalMagSqAtTanHalf(double tanHalf) const noexcept {
         const double dIm = c.g * c.k * om;
         const double dMag2 = dRe * dRe + dIm * dIm;
         if (dMag2 < 1e-24) continue;
-        const double nRe = c.m0 * dRe + c.m2 * g2;
-        const double nIm = c.m0 * dIm + c.m1 * c.g * om;
+        const double nRe = c.tM0 * dRe + c.tM2 * g2;
+        const double nIm = c.tM0 * dIm + c.tM1 * c.g * om;
         totalMag2 *= std::max((nRe * nRe + nIm * nIm) / dMag2, 1e-12);
     }
     return totalMag2;
@@ -235,9 +294,9 @@ void EqBank::computeHpCalLoudnessPreamp(float userPreampDb) noexcept {
     // realistic curves (HD 490 Pro, XM5, etc.) stay within +-0.2 dB LUFS while extreme +7..+12 dB
     // bass/treble boosts never cause audible limiter pumping!
     constexpr float kMaxAutoNetPeakDb = 3.0f;
-    float autoLoudDb = std::clamp(-gLoudDb, -9.0f, 4.0f);
+    float autoLoudDb = std::clamp(-gLoudDb, -24.0f, 4.0f);
     autoLoudDb = std::min(autoLoudDb, kMaxAutoNetPeakDb - maxPeakDb);
-    autoLoudDb = std::clamp(autoLoudDb, -12.0f, 4.0f);
+    autoLoudDb = std::clamp(autoLoudDb, -24.0f, 4.0f);
 
     autoBasePreampDb_ = autoLoudDb;
     autoPreampDb_ = std::clamp(autoBasePreampDb_ + safeUser, -24.0f, 12.0f);
@@ -280,6 +339,8 @@ float EqBank::updateFromParams(const SpatialParams& params) noexcept {
     numActive_ = 0;
     anyActive_ = false;
     if (!enabled_) {
+        anyRunning_ = false;
+        allSettled_ = true;
         autoBasePreampDb_ = 0.0f;
         autoPreampDb_ = 0.0f;
         autoPreampGain_ = 1.0f;
@@ -299,13 +360,13 @@ float EqBank::updateFromParams(const SpatialParams& params) noexcept {
             if (b.freqHz > 5000.0f && gUse > 0.0f && qUse > 2.5f) {
                 qUse = 2.5f;
             }
-            makeSvf(sections_[static_cast<size_t>(idx++)], b.type, b.freqHz, gUse, qUse);
+            makeSvf(sections_[static_cast<size_t>(idx++)], b.type, b.freqHz, gUse, qUse, !wasEnabled);
         }
     } else {
         // 10-band octave Graphic EQ (Q = 1.41)
         for (int i = 0; i < kNumGraphicEqBands && idx < kMaxSections - 2; ++i) {
             makeSvf(sections_[static_cast<size_t>(idx++)], 0, kGraphicEqFreqs[i],
-                    params.graphicGainsDb[i] * strength, 1.41f);
+                    params.graphicGainsDb[i] * strength, 1.41f, !wasEnabled);
         }
     }
 
@@ -313,13 +374,17 @@ float EqBank::updateFromParams(const SpatialParams& params) noexcept {
     // +-0.02 dB never flaps numActive_ or resets graphic/PEQ SVF states (zero click!), and
     // scaled linearly by eqStrength to match gui_radar.cpp preview exactly.
     if (idx + 2 <= kMaxSections) {
-        makeSvf(sections_[static_cast<size_t>(idx++)], 1, 105.0f, params.bassShelfDb * strength, 0.707f);
-        makeSvf(sections_[static_cast<size_t>(idx++)], 2, 5000.0f, params.trebleShelfDb * strength, 0.707f);
+        makeSvf(sections_[static_cast<size_t>(idx++)], 1, 105.0f, params.bassShelfDb * strength, 0.707f, !wasEnabled);
+        makeSvf(sections_[static_cast<size_t>(idx++)], 2, 5000.0f, params.trebleShelfDb * strength, 0.707f, !wasEnabled);
     }
 
     numActive_ = idx;
+    anyRunning_ = false;
+    allSettled_ = true;
     for (int s = 0; s < numActive_; ++s) {
         if (sections_[static_cast<size_t>(s)].active) anyActive_ = true;
+        if (sections_[static_cast<size_t>(s)].running) anyRunning_ = true;
+        if (!sections_[static_cast<size_t>(s)].settled) allSettled_ = false;
     }
     if (!wasEnabled || numActive_ != prevNumActive) {
         for (auto& ch : state_) {
@@ -327,7 +392,7 @@ float EqBank::updateFromParams(const SpatialParams& params) noexcept {
         }
     } else {
         for (int s = 0; s < numActive_; ++s) {
-            if (!prevSecActive[s] && sections_[static_cast<size_t>(s)].active) {
+            if (!prevSecActive[s] && sections_[static_cast<size_t>(s)].active && !sections_[static_cast<size_t>(s)].running) {
                 for (auto& ch : state_) ch[static_cast<size_t>(s)].reset();
             }
         }
@@ -358,24 +423,37 @@ float EqBank::updateFromHpCalParams(const SpatialParams& params, bool effectiveE
     }
 
     if (hashValid_ && h == lastParamHash_) {
-        if (snapPreamp) smoothPreamp_ = enabled_ ? autoPreampGain_ : 1.0f;
+        if (snapPreamp) {
+            smoothPreamp_ = enabled_ ? autoPreampGain_ : 1.0f;
+            for (int s = 0; s < numActive_; ++s) {
+                auto& c = sections_[static_cast<size_t>(s)];
+                c.cG = c.g; c.cK = c.k;
+                c.m0 = c.tM0; c.m1 = c.tM1; c.m2 = c.tM2;
+                c.running = c.active && (c.cG > 0.0);
+                c.settled = true;
+                if (c.running) {
+                    c.a1 = 1.0 / (1.0 + c.cG * (c.cG + c.cK));
+                    c.a2 = c.cG * c.a1;
+                    c.a3 = c.cG * c.a2;
+                }
+            }
+            anyRunning_ = anyActive_;
+            allSettled_ = true;
+        }
         return autoPreampDb_;
     }
     const bool wasEnabled = enabled_;
-    const int prevNumActive = numActive_;
-    bool prevSecActive[kMaxSections] = {};
-    for (int s = 0; s < prevNumActive && s < kMaxSections; ++s) {
-        prevSecActive[s] = sections_[static_cast<size_t>(s)].active;
-    }
     lastParamHash_ = h;
     hashValid_ = true;
 
     enabled_ = effectiveEnabled;
-    numActive_ = 0;
     anyActive_ = false;
     // Allow zero-band identity models (e.g. HD 650) to still honor non-zero user Preamp!
     if (!enabled_ || (nClamped == 0 && std::abs(safeUserPre) <= 0.01f)) {
         enabled_ = false;
+        numActive_ = 0;
+        anyRunning_ = false;
+        allSettled_ = true;
         autoBasePreampDb_ = 0.0f;
         autoPreampDb_ = 0.0f;
         autoPreampGain_ = 1.0f;
@@ -383,28 +461,33 @@ float EqBank::updateFromHpCalParams(const SpatialParams& params, bool effectiveE
         return 0.0f;
     }
 
-    const float strength = std::isfinite(params.hpCalEqStrength) ? std::clamp(params.hpCalEqStrength, 0.0f, 1.0f) : 0.65f;
-    int idx = 0;
-    for (int i = 0; i < nClamped && idx < kMaxSections; ++i) {
-        const auto& b = params.hpCalPeq[i];
-        if (!b.enabled) continue;
-        // Preserve authentic AutoEq Q (up to 16.0 in makeSvf) without clamping HF driver-dip fills!
-        makeSvf(sections_[static_cast<size_t>(idx++)], b.type, b.freqHz, b.gainDb * strength, b.q);
+    const float strength = std::isfinite(params.hpCalEqStrength) ? std::clamp(params.hpCalEqStrength, 0.0f, 1.0f) : 1.0f;
+    const bool hardSnap = snapPreamp || !wasEnabled;
+    // Fixed 1:1 slot mapping [0..kMaxCustomPeqBands-1]: NEVER compact disabled bands or wipe untouched SVFs!
+    numActive_ = kMaxCustomPeqBands;
+    anyRunning_ = false;
+    allSettled_ = true;
+    for (int i = 0; i < kMaxCustomPeqBands; ++i) {
+        auto& dst = sections_[static_cast<size_t>(i)];
+        const bool prevRun = dst.running;
+        if (i < nClamped && params.hpCalPeq[i].enabled) {
+            const auto& b = params.hpCalPeq[i];
+            // Preserve authentic AutoEq / Pro-Q band Q without hidden HF clamping!
+            makeSvf(dst, b.type, b.freqHz, b.gainDb * strength, b.q, hardSnap);
+            if (!prevRun && dst.running) {
+                for (auto& ch : state_) ch[static_cast<size_t>(i)].reset();
+            }
+        } else {
+            makeSvfUnityTarget(dst, hardSnap);
+        }
+        if (dst.active) anyActive_ = true;
+        if (dst.running) anyRunning_ = true;
+        if (!dst.settled) allSettled_ = false;
     }
 
-    numActive_ = idx;
-    for (int s = 0; s < numActive_; ++s) {
-        if (sections_[static_cast<size_t>(s)].active) anyActive_ = true;
-    }
-    if (!wasEnabled || numActive_ != prevNumActive) {
+    if (hardSnap) {
         for (auto& ch : state_) {
             for (auto& s : ch) s.reset();
-        }
-    } else {
-        for (int s = 0; s < numActive_; ++s) {
-            if (!prevSecActive[s] && sections_[static_cast<size_t>(s)].active) {
-                for (auto& ch : state_) ch[static_cast<size_t>(s)].reset();
-            }
         }
     }
     computeHpCalLoudnessPreamp(safeUserPre);
@@ -457,7 +540,7 @@ void EqBank::process(float* const* chBufs, int numCh, int numSamples) noexcept {
     const float targetPre = autoPreampGain_;
 
     // Gain-only fast path (e.g. flat 10-band Custom EQ or HD 650 0-band identity with user Preamp!)
-    if (!anyActive_) {
+    if (!anyRunning_) {
         if (std::abs(targetPre - 1.0f) < 1e-6f && std::abs(smoothPreamp_ - 1.0f) < 1e-6f) {
             smoothPreamp_ = 1.0f;
             return;
@@ -472,13 +555,64 @@ void EqBank::process(float* const* chBufs, int numCh, int numSamples) noexcept {
         return;
     }
 
+    if (allSettled_) {
+        // Steady-state zero-overhead path (0% extra CPU!)
+        for (int i = 0; i < numSamples; ++i) {
+            smoothPreamp_ += preampAlpha_ * (targetPre - smoothPreamp_);
+            for (int ch = 0; ch < nCh; ++ch) {
+                double v0 = static_cast<double>(chBufs[ch][i]) * static_cast<double>(smoothPreamp_);
+                for (int s = 0; s < numActive_; ++s) {
+                    const auto& c = sections_[static_cast<size_t>(s)];
+                    if (!c.running) continue;
+                    auto& st = state_[static_cast<size_t>(ch)][static_cast<size_t>(s)];
+                    const double v3 = v0 - st.ic2eq;
+                    const double v1 = c.a1 * st.ic1eq + c.a2 * v3;
+                    const double v2 = st.ic2eq + c.a2 * st.ic1eq + c.a3 * v3;
+                    st.ic1eq = 2.0 * v1 - st.ic1eq;
+                    st.ic2eq = 2.0 * v2 - st.ic2eq;
+                    v0 = c.m0 * v0 + c.m1 * v1 + c.m2 * v2;
+                }
+                chBufs[ch][i] = static_cast<float>(v0);
+            }
+        }
+        return;
+    }
+
+    // Active Pro-Q drag / fade smoothing path: per-block geometric g multiplier (0 exp() in inner loop!)
+    double gMul[kMaxSections];
+    const double alphaBlk = 1.0 - std::pow(1.0 - coeffAlpha_, static_cast<double>(std::max(numSamples, 1)));
+    const double invN = 1.0 / static_cast<double>(std::max(numSamples, 1));
+    for (int s = 0; s < numActive_; ++s) {
+        const auto& c = sections_[static_cast<size_t>(s)];
+        if (!c.running || c.settled || c.cG <= 0.0 || c.g <= 0.0 || std::abs(c.cG - c.g) < 1e-8) {
+            gMul[s] = 1.0;
+        } else {
+            const double logCur = std::log(c.cG);
+            const double logTgt = std::log(c.g);
+            const double gNext = std::exp(logCur + alphaBlk * (logTgt - logCur));
+            gMul[s] = std::pow(gNext / c.cG, invN);
+        }
+    }
+
     for (int i = 0; i < numSamples; ++i) {
         smoothPreamp_ += preampAlpha_ * (targetPre - smoothPreamp_);
+        for (int s = 0; s < numActive_; ++s) {
+            auto& c = sections_[static_cast<size_t>(s)];
+            if (!c.running || c.settled) continue;
+            c.cG *= gMul[s];
+            c.cK += coeffAlpha_ * (c.k - c.cK);
+            c.m0 += coeffAlpha_ * (c.tM0 - c.m0);
+            c.m1 += coeffAlpha_ * (c.tM1 - c.m1);
+            c.m2 += coeffAlpha_ * (c.tM2 - c.m2);
+            c.a1 = 1.0 / (1.0 + c.cG * (c.cG + c.cK));
+            c.a2 = c.cG * c.a1;
+            c.a3 = c.cG * c.a2;
+        }
         for (int ch = 0; ch < nCh; ++ch) {
             double v0 = static_cast<double>(chBufs[ch][i]) * static_cast<double>(smoothPreamp_);
             for (int s = 0; s < numActive_; ++s) {
                 const auto& c = sections_[static_cast<size_t>(s)];
-                if (!c.active) continue;
+                if (!c.running) continue;
                 auto& st = state_[static_cast<size_t>(ch)][static_cast<size_t>(s)];
                 const double v3 = v0 - st.ic2eq;
                 const double v1 = c.a1 * st.ic1eq + c.a2 * v3;
@@ -490,6 +624,39 @@ void EqBank::process(float* const* chBufs, int numCh, int numSamples) noexcept {
             chBufs[ch][i] = static_cast<float>(v0);
         }
     }
+
+    // Check convergence at block end -> cleanly retire unity-faded sections & re-enable steady-state fast path!
+    bool stillAnyRunning = false;
+    bool nowAllSettled = true;
+    for (int s = 0; s < numActive_; ++s) {
+        auto& c = sections_[static_cast<size_t>(s)];
+        if (!c.running) continue;
+        if (!c.settled) {
+            if (std::abs(c.cG - c.g) < 1e-6 * std::max(c.g, 1e-6) &&
+                std::abs(c.cK - c.k) < 1e-5 &&
+                std::abs(c.m0 - c.tM0) < 1e-5 &&
+                std::abs(c.m1 - c.tM1) < 1e-5 &&
+                std::abs(c.m2 - c.tM2) < 1e-5) {
+                c.cG = c.g; c.cK = c.k;
+                c.m0 = c.tM0; c.m1 = c.tM1; c.m2 = c.tM2;
+                c.settled = true;
+                if (!c.active) {
+                    c.running = false;
+                    c.a1 = c.a2 = c.a3 = 0.0;
+                    for (auto& ch : state_) ch[static_cast<size_t>(s)].reset();
+                } else {
+                    c.a1 = 1.0 / (1.0 + c.cG * (c.cG + c.cK));
+                    c.a2 = c.cG * c.a1;
+                    c.a3 = c.cG * c.a2;
+                }
+            } else {
+                nowAllSettled = false;
+            }
+        }
+        if (c.running) stillAnyRunning = true;
+    }
+    anyRunning_ = stillAnyRunning;
+    allSettled_ = nowAllSettled;
 }
 
 int EqBank::parseAutoEqText(const std::string& text, SpatialParams& dstParams) {

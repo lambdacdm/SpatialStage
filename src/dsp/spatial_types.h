@@ -161,14 +161,15 @@ struct SpatialParams {
     float nativeLfeGainDb = 0.0f;     // [-6.0, +6.0] dB native LFE sub-bass level
     float nativeSurroundTrimDb = 0.0f;// [-3.0, +6.0] dB native side/rear surround (SL/SR/RL/RR) trim
 
-    // Dedicated post-binaural 2ch Headphone Hardware Calibration EQ (for AutoEq, default OFF; bypassed in Home Theater)
+    // Dedicated Unified Parametric EQ / Headphone Hardware Calibration EQ (default OFF; bypassed in Home Theater when headphone-bound)
     bool hpCalEqEnabled = false;
-    bool hpCalOnlyWhenSpatialOn = false; // Optional: pause headphone calibration when Spatial Surround is OFF
-    float hpCalEqStrength = 0.65f;       // [0.0, 1.0] linear dB scaling (default 65% natural tolerance)
+    bool hpCalOnlyWhenSpatialOn = false; // Optional (when headphone-bound): pause headphone calibration when Spatial Surround is OFF
+    bool hpCalBypassInHomeTheater = true;// True when headphone preset is bound (bypassed on speakers); false for pure manual EQ
+    float hpCalEqStrength = 1.0f;        // [0.0, 1.0] linear dB scaling (1.0 = WYSIWYG nodes on Pro-Q canvas!)
     int hpCalPeqCount = 0;
     float hpCalPeqPreampDb = 0.0f;
-    float hpCalUserPreampDb = 0.0f;      // [-12.0, +12.0] user-editable Preamp for Headphone Calibration (Option A)
-    uint32_t hpCalProfileEpoch = 0;      // Incremented on headphone/guardrail switch -> 10 ms clickless bank crossfade
+    float hpCalUserPreampDb = 0.0f;      // [-12.0, +12.0] unified user-editable Preamp
+    uint32_t hpCalProfileEpoch = 0;      // Incremented on discrete topology/headphone switch -> 10 ms clickless bank crossfade
     PeqBandSpec hpCalPeq[kMaxCustomPeqBands] = {};
 
     // Spatial Workshop (independent opt-in programmable 3D stage; default OFF -> 0.000e+00 bit-exact v1.1.0!)

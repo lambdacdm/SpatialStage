@@ -3071,6 +3071,241 @@ Filter 10: ON PK Fc 5332 Hz Gain -1.1 dB Q 5.75
     }
 }
 
+static void testUnifiedProQAndThreeTargetSystem() {
+    std::printf("\n=== Test 24: Unified Pro-Q Zero-Click SVF, HomeTheater 8ch EQ & 3-Target System ===\n");
+
+    // 1. 3-Target System: HD 650 Reference (0) vs Harman (1) vs Flat Diffuse Field (2)
+    {
+        RawAutoEqProfile hd650{};
+        hd650.formFactor = HeadphoneFormFactor::OverEar;
+        hd650.targetBassDb = 6.0f;
+        hd650.bandCount = 2;
+        hd650.bands[0] = { true, 1, 105.0f, +6.2f, 0.70f };
+        hd650.bands[1] = { true, 0, 1200.0f, -1.5f, 1.20f };
+
+        AutoEqCalibrateOptions o0{}; o0.targetMode = AutoEqTargetMode::Hd650Reference;   o0.protectSpatialHf = true; o0.keepSubBass = true;
+        AutoEqCalibrateOptions o1{}; o1.targetMode = AutoEqTargetMode::Harman;           o1.protectSpatialHf = true; o1.keepSubBass = true;
+        AutoEqCalibrateOptions o2{}; o2.targetMode = AutoEqTargetMode::FlatDiffuseField; o2.protectSpatialHf = true; o2.keepSubBass = true;
+
+        const auto fitM0 = AutoEqCalibrator::calibrate(hd650, &hd650, o0);
+        const auto fitM1 = AutoEqCalibrator::calibrate(hd650, &hd650, o1);
+        const auto fitM2 = AutoEqCalibrator::calibrate(hd650, &hd650, o2);
+
+        auto evalBandsDb = [](const AutoEqFitResult& fit, float f) {
+            return static_cast<float>(AutoEqCalibrator::evalBankMagDb(fit.bands.data(), fit.bandCount, 1.0f, f, 48000.0));
+        };
+        const float g0_35 = evalBandsDb(fitM0, 35.0f);
+        const float g1_35 = evalBandsDb(fitM1, 35.0f);
+        const float g2_35 = evalBandsDb(fitM2, 35.0f);
+        CHECK(fitM0.usedSameRigHd650 && fitM0.bandCount == 0 && std::abs(g0_35) < 0.05f &&
+              g1_35 > 4.0f && (g1_35 - g2_35) > 4.5f,
+              "3-Target HD 650: M0(HD650)=%+.2fdB (bands=%d), M1(Harman)=%+.2fdB, M2(FlatDF)=%+.2fdB",
+              g0_35, fitM0.bandCount, g1_35, g2_35);
+
+        // IEM with targetBassDb=8.0 (e.g. Etymotic ER2SE): Mode 2 must peel full 8.0 dB (NOT clamped at 6.0!)
+        RawAutoEqProfile er2se{};
+        er2se.formFactor = HeadphoneFormFactor::InEar;
+        er2se.targetBassDb = 8.0f;
+        er2se.bandCount = 1;
+        er2se.bands[0] = { true, 1, 105.0f, +8.0f, 0.70f };
+        const auto fitErM1 = AutoEqCalibrator::calibrate(er2se, nullptr, o1);
+        const auto fitErM2 = AutoEqCalibrator::calibrate(er2se, nullptr, o2);
+        const float er1_40 = evalBandsDb(fitErM1, 40.0f);
+        const float er2_40 = evalBandsDb(fitErM2, 40.0f);
+        CHECK(er1_40 > 6.5f && std::abs(er2_40) < 1.2f,
+              "IEM targetBassDb=8.0 full peel in FlatDF: Harman@40Hz=%+.2fdB, FlatDF@40Hz=%+.2fdB (|g|<1.2)",
+              er1_40, er2_40);
+
+        // Earbud Mode 2 LF positive cap <= +3.5 dB
+        RawAutoEqProfile earbud{};
+        earbud.formFactor = HeadphoneFormFactor::Earbud;
+        earbud.targetBassDb = 4.0f;
+        earbud.bandCount = 1;
+        earbud.bands[0] = { true, 1, 105.0f, +12.0f, 0.70f };
+        const auto fitEbM2 = AutoEqCalibrator::calibrate(earbud, nullptr, o2);
+        const float eb2_35 = evalBandsDb(fitEbM2, 35.0f);
+        CHECK(eb2_35 <= 3.6f,
+              "Earbud FlatDF LF positive safety cap respected: 35Hz=%+.2fdB (<=+3.6)", eb2_35);
+    }
+
+    // 2. Home Theater 7.1 hpCalBypassInHomeTheater (true=bit-exact bypass, false=all 8ch EQ'd) + non-deadlock
+    {
+        auto runHt71 = [](bool eqOn, bool bypassHt) {
+            SpatialEngine eng;
+            eng.prepare(48000);
+            SpatialParams p{};
+            p.outputTarget = OutputTarget::HomeTheater71;
+            p.spatialEnabled = false;
+            p.hpCalEqEnabled = eqOn;
+            p.hpCalBypassInHomeTheater = bypassHt;
+            p.hpCalOnlyWhenSpatialOn = true; // Must NOT block unbound manual EQ!
+            p.hpCalEqStrength = 1.0f;
+            p.hpCalPeqCount = 1;
+            p.hpCalPeq[0] = { true, 0, 1000.0f, +6.0f, 1.0f };
+            eng.publishParams(p);
+
+            std::array<std::array<float, 256>, 8> in{}, out{};
+            const float* inPtrs[8]{};
+            float* outPtrs[8]{};
+            for (int c = 0; c < 8; ++c) { inPtrs[c] = in[c].data(); outPtrs[c] = out[c].data(); }
+            double sqCh0 = 0.0, sqCh6 = 0.0;
+            std::vector<float> snap0(256), snap6(256);
+            g_rtAllocCount = 0;
+            g_forbidRtAlloc = true;
+            for (int b = 0; b < 30; ++b) {
+                for (int i = 0; i < 256; ++i) {
+                    const float s = 0.15f * std::sin(2.0f * kPi * 1000.0f * float(b * 256 + i) / 48000.0f);
+                    for (int c = 0; c < 8; ++c) in[c][static_cast<size_t>(i)] = s;
+                }
+                eng.processBlock(inPtrs, 8, outPtrs, 8);
+                if (b >= 15) {
+                    for (int i = 0; i < 256; ++i) {
+                        sqCh0 += double(out[0][static_cast<size_t>(i)]) * out[0][static_cast<size_t>(i)];
+                        sqCh6 += double(out[6][static_cast<size_t>(i)]) * out[6][static_cast<size_t>(i)];
+                    }
+                }
+                if (b == 29) {
+                    std::copy(out[0].begin(), out[0].end(), snap0.begin());
+                    std::copy(out[6].begin(), out[6].end(), snap6.begin());
+                }
+            }
+            g_forbidRtAlloc = false;
+            struct HtRes { double rms0Db; double rms6Db; std::vector<float> s0; std::vector<float> s6; int allocs; };
+            return HtRes{
+                10.0 * std::log10(std::max(sqCh0 / (15.0 * 256.0), 1e-18)),
+                10.0 * std::log10(std::max(sqCh6 / (15.0 * 256.0), 1e-18)),
+                std::move(snap0), std::move(snap6), g_rtAllocCount
+            };
+        };
+
+        const auto dry   = runHt71(false, true);
+        const auto hpByp = runHt71(true,  true);
+        const auto manOn = runHt71(true,  false);
+        double maxDiff = 0.0;
+        for (int i = 0; i < 256; ++i) {
+            maxDiff = std::max(maxDiff, std::abs(double(dry.s0[i]) - double(hpByp.s0[i])));
+            maxDiff = std::max(maxDiff, std::abs(double(dry.s6[i]) - double(hpByp.s6[i])));
+        }
+        CHECK(maxDiff == 0.0 && hpByp.allocs == 0 && manOn.allocs == 0 &&
+              (manOn.rms0Db - dry.rms0Db) > 2.5 && (manOn.rms6Db - dry.rms6Db) > 2.5,
+              "HomeTheater 7.1 unified EQ: hpBypass maxDiff=%.3e, manual8ch dFL=%+.2fdB dSL=%+.2fdB, allocs=%d/%d",
+              maxDiff, manOn.rms0Db - dry.rms0Db, manOn.rms6Db - dry.rms6Db, hpByp.allocs, manOn.allocs);
+    }
+
+    // 3. Live Pro-Q SVF Drag & Topology Stress Test: rapid freq sweep, 0 dB crossing, band toggle, epoch overlap & -24 dB guard
+    {
+        SpatialEngine eng;
+        eng.prepare(48000);
+        SpatialParams p{};
+        p.spatialEnabled = false;
+        p.hpCalEqEnabled = true;
+        p.hpCalBypassInHomeTheater = false;
+        p.hpCalEqStrength = 1.0f;
+        p.hpCalPeqCount = 5;
+        p.hpCalPeq[0] = { true, 0,   64.0f,  0.0f, 1.41f };
+        p.hpCalPeq[1] = { true, 0,  250.0f,  0.0f, 1.41f };
+        p.hpCalPeq[2] = { true, 0,  440.0f, +6.0f, 1.50f }; // Active resonant band that must NEVER be wiped!
+        p.hpCalPeq[3] = { true, 0, 1000.0f, +5.0f, 2.00f }; // Swept band
+        p.hpCalPeq[4] = { true, 0, 4000.0f,  0.0f, 1.41f };
+        eng.publishParams(p);
+
+        std::array<float, 256> iL{}, iR{}, oL{}, oR{};
+        auto runBlk = [&](int blk) {
+            for (int i = 0; i < 256; ++i) {
+                const float t = static_cast<float>(blk * 256 + i) / 48000.0f;
+                const float s = 0.22f * std::sin(2.0f * kPi * 440.0f * t);
+                iL[static_cast<size_t>(i)] = s;
+                iR[static_cast<size_t>(i)] = s;
+            }
+            eng.processStereoBlock(iL.data(), iR.data(), oL.data(), oR.data());
+        };
+
+        // Warmup 10 blocks
+        for (int b = 0; b < 10; ++b) runBlk(b);
+
+        g_rtAllocCount = 0;
+        g_forbidRtAlloc = true;
+        float prevSample = oL[255];
+        float maxSweepDelta = 0.0f;
+        float maxTopoDelta  = 0.0f;
+        float maxPeakAll    = 0.0f;
+        bool anyNan = false;
+
+        // Phase A (blocks 10..39): Rapid 100 Hz -> 12 kHz log frequency drag on Band 3
+        for (int b = 10; b < 40; ++b) {
+            const float u = static_cast<float>(b - 10) / 29.0f;
+            p.hpCalPeq[3].freqHz = 100.0f * std::pow(120.0f, u);
+            eng.publishParams(p);
+            runBlk(b);
+            for (float v : oL) {
+                if (!std::isfinite(v)) anyNan = true;
+                maxSweepDelta = std::max(maxSweepDelta, std::abs(v - prevSample));
+                maxPeakAll = std::max(maxPeakAll, std::abs(v));
+                prevSample = v;
+            }
+        }
+
+        // Phase B (blocks 40..49): Smooth gain crossing through 0.00 dB (+0.4 -> -0.4 dB)
+        for (int b = 40; b < 50; ++b) {
+            p.hpCalPeq[3].gainDb = 0.4f - 0.09f * float(b - 40);
+            eng.publishParams(p);
+            runBlk(b);
+            for (float v : oL) {
+                if (!std::isfinite(v)) anyNan = true;
+                maxSweepDelta = std::max(maxSweepDelta, std::abs(v - prevSample));
+                maxPeakAll = std::max(maxPeakAll, std::abs(v));
+                prevSample = v;
+            }
+        }
+
+        // Phase C (blocks 50..59): Disable/re-enable Band 0 (slot compaction regression!) while Band 2 holds +6 dB @ 440 Hz
+        for (int b = 50; b < 60; ++b) {
+            p.hpCalPeq[0].enabled = ((b & 1) == 0);
+            eng.publishParams(p);
+            runBlk(b);
+            for (float v : oL) {
+                if (!std::isfinite(v)) anyNan = true;
+                maxTopoDelta = std::max(maxTopoDelta, std::abs(v - prevSample));
+                maxPeakAll = std::max(maxPeakAll, std::abs(v));
+                prevSample = v;
+            }
+        }
+
+        // Phase D (blocks 60..69): Rapid overlapping hpCalProfileEpoch bumps every block!
+        for (int b = 60; b < 70; ++b) {
+            p.hpCalPeq[1].gainDb = (b & 1) ? +3.0f : -3.0f;
+            ++p.hpCalProfileEpoch;
+            eng.publishParams(p);
+            runBlk(b);
+            for (float v : oL) {
+                if (!std::isfinite(v)) anyNan = true;
+                maxPeakAll = std::max(maxPeakAll, std::abs(v));
+                prevSample = v;
+            }
+        }
+        g_forbidRtAlloc = false;
+        const int rtAllocs = g_rtAllocCount;
+        CHECK(rtAllocs == 0 && !anyNan && maxSweepDelta < 0.12f && maxTopoDelta < 0.08f && maxPeakAll <= 0.96f,
+              "Live Pro-Q SVF drag & topology stress: sweepDelta=%.4f (<0.12), topoDelta=%.4f (<0.08), peak=%.3f, nan=%d, allocs=%d",
+              maxSweepDelta, maxTopoDelta, maxPeakAll, anyNan ? 1 : 0, rtAllocs);
+
+        // Stacked 3x +9 dB Pro-Q peaks at 1 kHz: widened -24 dB headroom guard catches full +27 dB stack!
+        SpatialParams pStack{};
+        pStack.hpCalEqEnabled = true;
+        pStack.hpCalEqStrength = 1.0f;
+        pStack.hpCalPeqCount = 3;
+        pStack.hpCalPeq[0] = { true, 0, 1000.0f, +9.0f, 1.5f };
+        pStack.hpCalPeq[1] = { true, 0, 1000.0f, +9.0f, 1.5f };
+        pStack.hpCalPeq[2] = { true, 0, 1000.0f, +9.0f, 1.5f };
+        EqBank eqStack;
+        eqStack.prepare(48000.0);
+        eqStack.updateFromHpCalParams(pStack, true, true);
+        CHECK(eqStack.lastTotalPreampDb() < -18.0f && eqStack.lastTotalPreampDb() >= -24.01f,
+              "Stacked 3x +9dB Pro-Q boosts guarded by widened -24dB ceiling: autoPre=%.2fdB",
+              eqStack.lastTotalPreampDb());
+    }
+}
+
 int main() {
     testShAccuracy();
     testStftLatencyAndCola();
@@ -3095,6 +3330,7 @@ int main() {
     testWorkshopPresetsRotationAndPasteExtractor();
     testWorkshopBlindAiPromptsAndRedTeamRegressions();
     testAutoEqCalibratorAndClicklessHpCal();
+    testUnifiedProQAndThreeTargetSystem();
 
     std::printf("\n============================================\n");
     std::printf("Phase 1+P0+Workshop+AutoEq DSP Objective Tests: %s (failures=%d)\n",

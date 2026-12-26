@@ -114,6 +114,21 @@ bool DolbyPreampBox(const char* id, float* val, float vMin, float vMax,
                     ImFont* monoFont, float s,
                     bool* outIsActive = nullptr, float* outWidth = nullptr);
 
+// Compact IME-safe inline numeric input for Pro-Q Node Inspector ("频率 [ 2012 ] Hz", "增益 [ +2.5 ] dB", "Q [ 0.90 ]").
+// - allowNegative: false rejects +/- for Hz and Q
+// - allowKiloSuffix: true parses "2.5k" -> 2500 Hz
+// - wheelMul > 1.0 uses multiplicative stepping (for Hz/Q); otherwise uses additive wheelStep (for dB)
+bool ParseInlineFloatText(const char* buf, float vMin, float vMax, int decimals,
+                          bool allowKiloSuffix, float& outClamped) noexcept;
+void FormatInlineFloatText(float val, int decimals, bool showPlusSign, char* buf, size_t bufSize) noexcept;
+bool DolbyInlineFloatBox(const char* id, const char* label, const char* unit,
+                         float* val, float vMin, float vMax, float defaultVal,
+                         int decimals, bool showPlusSign, bool allowKiloSuffix,
+                         float wheelStep, float wheelMul, float boxW,
+                         char* buf, size_t bufSize, int resetEpoch,
+                         ImFont* monoFont, float s,
+                         bool* outIsActive = nullptr, float* outTotalWidth = nullptr);
+
 // Clickable status pill button (e.g. lightweight Global Mode toggle on main page)
 bool DolbyPillButton(const char* id, const char* text, bool active, ImU32 accentCol, float s);
 

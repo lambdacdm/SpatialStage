@@ -274,7 +274,7 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
     int hpState = 0;
     bool hpHasDetail = false;
     float hpClusterW = 0.0f;
-    const float maxHpPillW = narrow ? dp(208.0f) : dp(238.0f);
+    float dynMaxHpPillW = dp(440.0f);
 
     if (!missingVirtualSink) {
         SceneProfile liveScene{};
@@ -293,25 +293,42 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
             DolbyTooltip(atDefault ? "当前已是该场景推荐默认设置" : "恢复当前场景为推荐默认设置（不影响已选耳机）", dpiScale_);
         }
         ImGui::PopFont();
-
-        hpClusterW = calcSoundstageHeadphoneClusterWidth(maxHpPillW, hpVisible, hpLabel, hpState, hpHasDetail);
     }
 
     float maxPillTextW = std::max(dp(88.0f), contentW - titleW - defW - dp(56.0f));
     float hpClusterX = 0.0f;
-    if (!missingVirtualSink && hpVisible) {
-        const float minLeftGap = dp(16.0f);
-        const float minRightGap = dp(48.0f); // Unmistakable visual isolation from per-scene [默认]!
-        const float hpRightMax = contentW - defW - minRightGap;
-        const float maxLeftEnd = std::max(titleW + dp(14.0f) + dp(110.0f),
-                                          hpRightMax - hpClusterW - minLeftGap);
-        const float natLeftEnd = titleW + dp(14.0f) + natPillW;
-        const float actualLeftEnd = std::min(natLeftEnd, maxLeftEnd);
-        const float idealHpX = (contentW - hpClusterW) * 0.5f;
-        const float minHpX = actualLeftEnd + minLeftGap;
-        const float maxHpX = std::max(minHpX, hpRightMax - hpClusterW);
-        hpClusterX = std::clamp(idealHpX, minHpX, maxHpX);
-        maxPillTextW = std::max(dp(88.0f), (hpClusterX - minLeftGap) - (titleW + dp(14.0f)) - dp(22.0f));
+    if (!missingVirtualSink) {
+        // Fair width-arbitration: expand headphone pill dynamically up to dp(440.0f) when space permits,
+        // while mathematically guaranteeing >= 16 dp left gap, no left-pill starvation, and >= 48 dp from [默认]!
+        const float pillStartX  = titleW + dp(14.0f);
+        const float minLeftGap  = dp(16.0f);
+        const float minRightGap = dp(48.0f);
+        const float hpRightMax  = contentW - defW - minRightGap;
+        const float totalSpan   = std::max(dp(180.0f), hpRightMax - pillStartX - minLeftGap);
+        const float natHpClusterW = calcSoundstageHeadphoneClusterWidth(dp(440.0f), hpVisible, hpLabel, hpState, hpHasDetail);
+        if (hpVisible) {
+            const float detailExtraW = hpHasDetail ? (dp(6.0f) + dp(34.0f)) : 0.0f;
+            float allocLeft = natPillW;
+            if (natPillW + natHpClusterW > totalSpan) {
+                const float floorLeft = std::min(natPillW, dp(168.0f));
+                const float floorHp   = std::min(natHpClusterW, dp(190.0f) + detailExtraW);
+                if (floorLeft + floorHp <= totalSpan) {
+                    const float surplus  = totalSpan - floorLeft - floorHp;
+                    const float giveLeft = std::min(natPillW - floorLeft, surplus * 0.35f);
+                    allocLeft = floorLeft + giveLeft;
+                } else {
+                    allocLeft = std::min(natPillW, totalSpan * 0.38f);
+                }
+                const float allocHp = std::min(natHpClusterW, std::max(dp(110.0f) + detailExtraW, totalSpan - allocLeft));
+                allocLeft = std::min(natPillW, totalSpan - allocHp);
+                dynMaxHpPillW = std::clamp(allocHp - detailExtraW, dp(110.0f), dp(440.0f));
+            }
+            hpClusterW = calcSoundstageHeadphoneClusterWidth(dynMaxHpPillW, hpVisible, hpLabel, hpState, hpHasDetail);
+            const float minHpX = pillStartX + allocLeft + minLeftGap;
+            const float maxHpX = std::max(minHpX, hpRightMax - hpClusterW);
+            hpClusterX = std::clamp((contentW - hpClusterW) * 0.5f, minHpX, maxHpX);
+            maxPillTextW = std::max(dp(80.0f), (hpClusterX - minLeftGap) - pillStartX - dp(22.0f));
+        }
     }
 
     ImGui::PushFont(fonts_.regular, 17.5f);
@@ -324,7 +341,7 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
     ImGui::PopFont();
 
     if (!missingVirtualSink && hpVisible) {
-        renderSoundstageHeadphoneQuickBar(padX + hpClusterX, topY + dp(4.0f), maxHpPillW);
+        renderSoundstageHeadphoneQuickBar(padX + hpClusterX, topY + dp(4.0f), dynMaxHpPillW);
     }
 
     // 2. Two-Column Balanced Body: Left 2.5D Interactive Dome (45%) | Right Scene Controls (55%)
@@ -941,7 +958,7 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
     }
     ImGui::SameLine();
     ImGui::SetCursorPosX(eqColX);
-    ImGui::TextColored(ImVec4(0.84f, 0.89f, 0.96f, 1.0f), "自定义均衡");
+    ImGui::TextColored(ImVec4(0.84f, 0.89f, 0.96f, 1.0f), "均衡器");
     ImGui::PopFont();
     ImGui::Dummy(ImVec2(0, dp(6)));
 
@@ -960,7 +977,7 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
 
     ImGui::SameLine();
     ImGui::SetCursorPosX(eqColX);
-    if (DolbyToggle("##quick_eq", &config_.params.eqEnabled, "开", "关", dpiScale_)) {
+    if (DolbyToggle("##quick_eq", &config_.params.hpCalEqEnabled, "开", "关", dpiScale_)) {
         changed = true;
     }
     ImGui::PopFont();

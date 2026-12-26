@@ -227,14 +227,19 @@ private:
     void setHpCalToast(const std::string& msg, ImU32 col);
     void selectHeadphoneCatalogItem(const AutoEqCatalogItem& item, bool autoEnable);
     void applySelectedHeadphoneCalibration(bool autoEnable, bool saveToDisk);
-    bool applyCustomHpCalText(std::string_view text, const std::string& label);
-    bool openHpCalFileDialog();
+    void rebuildActiveEqFromBaseBands(bool autoEnable, bool saveToDisk, bool bumpEpoch);
+    void seedStarterTenBandEq(bool resetPreamp, bool saveToDisk);
+    bool applyCustomHpCalText(std::string_view text, const std::string& label, bool asHeadphonePreset = true);
+    bool openHpCalFileDialog(bool asHeadphonePreset = true);
     float calcSoundstageHeadphoneClusterWidth(float maxPillW, bool& outVisible, std::string& outLabel,
                                               int& outState, bool& outHasDetail) const;
     void renderSoundstageHeadphoneQuickBar(float clusterStartX, float topY, float maxPillW);
+    void renderEqualizerProQSubPage(float width, float height, float padX, float contentW,
+                                    float topY, bool narrowTopBar);
     void renderEqualizerHeadphoneSubPage(float width, float height, float padX, float contentW,
-                                         float topY, float subTabRightX, bool narrowTopBar);
+                                         float topY, bool narrowTopBar);
     void commitPendingPreampEdit();
+    void commitPendingInspectorEdit();
 
     // Spatial Workshop UI helpers (implemented in gui_workshop_page.cpp)
     void initWorkshopUi();
@@ -263,13 +268,33 @@ private:
     char widthInputBuf_[16] = "135";
     char ambInputBuf_[16] = "100";
     int capsuleEpoch_ = 0;
-    char eqPreampBuf_[16] = "0.0";
     char hpPreampBuf_[16] = "0.0";
     int preampEpoch_ = 0;
-    int activePreampTab_ = -1; // -1=none, 0=Custom EQ preamp active, 1=Headphone Cal preamp active
+    bool preampInputActive_ = false;
     int appsSubTab_ = 0;
-    int eqSubTab_ = 0; // 0 = 自定义均衡, 1 = 耳机优化 (AutoEq)
+    int eqSubTab_ = 0; // 0 = 自定义均衡 (Pro-Q Canvas), 1 = 耳机优化 (AutoEq)
     EngineMode preferred71Engine_ = EngineMode::WideStage71OBR;
+
+    // Unified Pro-Q Interactive Parametric Canvas & Single-Row Node Inspector state
+    struct ProQUiState {
+        int selectedBand = 0;
+        int dragCandidateBand = -1;
+        int draggingBand = -1;
+        bool dragMoved = false;
+        bool dragUsedShift = false;
+        ImVec2 dragStartMouse{};
+        ImVec2 lastDragMouse{};
+        double dragLogFreq = 0.0;
+        float dragGainDb = 0.0f;
+        int contextBand = -1;
+
+        char freqBuf[24] = "1000";
+        char gainBuf[24] = "0.0";
+        char qBuf[24] = "1.41";
+        int activeField = -1; // -1=none, 0=freq, 1=gain, 2=Q
+        int activeBand = -1;
+        int inspectorEpoch = 0;
+    } proQ_{};
 
     // Headphone Optimization (AutoEq) UI state & offline/online store
     AutoEqStore autoEqStore_;

@@ -825,20 +825,26 @@ void SpatialStageApp::drawHpCalEqPlot(float width, float height) {
     };
 
     const auto& p = config_.params;
-    const bool isHt = (p.outputTarget != OutputTarget::Headphones);
-    const bool pausedBySpatial = p.hpCalEqEnabled && p.hpCalOnlyWhenSpatialOn && !p.spatialEnabled;
+    const bool hpBound = !config_.hpCalSelectedKey.empty() || config_.hpCalCustomMode;
+    const bool isHt = (p.outputTarget != OutputTarget::Headphones) && p.hpCalBypassInHomeTheater;
+    const bool pausedBySpatial = p.hpCalEqEnabled && p.hpCalBypassInHomeTheater && p.hpCalOnlyWhenSpatialOn && !p.spatialEnabled;
     const bool hasActiveEffect = (p.hpCalPeqCount > 0) || (std::abs(p.hpCalUserPreampDb) > 0.01f);
     const bool activelyRunning = p.hpCalEqEnabled && hasActiveEffect && !isHt && !pausedBySpatial;
 
-    // Subtle visual protection zones (so normal users immediately SEE what each toggle protects!)
-    if (!config_.hpCalCustomMode && config_.hpCalProtectSpatialHf) {
+    // Subtle visual protection zones (strictly aligned with active headphone & target applicability!)
+    const bool subBassApplicable = hpBound && !config_.hpCalCustomMode &&
+                                   (config_.hpCalTargetMode == 0) &&
+                                   (hpUi_.activeFormFactor == HeadphoneFormFactor::OverEar ||
+                                    hpUi_.activeFormFactor == HeadphoneFormFactor::OnEar) &&
+                                   hpUi_.activeHasSameRigHd650;
+    if (hpBound && !config_.hpCalCustomMode && config_.hpCalProtectSpatialHf) {
         const float x45 = freqToX(4500.0f);
         dl->AddRectFilled(ImVec2(x45, p0.y + dp(1.5f)), ImVec2(p1.x - dp(1.5f), p1.y - dp(1.5f)),
                           IM_COL32(56, 189, 248, 16), dp(6.0f), ImDrawFlags_RoundCornersRight);
         dl->AddLine(ImVec2(x45, p0.y + dp(6.0f)), ImVec2(x45, p1.y - dp(6.0f)),
                     IM_COL32(56, 189, 248, 70), 1.0f);
     }
-    if (!config_.hpCalCustomMode && config_.hpCalKeepSubBass && config_.hpCalTargetMode == 0) {
+    if (subBassApplicable && config_.hpCalKeepSubBass) {
         const float x90 = freqToX(90.0f);
         dl->AddRectFilled(ImVec2(p0.x + dp(1.5f), p0.y + dp(1.5f)), ImVec2(x90, p1.y - dp(1.5f)),
                           IM_COL32(52, 211, 153, 14), dp(6.0f), ImDrawFlags_RoundCornersLeft);

@@ -50,15 +50,24 @@ public:
 
     float lastAutoBasePreampDb() const noexcept { return autoBasePreampDb_; }
     float lastTotalPreampDb() const noexcept { return autoPreampDb_; }
+    bool isBitExactBypassed() const noexcept {
+        return !enabled_ && !anyRunning_ && std::abs(smoothPreamp_ - 1.0f) < 1e-6f;
+    }
 
 private:
     struct SvfCoeffs {
-        bool active = false;
+        bool active = false;      // Target active flag (for analytical magnitude/preamp eval)
+        bool running = false;     // Live RT flag (stays true while smoothly fading to unity -> zero clicks!)
+        bool settled = true;      // True when smoothed c* == target t* (0% extra steady-state CPU!)
         double a1 = 0.0, a2 = 0.0, a3 = 0.0;
         double m0 = 1.0, m1 = 0.0, m2 = 0.0;
-        // Cached bilinear coefficients for fast magnitude^2 evaluation (~60x faster than recomputing tan/pow!)
+        // Analytical target bilinear parameters
         double g = 0.0;
         double k = 1.0;
+        double tM0 = 1.0, tM1 = 0.0, tM2 = 0.0;
+        // Live smoothed bilinear parameters (geometric g smoothing + linear k/m smoothing!)
+        double cG = 0.0;
+        double cK = 1.0;
         // Raw spec for analytical magnitude plotting
         int type = 0; // 0=PK, 1=LSC, 2=HSC
         float freqHz = 1000.0f;
@@ -73,7 +82,8 @@ private:
     };
 
     void initLoudnessGrid() noexcept;
-    void makeSvf(SvfCoeffs& c, int type, float freqHz, float gainDb, float q) const noexcept;
+    void makeSvf(SvfCoeffs& c, int type, float freqHz, float gainDb, float q, bool snap) const noexcept;
+    void makeSvfUnityTarget(SvfCoeffs& c, bool snap) const noexcept;
     double evalMagSqAtTanHalf(double tanHalf) const noexcept;
     void computeAutoPreamp(float userPreampDb) noexcept;
     void computeHpCalLoudnessPreamp(float userPreampDb) noexcept;
@@ -81,12 +91,15 @@ private:
     double sampleRate_ = 48000.0;
     bool enabled_ = false;
     bool anyActive_ = false;
+    bool anyRunning_ = false;
+    bool allSettled_ = true;
     int numActive_ = 0;
     float autoPreampGain_ = 1.0f;
     float autoPreampDb_ = 0.0f;      // Total net preamp (base auto + user manual Preamp)
     float autoBasePreampDb_ = 0.0f;  // Pure automatic component (peak headroom or equal-loudness)
     float smoothPreamp_ = 1.0f;
     float preampAlpha_ = 0.00208f;
+    double coeffAlpha_ = 0.00208;    // 10 ms coefficient glide for clickless Pro-Q drag
     uint64_t lastParamHash_ = 0;
     bool hashValid_ = false;
 

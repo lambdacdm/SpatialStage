@@ -52,7 +52,11 @@ bool SpatialEngine::prepare(int sampleRate) {
     dryRingR_.assign(kDryDelayMax, 0.0f);
     dryRingWrite_ = 0;
 
-    for (int c = 0; c < kMaxCh; ++c) workInPtrs_[c] = workIn_[c].data();
+    for (int c = 0; c < kMaxCh; ++c) {
+        workInPtrs_[c] = workIn_[c].data();
+        hpCalWorkPtrs_[c] = hpCalWork_[c].data();
+        hpCalAltPtrs_[c] = hpCalAlt_[c].data();
+    }
     for (int q = 0; q < 16; ++q) {
         shAmbPtrs_[q] = shAmb_[q].data();
         shDirPtrs_[q] = shDir_[q].data();
@@ -244,6 +248,123 @@ void SpatialEngine::writeDryDelay(const float* inL, const float* inR,
         if (++w >= kDryDelayMax) w = 0;
     }
     dryRingWrite_ = w;
+}
+
+void SpatialEngine::applyUnifiedEq(float* const* chBufs, int numCh,
+                                   const SpatialParams& p, bool homeTheaterOut) noexcept {
+    // Dedicated Unified Parametric EQ / Headphone Hardware Calibration EQ (dual-bank 10 ms clickless crossfade!)
+    //   - Bit-exact 0.000e+00 zero-cost bypass when OFF and hpCalWetMix_ == 0
+    //   - Zero transient overshoot on cold OFF -> ON (snapPreamp=true on incoming bank)
+    //   - Overlapping hpCalProfileEpoch guard: waits <= 10 ms if a swap fade is already in progress (zero pop!)
+    //   - Home Theater bypass & hpCalOnlyWhenSpatialOn ONLY apply when headphone-bound (`hpCalBypassInHomeTheater == true`),
+    //     so pure manual Pro-Q EQ works cleanly across 5.1/7.1 speakers AND stereo bypass without deadlocking!
+    const int eqCh = std::clamp(numCh, 1, kMaxCh);
+    const float hpUserPre = std::isfinite(p.hpCalUserPreampDb) ? p.hpCalUserPreampDb : 0.0f;
+    const bool bypassForHt = homeTheaterOut && p.hpCalBypassInHomeTheater;
+    const bool pausedForSpatial = p.hpCalBypassInHomeTheater && p.hpCalOnlyWhenSpatialOn && !p.spatialEnabled;
+    const bool effectiveHpCalOn = p.hpCalEqEnabled &&
+                                  (p.hpCalPeqCount > 0 || std::abs(hpUserPre) > 0.01f) &&
+                                  !bypassForHt && !pausedForSpatial;
+
+    if (!effectiveHpCalOn && hpCalWetMix_ <= 0.0f) {
+        if (lastHpCalEffectiveOn_ || hpCalSwapFade_ > 0) {
+            hpCalEq_[0].reset();
+            hpCalEq_[1].reset();
+            hpCalSwapFade_ = 0;
+            lastHpCalEffectiveOn_ = false;
+        }
+        lastHpCalProfileEpoch_ = p.hpCalProfileEpoch;
+        meters_.hpCalAutoPreampDb.store(0.0f, std::memory_order_relaxed);
+        return;
+    }
+
+    float hpCalPreampDb = 0.0f;
+    if (effectiveHpCalOn && !lastHpCalEffectiveOn_) {
+        const bool coldStart = (hpCalWetMix_ <= 1e-5f);
+        if (coldStart) {
+            hpCalEq_[hpCalActiveBank_].reset();
+        }
+        hpCalPreampDb = hpCalEq_[hpCalActiveBank_].updateFromHpCalParams(p, true, /*snapPreamp=*/coldStart);
+        hpCalSwapFade_ = 0;
+        lastHpCalProfileEpoch_ = p.hpCalProfileEpoch;
+    } else if (effectiveHpCalOn && hpCalSwapFade_ == 0 && p.hpCalProfileEpoch != lastHpCalProfileEpoch_) {
+        // Discrete topology/headphone/target switch -> prepare alternate bank & 10 ms clickless crossfade!
+        // (If a fade is already running, hold epoch until it completes monotonically -> zero mid-fade jump!)
+        const int nextBank = 1 - hpCalActiveBank_;
+        hpCalEq_[nextBank].reset();
+        hpCalPreampDb = hpCalEq_[nextBank].updateFromHpCalParams(p, true, /*snapPreamp=*/true);
+        hpCalSwapFade_ = transitionFadeTotal_;
+        lastHpCalProfileEpoch_ = p.hpCalProfileEpoch;
+    } else if (effectiveHpCalOn) {
+        if (hpCalSwapFade_ > 0) {
+            const int nextBank = 1 - hpCalActiveBank_;
+            hpCalPreampDb = hpCalEq_[nextBank].updateFromHpCalParams(p, true, false);
+        } else {
+            hpCalPreampDb = hpCalEq_[hpCalActiveBank_].updateFromHpCalParams(p, true, false);
+        }
+    } else {
+        // ON -> OFF fade-out: keep active bank filtering at current coefficients while hpCalWetMix_ ramps -> 0
+        hpCalPreampDb = 0.0f;
+        hpCalSwapFade_ = 0;
+    }
+    lastHpCalEffectiveOn_ = effectiveHpCalOn;
+    meters_.hpCalAutoPreampDb.store(effectiveHpCalOn ? hpCalPreampDb : 0.0f, std::memory_order_relaxed);
+
+    // Fast path: if active bank is flat 0 dB & 0 dB preamp (e.g. starter 10-band all zeros), skip memcpy round-trip!
+    if (effectiveHpCalOn && hpCalSwapFade_ == 0 && hpCalWetMix_ == 1.0f &&
+        hpCalEq_[hpCalActiveBank_].isBitExactBypassed()) {
+        return;
+    }
+
+    for (int c = 0; c < eqCh; ++c) {
+        std::memcpy(hpCalWork_[c].data(), chBufs[c], sizeof(float) * kBlockSize);
+    }
+
+    if (hpCalSwapFade_ > 0) {
+        for (int c = 0; c < eqCh; ++c) {
+            std::memcpy(hpCalAlt_[c].data(), chBufs[c], sizeof(float) * kBlockSize);
+        }
+
+        const int nextBank = 1 - hpCalActiveBank_;
+        hpCalEq_[hpCalActiveBank_].process(hpCalWorkPtrs_.data(), eqCh, kBlockSize);
+        hpCalEq_[nextBank].process(hpCalAltPtrs_.data(), eqCh, kBlockSize);
+
+        const float invTotal = 1.0f / static_cast<float>(transitionFadeTotal_);
+        for (int i = 0; i < kBlockSize; ++i) {
+            const float t = (hpCalSwapFade_ > 0)
+                ? (1.0f - static_cast<float>(hpCalSwapFade_) * invTotal)
+                : 1.0f;
+            if (hpCalSwapFade_ > 0) --hpCalSwapFade_;
+            for (int c = 0; c < eqCh; ++c) {
+                hpCalWork_[c][i] = hpCalWork_[c][i] + t * (hpCalAlt_[c][i] - hpCalWork_[c][i]);
+            }
+        }
+        if (hpCalSwapFade_ == 0) {
+            hpCalActiveBank_ = nextBank;
+        }
+    } else {
+        hpCalEq_[hpCalActiveBank_].process(hpCalWorkPtrs_.data(), eqCh, kBlockSize);
+    }
+
+    const float tgtHpMix = effectiveHpCalOn ? 1.0f : 0.0f;
+    if (hpCalWetMix_ == 1.0f && tgtHpMix == 1.0f) {
+        for (int c = 0; c < eqCh; ++c) {
+            std::memcpy(chBufs[c], hpCalWork_[c].data(), sizeof(float) * kBlockSize);
+        }
+    } else {
+        const float step = 1.0f / static_cast<float>(transitionFadeTotal_);
+        for (int i = 0; i < kBlockSize; ++i) {
+            if (hpCalWetMix_ < tgtHpMix) hpCalWetMix_ = std::min(tgtHpMix, hpCalWetMix_ + step);
+            else if (hpCalWetMix_ > tgtHpMix) hpCalWetMix_ = std::max(tgtHpMix, hpCalWetMix_ - step);
+            for (int c = 0; c < eqCh; ++c) {
+                chBufs[c][i] = chBufs[c][i] + hpCalWetMix_ * (hpCalWork_[c][i] - chBufs[c][i]);
+            }
+        }
+        if (!effectiveHpCalOn && hpCalWetMix_ <= 0.0f) {
+            hpCalEq_[0].reset();
+            hpCalEq_[1].reset();
+        }
+    }
 }
 
 void SpatialEngine::processStereoBlock(const float* inL, const float* inR,
@@ -523,6 +644,9 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
                 }
             }
         }
+
+        // Unified Parametric EQ for Home Theater (strictly bypassed when headphone-bound!)
+        applyUnifiedEq(outCh, nOut, p, /*homeTheaterOut=*/true);
 
         // Hidden 2 ms True-Peak Safety Limiter across ALL 6/8 speaker channels!
         limiter_.process(outCh, nOut, kBlockSize, true, rawInPeak_.data());
@@ -937,109 +1061,8 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
     leveler_.process(oL, oR, delayedDryL_.data(), delayedDryR_.data(), kBlockSize, p.levelerStrength);
     meters_.levelerGainDb.store(leveler_.lastGainDb(), std::memory_order_relaxed);
 
-    // 5b. Dedicated Post-Binaural 2ch Headphone Hardware Calibration EQ (AutoEq dual-bank clickless 10 ms crossfade!)
-    //   - Bit-exact 0.000e+00 zero-cost bypass when OFF and hpCalWetMix_ == 0
-    //   - Zero transient overshoot on OFF -> ON (snapPreamp=true on incoming bank)
-    //   - Zero click on live headphone / guardrail switch (hpCalProfileEpoch -> 10 ms bank A->B crossfade)
-    //   - Smooth lockstep fade on Win+Alt+V when hpCalOnlyWhenSpatialOn == true
-    const float hpUserPre = std::isfinite(p.hpCalUserPreampDb) ? p.hpCalUserPreampDb : 0.0f;
-    const bool effectiveHpCalOn = p.hpCalEqEnabled &&
-                                  (p.hpCalPeqCount > 0 || std::abs(hpUserPre) > 0.01f) &&
-                                  (!p.hpCalOnlyWhenSpatialOn || p.spatialEnabled);
-    const int hpCh = std::min(nOut, 2);
-
-    if (!effectiveHpCalOn && hpCalWetMix_ <= 0.0f) {
-        if (lastHpCalEffectiveOn_ || hpCalSwapFade_ > 0) {
-            hpCalEq_[0].reset();
-            hpCalEq_[1].reset();
-            hpCalSwapFade_ = 0;
-            lastHpCalEffectiveOn_ = false;
-        }
-        lastHpCalProfileEpoch_ = p.hpCalProfileEpoch;
-        meters_.hpCalAutoPreampDb.store(0.0f, std::memory_order_relaxed);
-    } else {
-        float hpCalPreampDb = 0.0f;
-        if (effectiveHpCalOn && !lastHpCalEffectiveOn_) {
-            // OFF -> ON: only hard-reset & snap preamp if bank was fully silent (prevents click on rapid ON->OFF->ON!)
-            const bool coldStart = (hpCalWetMix_ <= 1e-5f);
-            if (coldStart) {
-                hpCalEq_[hpCalActiveBank_].reset();
-            }
-            hpCalPreampDb = hpCalEq_[hpCalActiveBank_].updateFromHpCalParams(p, true, /*snapPreamp=*/coldStart);
-            hpCalSwapFade_ = 0;
-            lastHpCalProfileEpoch_ = p.hpCalProfileEpoch;
-        } else if (effectiveHpCalOn && p.hpCalProfileEpoch != lastHpCalProfileEpoch_) {
-            // Live profile / guardrail switch while ON -> prepare alternate bank & 10 ms crossfade!
-            const int nextBank = 1 - hpCalActiveBank_;
-            hpCalEq_[nextBank].reset();
-            hpCalPreampDb = hpCalEq_[nextBank].updateFromHpCalParams(p, true, /*snapPreamp=*/true);
-            hpCalSwapFade_ = transitionFadeTotal_;
-            lastHpCalProfileEpoch_ = p.hpCalProfileEpoch;
-        } else if (effectiveHpCalOn) {
-            if (hpCalSwapFade_ > 0) {
-                const int nextBank = 1 - hpCalActiveBank_;
-                hpCalPreampDb = hpCalEq_[nextBank].updateFromHpCalParams(p, true, false);
-            } else {
-                hpCalPreampDb = hpCalEq_[hpCalActiveBank_].updateFromHpCalParams(p, true, false);
-            }
-        } else {
-            // ON -> OFF fade-out: keep active bank filtering at current coefficients while hpCalWetMix_ ramps -> 0
-            hpCalPreampDb = 0.0f;
-            hpCalSwapFade_ = 0;
-        }
-        lastHpCalEffectiveOn_ = effectiveHpCalOn;
-        meters_.hpCalAutoPreampDb.store(effectiveHpCalOn ? hpCalPreampDb : 0.0f, std::memory_order_relaxed);
-
-        // Copy input block into pre-allocated scratch (0 RT heap allocs!)
-        std::memcpy(hpCalWorkL_.data(), outCh[0], sizeof(float) * kBlockSize);
-        if (hpCh >= 2) std::memcpy(hpCalWorkR_.data(), outCh[1], sizeof(float) * kBlockSize);
-        float* workPtrs[2] = { hpCalWorkL_.data(), hpCalWorkR_.data() };
-
-        if (hpCalSwapFade_ > 0) {
-            std::memcpy(hpCalAltL_.data(), outCh[0], sizeof(float) * kBlockSize);
-            if (hpCh >= 2) std::memcpy(hpCalAltR_.data(), outCh[1], sizeof(float) * kBlockSize);
-            float* altPtrs[2] = { hpCalAltL_.data(), hpCalAltR_.data() };
-
-            const int nextBank = 1 - hpCalActiveBank_;
-            hpCalEq_[hpCalActiveBank_].process(workPtrs, hpCh, kBlockSize);
-            hpCalEq_[nextBank].process(altPtrs, hpCh, kBlockSize);
-
-            const float invTotal = 1.0f / static_cast<float>(transitionFadeTotal_);
-            for (int i = 0; i < kBlockSize; ++i) {
-                const float t = (hpCalSwapFade_ > 0)
-                    ? (1.0f - static_cast<float>(hpCalSwapFade_) * invTotal)
-                    : 1.0f;
-                if (hpCalSwapFade_ > 0) --hpCalSwapFade_;
-                hpCalWorkL_[i] = hpCalWorkL_[i] + t * (hpCalAltL_[i] - hpCalWorkL_[i]);
-                if (hpCh >= 2) hpCalWorkR_[i] = hpCalWorkR_[i] + t * (hpCalAltR_[i] - hpCalWorkR_[i]);
-            }
-            if (hpCalSwapFade_ == 0) {
-                hpCalActiveBank_ = nextBank;
-            }
-        } else {
-            hpCalEq_[hpCalActiveBank_].process(workPtrs, hpCh, kBlockSize);
-        }
-
-        const float tgtHpMix = effectiveHpCalOn ? 1.0f : 0.0f;
-        if (hpCalWetMix_ == 1.0f && tgtHpMix == 1.0f) {
-            std::memcpy(outCh[0], hpCalWorkL_.data(), sizeof(float) * kBlockSize);
-            if (hpCh >= 2) std::memcpy(outCh[1], hpCalWorkR_.data(), sizeof(float) * kBlockSize);
-        } else {
-            const float step = 1.0f / static_cast<float>(transitionFadeTotal_);
-            for (int i = 0; i < kBlockSize; ++i) {
-                if (hpCalWetMix_ < tgtHpMix) hpCalWetMix_ = std::min(tgtHpMix, hpCalWetMix_ + step);
-                else if (hpCalWetMix_ > tgtHpMix) hpCalWetMix_ = std::max(tgtHpMix, hpCalWetMix_ - step);
-                outCh[0][i] = outCh[0][i] + hpCalWetMix_ * (hpCalWorkL_[i] - outCh[0][i]);
-                if (hpCh >= 2) {
-                    outCh[1][i] = outCh[1][i] + hpCalWetMix_ * (hpCalWorkR_[i] - outCh[1][i]);
-                }
-            }
-            if (!effectiveHpCalOn && hpCalWetMix_ <= 0.0f) {
-                hpCalEq_[0].reset();
-                hpCalEq_[1].reset();
-            }
-        }
-    }
+    // 5b. Dedicated Unified Parametric EQ / Headphone Hardware Calibration EQ (clickless dual-bank!)
+    applyUnifiedEq(outCh, std::min(nOut, 2), p, /*homeTheaterOut=*/false);
 
     // 6. Hidden Lookahead 4x True-Peak Safety Limiter (-1.0 dBTP) + Raw-Capture 50 ms Feedback Breaker
     //    Feedback breaker monitors raw capture input (`rawInPeak_`) so internal EQ / +12 dB user Preamp

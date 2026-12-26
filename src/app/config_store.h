@@ -103,15 +103,19 @@ struct AppConfig {
     std::array<float, 8> workshopSavedParams{};
     bool workshopHasSavedParams = false;
 
-    // Global Headphone Optimization (AutoEq) preferences (bound to physical headphone, NOT per-scene!)
-    int hpCalTargetMode = 0;          // 0 = 自然均衡 (OBR Neutral), 1 = 丰满低音 (Harman)
+    // Global Unified Equalizer & Headphone Optimization (AutoEq) preferences (bound to physical headphone, NOT per-scene!)
+    int hpCalTargetMode = 0;          // 0 = HD 650 (Spatial Rec), 1 = Harman, 2 = Flat Diffuse Field (DF)
+    float hpCalOptStrength = 0.65f;   // AutoEq optimization strength [0..1] scaling hpCalBaseBands -> WYSIWYG params.hpCalPeq
     bool hpCalProtectSpatialHf = true;// Default ON: protect >4.5 kHz pinna spatial localization
-    bool hpCalKeepSubBass = true;     // Default ON: preserve flat headphone sub-bass below 90 Hz
+    bool hpCalKeepSubBass = true;     // Default ON: preserve flat headphone sub-bass below 90 Hz (Mode 0 OE w/ HD 650)
+    bool hpCalManualModified = false; // True when user edited/added/deleted nodes on Pro-Q canvas after loading headphone
     std::string hpCalSelectedKey;     // Canonical key: "source|rigFolder|leafFolder"
     std::string hpCalSelectedName;    // Sanitized model display name
     std::string hpCalSelectedSource;  // Source attribution label (e.g. "oratory1990")
     bool hpCalCustomMode = false;     // True when loaded via manual .txt import or clipboard paste
     std::string hpCalCustomLabel;     // Filename or "剪贴板配置"
+    std::array<PeqBandSpec, kMaxCustomPeqBands> hpCalBaseBands{}; // Unscaled 100% calibrated base bands for lossless strength drag
+    int hpCalBaseCount = 0;
     std::array<PeqBandSpec, kMaxCustomPeqBands> hpCalCustomRawPeq{};
     int hpCalCustomRawCount = 0;
     float hpCalCustomRawPreampDb = 0.0f;

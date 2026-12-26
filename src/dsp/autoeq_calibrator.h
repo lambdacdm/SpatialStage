@@ -17,8 +17,12 @@ enum class HeadphoneFormFactor : uint8_t {
 };
 
 enum class AutoEqTargetMode : int {
-    NaturalBalanced = 0, // OBR-aligned neutral (Over-Ear: same-rig HD 650 + sub-bass guard; In-Ear: DF/JM-1 neutral)
-    FullBass        = 1  // Harman consumer preference shelf
+    Hd650Reference   = 0, // Recommended for Spatial Surround (OE: same-rig HD 650 + <90Hz sub-bass guard; IE: DF/JM-1 neutral)
+    Harman           = 1, // AutoEq native Harman consumer preference shelf (+6 dB OE / +8 dB IE)
+    FlatDiffuseField = 2, // Pure Diffuse Field studio monitor reference (strips full authored Harman bass shelf)
+    // Backward-compatible aliases for existing tests
+    NaturalBalanced  = 0,
+    FullBass         = 1
 };
 
 struct RawAutoEqProfile {

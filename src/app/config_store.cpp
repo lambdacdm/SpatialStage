@@ -337,7 +337,7 @@ bool ConfigStore::saveToPath(const std::wstring& path, const AppConfig& cfg) {
     if (!f) return false;
     const auto& p = cfg.params;
 
-    f << "dspTuningVersion=11\n";
+    f << "dspTuningVersion=12\n";
     f << "activeBlueScene=" << static_cast<int>(cfg.activeBlueScene) << "\n";
     f << "activeGreenScene=" << static_cast<int>(cfg.activeGreenScene) << "\n";
     f << "spatialEnabled=" << (p.spatialEnabled ? 1 : 0) << "\n";
@@ -397,10 +397,13 @@ bool ConfigStore::saveToPath(const std::wstring& path, const AppConfig& cfg) {
     };
     f << "hpCalEqEnabled=" << (p.hpCalEqEnabled ? 1 : 0) << "\n";
     f << "hpCalOnlyWhenSpatialOn=" << (p.hpCalOnlyWhenSpatialOn ? 1 : 0) << "\n";
+    f << "hpCalBypassInHomeTheater=" << (p.hpCalBypassInHomeTheater ? 1 : 0) << "\n";
     f << "hpCalEqStrength=" << std::clamp(p.hpCalEqStrength, 0.0f, 1.0f) << "\n";
-    f << "hpCalTargetMode=" << std::clamp(cfg.hpCalTargetMode, 0, 1) << "\n";
+    f << "hpCalOptStrength=" << std::clamp(cfg.hpCalOptStrength, 0.0f, 1.0f) << "\n";
+    f << "hpCalTargetMode=" << std::clamp(cfg.hpCalTargetMode, 0, 2) << "\n";
     f << "hpCalProtectSpatialHf=" << (cfg.hpCalProtectSpatialHf ? 1 : 0) << "\n";
     f << "hpCalKeepSubBass=" << (cfg.hpCalKeepSubBass ? 1 : 0) << "\n";
+    f << "hpCalManualModified=" << (cfg.hpCalManualModified ? 1 : 0) << "\n";
     f << "hpCalSelectedKey=" << sanitizeLine(cfg.hpCalSelectedKey) << "\n";
     f << "hpCalSelectedName=" << sanitizeLine(cfg.hpCalSelectedName) << "\n";
     f << "hpCalSelectedSource=" << sanitizeLine(cfg.hpCalSelectedSource) << "\n";
@@ -413,6 +416,13 @@ bool ConfigStore::saveToPath(const std::wstring& path, const AppConfig& cfg) {
     for (int i = 0; i < nHp; ++i) {
         const auto& b = p.hpCalPeq[i];
         f << "hpCalBand" << i << "=" << (b.enabled ? 1 : 0) << "," << b.type << ","
+          << b.freqHz << "," << b.gainDb << "," << b.q << "\n";
+    }
+    const int nBase = std::clamp(cfg.hpCalBaseCount, 0, kMaxCustomPeqBands);
+    f << "hpCalBaseCount=" << nBase << "\n";
+    for (int i = 0; i < nBase; ++i) {
+        const auto& b = cfg.hpCalBaseBands[static_cast<size_t>(i)];
+        f << "hpCalBaseBand" << i << "=" << (b.enabled ? 1 : 0) << "," << b.type << ","
           << b.freqHz << "," << b.gainDb << "," << b.q << "\n";
     }
     const int nRaw = std::clamp(cfg.hpCalCustomRawCount, 0, kMaxCustomPeqBands);
@@ -540,13 +550,19 @@ bool ConfigStore::loadFromPath(const std::wstring& path, AppConfig& cfg, bool pe
         }
         else if (k == "hpCalEqEnabled") p.hpCalEqEnabled = (asInt() != 0);
         else if (k == "hpCalOnlyWhenSpatialOn") p.hpCalOnlyWhenSpatialOn = (asInt() != 0);
+        else if (k == "hpCalBypassInHomeTheater") p.hpCalBypassInHomeTheater = (asInt() != 0);
         else if (k == "hpCalEqStrength") {
             const float s = asFlt();
             if (std::isfinite(s)) p.hpCalEqStrength = std::clamp(s, 0.0f, 1.0f);
         }
-        else if (k == "hpCalTargetMode") cfg.hpCalTargetMode = std::clamp(asInt(), 0, 1);
+        else if (k == "hpCalOptStrength") {
+            const float s = asFlt();
+            if (std::isfinite(s)) cfg.hpCalOptStrength = std::clamp(s, 0.0f, 1.0f);
+        }
+        else if (k == "hpCalTargetMode") cfg.hpCalTargetMode = std::clamp(asInt(), 0, 2);
         else if (k == "hpCalProtectSpatialHf") cfg.hpCalProtectSpatialHf = (asInt() != 0);
         else if (k == "hpCalKeepSubBass") cfg.hpCalKeepSubBass = (asInt() != 0);
+        else if (k == "hpCalManualModified") cfg.hpCalManualModified = (asInt() != 0);
         else if (k == "hpCalSelectedKey") cfg.hpCalSelectedKey = v;
         else if (k == "hpCalSelectedName") cfg.hpCalSelectedName = v;
         else if (k == "hpCalSelectedSource") cfg.hpCalSelectedSource = v;
@@ -564,6 +580,11 @@ bool ConfigStore::loadFromPath(const std::wstring& path, AppConfig& cfg, bool pe
         else if (k.rfind("hpCalBand", 0) == 0) {
             const int idx = std::atoi(k.c_str() + 9);
             if (idx >= 0 && idx < kMaxCustomPeqBands) parseBandCsv(v, p.hpCalPeq[idx]);
+        }
+        else if (k == "hpCalBaseCount") cfg.hpCalBaseCount = std::clamp(asInt(), 0, kMaxCustomPeqBands);
+        else if (k.rfind("hpCalBaseBand", 0) == 0) {
+            const int idx = std::atoi(k.c_str() + 13);
+            if (idx >= 0 && idx < kMaxCustomPeqBands) parseBandCsv(v, cfg.hpCalBaseBands[static_cast<size_t>(idx)]);
         }
         else if (k == "hpCalCustomRawPreampDb") {
             const float pre = asFlt();
@@ -670,16 +691,8 @@ bool ConfigStore::loadFromPath(const std::wstring& path, AppConfig& cfg, bool pe
         migrated = true;
     }
 
-    if (migrated && persistMigration) {
-        saveToPath(path, cfg);
-    }
-
-    // ALWAYS boot into Blue plane (bridge hasn't detected native 5.1/7.1 yet; tickPeriodic switches
-    // to greenScenes within ~150ms if a 5.1/7.1 source is live!).
-    applySceneProfile(cfg.params, cfg.blueScenes[static_cast<size_t>(cfg.activeBlueScene)]);
-
-    // Reload saved custom PEQ file if present (bounded <= 256 KB to prevent GUI startup freeze!)
-    if (!cfg.customPeqPath.empty()) {
+    // Reload legacy custom PEQ file BEFORE v12 migration so v11 custom PEQ users migrate losslessly!
+    if (!cfg.customPeqPath.empty() && dspTuningVersion < 12) {
         std::error_code ec;
         if (std::filesystem::is_regular_file(cfg.customPeqPath, ec) &&
             std::filesystem::file_size(cfg.customPeqPath, ec) <= 262144u && !ec) {
@@ -692,6 +705,96 @@ bool ConfigStore::loadFromPath(const std::wstring& path, AppConfig& cfg, bool pe
         }
     }
 
+    if (dspTuningVersion < 12) {
+        // v12: Unified Single-EQ migration (WYSIWYG Pro-Q nodes in hpCalPeq[] with hpCalEqStrength=1.0,
+        //      headphone optimization strength preserved in hpCalOptStrength + hpCalBaseBands, zero ghost legacy EQ!)
+        const bool hpBound = !cfg.hpCalSelectedKey.empty() || cfg.hpCalCustomMode;
+        bool anySceneEqOn = false;
+        for (int i = 0; i < static_cast<int>(SceneSlot::Count); ++i) {
+            if (cfg.blueScenes[static_cast<size_t>(i)].eqEnabled ||
+                cfg.greenScenes[static_cast<size_t>(i)].eqEnabled) {
+                anySceneEqOn = true;
+            }
+        }
+        const bool activeBlueEqOn = cfg.blueScenes[static_cast<size_t>(cfg.activeBlueScene)].eqEnabled;
+
+        if (hpBound) {
+            const float oldStr = std::clamp(p.hpCalEqStrength, 0.0f, 1.0f);
+            cfg.hpCalOptStrength = oldStr;
+            const int n = std::clamp(p.hpCalPeqCount, 0, kMaxCustomPeqBands);
+            cfg.hpCalBaseCount = n;
+            for (int i = 0; i < n; ++i) {
+                cfg.hpCalBaseBands[static_cast<size_t>(i)] = p.hpCalPeq[i];
+                p.hpCalPeq[i].gainDb = std::clamp(p.hpCalPeq[i].gainDb * oldStr, -18.0f, 18.0f);
+            }
+            p.hpCalEqStrength = 1.0f;
+            p.hpCalBypassInHomeTheater = true;
+        } else {
+            bool hasLegacyGeq = (std::abs(p.bassShelfDb) > 0.05f || std::abs(p.trebleShelfDb) > 0.05f ||
+                                 std::abs(p.eqUserPreampDb) > 0.05f);
+            for (float g : p.graphicGainsDb) {
+                if (std::abs(g) > 0.05f) { hasLegacyGeq = true; break; }
+            }
+            const bool hasLegacyCustom = p.useCustomPeq && (p.customPeqCount > 0);
+            if (anySceneEqOn || hasLegacyGeq || hasLegacyCustom) {
+                const float legStr = std::clamp(p.eqStrength, 0.0f, 1.0f);
+                int outCnt = 0;
+                if (hasLegacyCustom) {
+                    const int cn = std::clamp(p.customPeqCount, 0, kMaxCustomPeqBands);
+                    for (int i = 0; i < cn && outCnt < kMaxCustomPeqBands; ++i) {
+                        PeqBandSpec b = p.customPeq[i];
+                        b.gainDb = std::clamp(b.gainDb * legStr, -18.0f, 18.0f);
+                        p.hpCalPeq[outCnt++] = b;
+                    }
+                } else {
+                    for (int i = 0; i < kNumGraphicEqBands && outCnt < kMaxCustomPeqBands; ++i) {
+                        PeqBandSpec b{};
+                        b.enabled = true;
+                        b.type = 0;
+                        b.freqHz = kGraphicEqFreqs[i];
+                        b.gainDb = std::clamp(p.graphicGainsDb[i] * legStr, -12.0f, 12.0f);
+                        b.q = 1.41f;
+                        p.hpCalPeq[outCnt++] = b;
+                    }
+                }
+                if (std::abs(p.bassShelfDb * legStr) > 0.05f && outCnt < kMaxCustomPeqBands) {
+                    p.hpCalPeq[outCnt++] = { true, 1, 105.0f, std::clamp(p.bassShelfDb * legStr, -12.0f, 12.0f), 0.707f };
+                }
+                if (std::abs(p.trebleShelfDb * legStr) > 0.05f && outCnt < kMaxCustomPeqBands) {
+                    p.hpCalPeq[outCnt++] = { true, 2, 5000.0f, std::clamp(p.trebleShelfDb * legStr, -12.0f, 12.0f), 0.707f };
+                }
+                p.hpCalPeqCount = outCnt;
+                p.hpCalUserPreampDb = std::clamp(p.eqUserPreampDb, -12.0f, 12.0f);
+                p.hpCalEqEnabled = activeBlueEqOn;
+            }
+            p.hpCalEqStrength = 1.0f;
+            cfg.hpCalOptStrength = 0.65f;
+            p.hpCalBypassInHomeTheater = false;
+        }
+
+        // Scrub legacy Stage-3 EQ toggles across all 8 scene slots -> zero ghost double-EQ!
+        for (int i = 0; i < static_cast<int>(SceneSlot::Count); ++i) {
+            cfg.blueScenes[static_cast<size_t>(i)].eqEnabled = false;
+            cfg.greenScenes[static_cast<size_t>(i)].eqEnabled = false;
+        }
+        p.eqEnabled = false;
+        p.useCustomPeq = false;
+        p.bassShelfDb = 0.0f;
+        p.trebleShelfDb = 0.0f;
+        p.eqStrength = 1.0f;
+        p.eqUserPreampDb = 0.0f;
+        for (float& g : p.graphicGainsDb) g = 0.0f;
+        migrated = true;
+    }
+
+    if (migrated && persistMigration) {
+        saveToPath(path, cfg);
+    }
+
+    // ALWAYS boot into Blue plane (bridge hasn't detected native 5.1/7.1 yet; tickPeriodic switches
+    // to greenScenes within ~150ms if a 5.1/7.1 source is live!).
+    applySceneProfile(cfg.params, cfg.blueScenes[static_cast<size_t>(cfg.activeBlueScene)]);
+
     // Enforce safe invariant: never show an active empty headphone calibration pill on boot
     int validHpBands = 0;
     for (int i = 0; i < std::clamp(p.hpCalPeqCount, 0, kMaxCustomPeqBands); ++i) {
@@ -700,7 +803,8 @@ bool ConfigStore::loadFromPath(const std::wstring& path, AppConfig& cfg, bool pe
             ++validHpBands;
         }
     }
-    if (validHpBands == 0 && cfg.hpCalSelectedKey.empty() && !cfg.hpCalCustomMode) {
+    if (validHpBands == 0 && std::abs(p.hpCalUserPreampDb) <= 0.01f &&
+        cfg.hpCalSelectedKey.empty() && !cfg.hpCalCustomMode) {
         p.hpCalEqEnabled = false;
         p.hpCalPeqCount = 0;
     }

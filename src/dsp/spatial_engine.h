@@ -96,6 +96,7 @@ private:
     void updateInputDetector(const float* const* inCh, int numInCh, const SpatialParams& p) noexcept;
     void writeDryDelay(const float* inL, const float* inR,
                        float* delL, float* delR, int delaySamples) noexcept;
+    void applyUnifiedEq(float* const* chBufs, int numCh, const SpatialParams& p, bool homeTheaterOut) noexcept;
     static void downmixSurroundBS775(const float* const* ch, int numCh,
                                      float* outL, float* outR, int numSamples) noexcept;
 
@@ -186,10 +187,10 @@ private:
     std::array<float, kBlockSize> loDelR_{};
     std::array<float, kBlockSize> wetL_{};
     std::array<float, kBlockSize> wetR_{};
-    std::array<float, kBlockSize> hpCalWorkL_{};
-    std::array<float, kBlockSize> hpCalWorkR_{};
-    std::array<float, kBlockSize> hpCalAltL_{};
-    std::array<float, kBlockSize> hpCalAltR_{};
+    std::array<std::array<float, kBlockSize>, kMaxCh> hpCalWork_{};
+    std::array<std::array<float, kBlockSize>, kMaxCh> hpCalAlt_{};
+    std::array<float*, kMaxCh> hpCalWorkPtrs_{};
+    std::array<float*, kMaxCh> hpCalAltPtrs_{};
 
     std::array<std::array<float, kBlockSize>, 16> shAmb_{};
     std::array<std::array<float, kBlockSize>, 16> shDir_{};

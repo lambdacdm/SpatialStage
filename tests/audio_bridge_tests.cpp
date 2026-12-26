@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <vector>
 
@@ -543,6 +544,119 @@ static void testAutoEqStoreSecurityAndConfigPersistence() {
               inCfg.hpCalSelectedKey.find('\r') == std::string::npos &&
               inCfg.hpCalCustomRawCount == 1,
               "ConfigStore AutoEq round-trip & newline sanitization verified");
+        DeleteFileW(cfgPath.c_str());
+    }
+
+    // 6. v12 Unified EQ Persistence Round-Trip (TargetMode=2, OptStrength, ManualModified, BypassHT, BaseBands)
+    {
+        wchar_t tmpDir[MAX_PATH] = {};
+        GetTempPathW(MAX_PATH, tmpDir);
+        const std::wstring cfgPath = std::wstring(tmpDir) + L"spatialstage_v12_unified_test.ini";
+
+        AppConfig outCfg{};
+        ConfigStore::initDefaultScenes(outCfg);
+        outCfg.hpCalTargetMode = 2; // FlatDiffuseField
+        outCfg.hpCalOptStrength = 0.78f;
+        outCfg.hpCalManualModified = true;
+        outCfg.params.hpCalBypassInHomeTheater = false;
+        outCfg.params.hpCalEqEnabled = true;
+        outCfg.params.hpCalEqStrength = 1.0f;
+        outCfg.hpCalBaseCount = 2;
+        outCfg.hpCalBaseBands[0] = { true, 1, 105.0f, +4.2f, 0.70f };
+        outCfg.hpCalBaseBands[1] = { true, 0, 3200.0f, -2.6f, 1.85f };
+        outCfg.params.hpCalPeqCount = 1;
+        outCfg.params.hpCalPeq[0] = { true, 0, 1500.0f, +3.1f, 2.20f };
+
+        CHECK(ConfigStore::saveToPath(cfgPath, outCfg), "Saved v12 Unified EQ AppConfig");
+        AppConfig inCfg{};
+        CHECK(ConfigStore::loadFromPath(cfgPath, inCfg, false) &&
+              inCfg.hpCalTargetMode == 2 &&
+              std::abs(inCfg.hpCalOptStrength - 0.78f) < 0.005f &&
+              inCfg.hpCalManualModified &&
+              !inCfg.params.hpCalBypassInHomeTheater &&
+              inCfg.hpCalBaseCount == 2 &&
+              std::abs(inCfg.hpCalBaseBands[0].gainDb - 4.2f) < 0.01f &&
+              std::abs(inCfg.hpCalBaseBands[1].q - 1.85f) < 0.01f &&
+              inCfg.params.hpCalPeqCount == 1 &&
+              std::abs(inCfg.params.hpCalPeq[0].gainDb - 3.1f) < 0.01f,
+              "v12 Unified EQ persistence round-trip verified (TargetMode=2, OptStrength, BaseBands, BypassHT)");
+        DeleteFileW(cfgPath.c_str());
+    }
+
+    // 7. Lossless v11 -> v12 Headphone Preset Migration (pre-scales active bands by old hpCalEqStrength, keeps unscaled base)
+    {
+        wchar_t tmpDir[MAX_PATH] = {};
+        GetTempPathW(MAX_PATH, tmpDir);
+        const std::wstring cfgPath = std::wstring(tmpDir) + L"spatialstage_v11_hp_mig.ini";
+        {
+            std::ofstream ofs(std::filesystem::path(cfgPath), std::ios::binary | std::ios::trunc);
+            ofs << "[General]\n"
+                << "dspTuningVersion=11\n"
+                << "hpCalEqEnabled=1\n"
+                << "hpCalEqStrength=0.65\n"
+                << "hpCalUserPreampDb=-1.2\n"
+                << "hpCalSelectedKey=oratory1990|over-ear|TestHP\n"
+                << "hpCalSelectedName=TestHP\n"
+                << "hpCalPeqCount=2\n"
+                << "hpCalBand0=1,1,105.0,10.0,0.70\n"
+                << "hpCalBand1=1,0,2500.0,-4.0,1.50\n";
+        }
+        AppConfig inCfg{};
+        const bool ok = ConfigStore::loadFromPath(cfgPath, inCfg, false);
+        CHECK(ok &&
+              inCfg.params.hpCalEqEnabled &&
+              inCfg.params.hpCalBypassInHomeTheater &&
+              std::abs(inCfg.hpCalOptStrength - 0.65f) < 0.005f &&
+              std::abs(inCfg.params.hpCalEqStrength - 1.0f) < 0.005f &&
+              inCfg.hpCalBaseCount == 2 &&
+              std::abs(inCfg.hpCalBaseBands[0].gainDb - 10.0f) < 0.02f &&
+              std::abs(inCfg.params.hpCalPeq[0].gainDb - 6.5f) < 0.02f &&
+              std::abs(inCfg.params.hpCalPeq[1].gainDb - (-2.6f)) < 0.02f,
+              "v11->v12 HP migration: optStr=%.2f, eqStr=%.2f, base0=%+.2f, active0=%+.2f, active1=%+.2f",
+              inCfg.hpCalOptStrength, inCfg.params.hpCalEqStrength,
+              inCfg.hpCalBaseBands[0].gainDb, inCfg.params.hpCalPeq[0].gainDb, inCfg.params.hpCalPeq[1].gainDb);
+        DeleteFileW(cfgPath.c_str());
+    }
+
+    // 8. Lossless v11 -> v12 Legacy Custom EQ Migration & Full 8-Scene Ghost-EQ Scrub
+    {
+        wchar_t tmpDir[MAX_PATH] = {};
+        GetTempPathW(MAX_PATH, tmpDir);
+        const std::wstring cfgPath = std::wstring(tmpDir) + L"spatialstage_v11_geq_mig.ini";
+        {
+            std::ofstream ofs(std::filesystem::path(cfgPath), std::ios::binary | std::ios::trunc);
+            ofs << "[General]\n"
+                << "dspTuningVersion=11\n"
+                << "hpCalEqEnabled=0\n"
+                << "eqEnabled=1\n"
+                << "eqStrength=1.0\n"
+                << "eqUserPreampDb=-1.8\n"
+                << "bassShelfDb=4.0\n"
+                << "trebleShelfDb=-1.5\n"
+                << "geq0=3.5\n"
+                << "geq5=-2.0\n"
+                << "b0_eqEnabled=1\n"
+                << "b1_eqEnabled=1\n"
+                << "g0_eqEnabled=1\n";
+        }
+        AppConfig inCfg{};
+        const bool ok = ConfigStore::loadFromPath(cfgPath, inCfg, false);
+        bool anyGhostEq = inCfg.params.eqEnabled;
+        for (int i = 0; i < 4; ++i) {
+            if (inCfg.blueScenes[i].eqEnabled || inCfg.greenScenes[i].eqEnabled) anyGhostEq = true;
+        }
+        CHECK(ok &&
+              inCfg.params.hpCalEqEnabled &&
+              !inCfg.params.hpCalBypassInHomeTheater &&
+              std::abs(inCfg.params.hpCalEqStrength - 1.0f) < 0.005f &&
+              std::abs(inCfg.params.hpCalUserPreampDb - (-1.8f)) < 0.02f &&
+              inCfg.params.hpCalPeqCount >= 12 &&
+              std::abs(inCfg.params.hpCalPeq[0].gainDb - 3.5f) < 0.02f &&
+              std::abs(inCfg.params.hpCalPeq[5].gainDb - (-2.0f)) < 0.02f &&
+              !anyGhostEq,
+              "v11->v12 Legacy GEQ+Shelves migration: bands=%d, b0=%+.2f, b5=%+.2f, pre=%+.2f, ghostEq=%d",
+              inCfg.params.hpCalPeqCount, inCfg.params.hpCalPeq[0].gainDb, inCfg.params.hpCalPeq[5].gainDb,
+              inCfg.params.hpCalUserPreampDb, anyGhostEq ? 1 : 0);
         DeleteFileW(cfgPath.c_str());
     }
 }

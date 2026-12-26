@@ -1179,6 +1179,224 @@ bool DolbyPreampBox(const char* id, float* val, float vMin, float vMax,
     return changed;
 }
 
+namespace {
+
+struct InlineFilterFlags {
+    bool allowSign = true;
+    bool allowKilo = false;
+};
+
+int inlineFloatCharFilterCallback(ImGuiInputTextCallbackData* data) {
+    const auto* fl = static_cast<const InlineFilterFlags*>(data->UserData);
+    ImWchar ch = data->EventChar;
+    if (ch >= 0xFF01 && ch <= 0xFF5E) {
+        ch = static_cast<ImWchar>(ch - 0xFEE0);
+    }
+    if (ch == 0x3002 || ch == 0x3001 || ch == ',') {
+        ch = '.';
+    } else if (ch == 0x2212 || ch == 0x2013 || ch == 0x2014) {
+        ch = '-';
+    }
+    if ((ch >= '0' && ch <= '9') || ch == '.') {
+        data->EventChar = ch;
+        return 0;
+    }
+    if (fl && fl->allowSign && (ch == '-' || ch == '+')) {
+        data->EventChar = ch;
+        return 0;
+    }
+    if (fl && fl->allowKilo && (ch == 'k' || ch == 'K')) {
+        data->EventChar = 'k';
+        return 0;
+    }
+    return 1;
+}
+
+}  // namespace
+
+bool ParseInlineFloatText(const char* buf, float vMin, float vMax, int decimals,
+                          bool allowKiloSuffix, float& outClamped) noexcept {
+    if (!buf || !*buf) return false;
+    const char* s = buf;
+    while (*s == ' ' || *s == '\t') ++s;
+    if (!*s) return false;
+    char* endPtr = nullptr;
+    float parsed = std::strtof(s, &endPtr);
+    if (endPtr == s || !std::isfinite(parsed)) return false;
+    if (allowKiloSuffix && (*endPtr == 'k' || *endPtr == 'K')) {
+        parsed *= 1000.0f;
+        ++endPtr;
+    }
+    while (*endPtr == ' ' || *endPtr == '\t') ++endPtr;
+    if (*endPtr != '\0') return false;
+    float clamped = std::clamp(parsed, vMin, vMax);
+    const float scale = (decimals <= 0) ? 1.0f : ((decimals == 1) ? 10.0f : 100.0f);
+    clamped = std::round(clamped * scale) / scale;
+    if (std::abs(clamped) < (0.5f / scale)) clamped = 0.0f;
+    outClamped = clamped;
+    return true;
+}
+
+void FormatInlineFloatText(float val, int decimals, bool showPlusSign, char* buf, size_t bufSize) noexcept {
+    if (!buf || bufSize == 0) return;
+    const float scale = (decimals <= 0) ? 1.0f : ((decimals == 1) ? 10.0f : 100.0f);
+    float v = std::isfinite(val) ? (std::round(val * scale) / scale) : 0.0f;
+    if (std::abs(v) < (0.5f / scale)) v = 0.0f;
+    if (decimals <= 0) {
+        std::snprintf(buf, bufSize, "%.0f", v);
+    } else if (decimals == 1) {
+        if (v == 0.0f) std::snprintf(buf, bufSize, "0.0");
+        else std::snprintf(buf, bufSize, showPlusSign ? "%+.1f" : "%.1f", v);
+    } else {
+        std::snprintf(buf, bufSize, showPlusSign ? "%+.2f" : "%.2f", v);
+    }
+}
+
+bool DolbyInlineFloatBox(const char* id, const char* label, const char* unit,
+                         float* val, float vMin, float vMax, float defaultVal,
+                         int decimals, bool showPlusSign, bool allowKiloSuffix,
+                         float wheelStep, float wheelMul, float boxW,
+                         char* buf, size_t bufSize, int resetEpoch,
+                         ImFont* monoFont, float s,
+                         bool* outIsActive, float* outTotalWidth) {
+    ImGui::PushID(id);
+    const bool dis = IsDisabledStyle();
+    const float rowH = std::round(32.0f * s);
+    const float boxH = std::round(28.0f * s);
+    const float gap1 = (label && *label) ? std::round(5.0f * s) : 0.0f;
+    const float gap2 = (unit && *unit) ? std::round(4.0f * s) : 0.0f;
+    const ImVec2 lblTs = (label && *label) ? ImGui::CalcTextSize(label) : ImVec2(0, 0);
+    const ImVec2 unitTs = (unit && *unit) ? ImGui::CalcTextSize(unit) : ImVec2(0, 0);
+    const float totalW = lblTs.x + gap1 + boxW + gap2 + unitTs.x;
+    if (outTotalWidth) *outTotalWidth = totalW;
+
+    const ImVec2 p0 = ImGui::GetCursorScreenPos();
+    const ImVec2 p1(p0.x + totalW, p0.y + rowH);
+    const float cy = p0.y + rowH * 0.5f;
+    const ImVec2 lblP0(p0.x, p0.y);
+    const ImVec2 lblP1(p0.x + lblTs.x + gap1 * 0.5f, p1.y);
+    const ImVec2 boxP0(p0.x + lblTs.x + gap1, cy - boxH * 0.5f);
+    const ImVec2 boxP1(boxP0.x + boxW, boxP0.y + boxH);
+
+    struct InlineActiveState {
+        bool active = false;
+        int lastFrame = -10;
+        int lastEpoch = -1;
+    };
+    static std::unordered_map<ImGuiID, InlineActiveState> activeMap;
+    const int curFrame = ImGui::GetFrameCount();
+    const ImGuiID inputId = ImGui::GetID("##if_in");
+    auto& st = activeMap[inputId];
+    const bool wasActive = !dis && st.active && (st.lastFrame == curFrame - 1) && (st.lastEpoch == resetEpoch);
+
+    const bool allHov = !dis && ImGui::IsMouseHoveringRect(p0, p1);
+    const bool boxHov = !dis && ImGui::IsMouseHoveringRect(boxP0, boxP1);
+    const bool lblHov = !dis && (lblTs.x > 0.0f) && ImGui::IsMouseHoveringRect(lblP0, lblP1);
+
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    if (wasActive) {
+        dl->AddRectFilled(ImVec2(boxP0.x - std::round(1.5f * s), boxP0.y - std::round(1.5f * s)),
+                          ImVec2(boxP1.x + std::round(1.5f * s), boxP1.y + std::round(1.5f * s)),
+                          IM_COL32(38, 216, 246, 38), std::round(6.5f * s));
+    }
+    dl->AddRectFilled(boxP0, boxP1, ApplyStyleAlpha(IM_COL32(8, 12, 22, 244)), std::round(6.0f * s));
+    const ImU32 boxBd = wasActive ? kColCyanBright
+                                  : (boxHov ? IM_COL32(38, 216, 246, 200) : IM_COL32(130, 156, 194, 130));
+    dl->AddRect(boxP0, boxP1, ApplyStyleAlpha(boxBd), std::round(6.0f * s), 0, wasActive ? 1.5f : 1.05f);
+    dl->AddLine(ImVec2(boxP0.x + std::round(5.0f * s), boxP1.y - 1.0f),
+                ImVec2(boxP1.x - std::round(5.0f * s), boxP1.y - 1.0f),
+                ApplyStyleAlpha(wasActive ? kColCyanBright : IM_COL32(38, 216, 246, 145)),
+                std::max(1.1f, 1.3f * s));
+
+    if (lblTs.x > 0.0f) {
+        dl->AddText(ImVec2(p0.x, cy - lblTs.y * 0.5f),
+                    ApplyStyleAlpha(lblHov ? kColTextPrimary : kColTextSecondary), label);
+    }
+    if (unitTs.x > 0.0f) {
+        dl->AddText(ImVec2(boxP1.x + gap2, cy - unitTs.y * 0.5f), ApplyStyleAlpha(kColTextMuted), unit);
+    }
+
+    if (!wasActive) {
+        FormatInlineFloatText(*val, decimals, showPlusSign, buf, bufSize);
+    }
+
+    ImGui::SetCursorScreenPos(boxP0);
+    if (monoFont) ImGui::PushFont(monoFont, 16.0f);
+    ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0, 0, 0, 0));
+    ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, ImVec4(0, 0, 0, 0));
+    ImGui::PushStyleColor(ImGuiCol_FrameBgActive, ImVec4(0, 0, 0, 0));
+    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.96f, 0.98f, 1.0f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_TextSelectedBg, ImVec4(0.15f, 0.85f, 0.96f, 0.35f));
+    const float padV = std::max(1.0f, (boxH - ImGui::GetTextLineHeight()) * 0.5f);
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(std::round(5.0f * s), padV));
+    ImGui::SetNextItemWidth(boxW);
+
+    InlineFilterFlags fFlags{ vMin < 0.0f, allowKiloSuffix };
+    const ImGuiInputTextFlags flags = ImGuiInputTextFlags_AutoSelectAll |
+                                      ImGuiInputTextFlags_EnterReturnsTrue |
+                                      ImGuiInputTextFlags_CallbackCharFilter;
+    const bool enterPressed = ImGui::InputText("##if_in", buf, bufSize, flags,
+                                               inlineFloatCharFilterCallback, &fFlags);
+    const bool isActive = !dis && ImGui::IsItemActive();
+    const bool deactivatedAfterEdit = !dis && ImGui::IsItemDeactivatedAfterEdit();
+    st = { isActive, curFrame, resetEpoch };
+
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor(5);
+    if (monoFont) ImGui::PopFont();
+
+    bool changed = false;
+    const bool escCancelled = ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+    if (!dis && (enterPressed || deactivatedAfterEdit) && !escCancelled) {
+        float nextVal = *val;
+        if (ParseInlineFloatText(buf, vMin, vMax, decimals, allowKiloSuffix, nextVal)) {
+            if (std::abs(nextVal - *val) > 1e-4f) {
+                *val = nextVal;
+                changed = true;
+            }
+        }
+        FormatInlineFloatText(*val, decimals, showPlusSign, buf, bufSize);
+    } else if (!dis && escCancelled && wasActive) {
+        FormatInlineFloatText(*val, decimals, showPlusSign, buf, bufSize);
+    }
+
+    if (lblHov && !isActive && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+        if (std::abs(*val - defaultVal) > 1e-4f) {
+            *val = defaultVal;
+            FormatInlineFloatText(*val, decimals, showPlusSign, buf, bufSize);
+            changed = true;
+        }
+    }
+
+    if (allHov && !isActive) {
+        ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
+        const float wheel = ImGui::GetIO().MouseWheel;
+        if (std::abs(wheel) > 0.01f) {
+            float nextVal = *val;
+            if (wheelMul > 1.001f) {
+                nextVal = (wheel > 0.0f) ? (*val * wheelMul) : (*val / wheelMul);
+            } else {
+                nextVal = *val + ((wheel > 0.0f) ? wheelStep : -wheelStep);
+            }
+            nextVal = std::clamp(nextVal, vMin, vMax);
+            const float scale = (decimals <= 0) ? 1.0f : ((decimals == 1) ? 10.0f : 100.0f);
+            nextVal = std::round(nextVal * scale) / scale;
+            if (std::abs(nextVal) < (0.5f / scale)) nextVal = 0.0f;
+            if (std::abs(nextVal - *val) > 1e-4f) {
+                *val = nextVal;
+                FormatInlineFloatText(*val, decimals, showPlusSign, buf, bufSize);
+                changed = true;
+            }
+        }
+    }
+
+    ImGui::SetCursorScreenPos(p0);
+    ImGui::Dummy(ImVec2(totalW, rowH));
+    if (outIsActive) *outIsActive = isActive;
+    ImGui::PopID();
+    return changed;
+}
+
 bool DolbyPillButton(const char* id, const char* text, bool active, ImU32 accentCol, float s) {
     ImGui::PushID(id);
     const ImVec2 ts = ImGui::CalcTextSize(text);

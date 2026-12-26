@@ -1065,10 +1065,28 @@ AutoEqFitResult AutoEqCalibrator::calibrate(const RawAutoEqProfile& hp,
     std::array<double, kGridPoints> delta{};
     bool usedHd650 = false;
 
-    if (opts.targetMode == AutoEqTargetMode::FullBass) {
-        // Mode D: Harman consumer preference curve
+    if (opts.targetMode == AutoEqTargetMode::Harman) {
+        // Mode D: Harman consumer preference curve (AutoEq native target)
         for (int i = 0; i < kGridPoints; ++i) {
             delta[i] = std::min(8.0, eHp[i]);
+        }
+    } else if (opts.targetMode == AutoEqTargetMode::FlatDiffuseField) {
+        // Mode E: Pure Diffuse Field studio monitor reference (peel full authored bass shelf, up to 10 dB for 8 dB IEMs!)
+        const double peel = std::clamp(static_cast<double>(hp.targetBassDb), 0.0, 10.0);
+        const auto bPeel = makeAnchoredBassShelf(peel);
+        for (int i = 0; i < kGridPoints; ++i) {
+            double v = eHp[i] - bPeel[i];
+            double posCap = 8.0;
+            if (hp.formFactor == HeadphoneFormFactor::Earbud) {
+                posCap = 8.0 - 5.0 * smoothEarbudBassWeight(freqs[i]); // <= +3.0 dB below 100 Hz
+            } else if (hp.formFactor == HeadphoneFormFactor::OverEar ||
+                       hp.formFactor == HeadphoneFormFactor::OnEar) {
+                posCap = 8.0 - 4.0 * smoothSubBassWeight(freqs[i]);    // <= +4.0 dB below 90 Hz
+            } else {
+                posCap = 8.0 - 2.0 * smoothSubBassWeight(freqs[i]);    // <= +6.0 dB below 90 Hz
+            }
+            if (v > posCap) v = posCap;
+            delta[i] = v;
         }
     } else if (hp.formFactor == HeadphoneFormFactor::OverEar || hp.formFactor == HeadphoneFormFactor::OnEar) {
         if (sameRigHd650 != nullptr && sameRigHd650->bandCount > 0) {
