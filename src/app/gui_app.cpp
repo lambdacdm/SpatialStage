@@ -670,12 +670,35 @@ void SpatialStageApp::syncActiveParamsToCurrentScene() noexcept {
 void SpatialStageApp::pushParamsAndSave(bool saveToDisk) {
     syncActiveParamsToCurrentScene();
     engine_.publishParams(config_.params);
+    if (smokeTestMode_) return; // Hard isolation: smoke tests NEVER dirty or overwrite user config.ini!
     configDirty_ = true;
     if (saveToDisk) {
         ConfigStore::save(config_);
         configDirty_ = false;
         lastConfigSave_ = std::chrono::steady_clock::now();
     }
+}
+
+void SpatialStageApp::commitPendingPreampEdit() {
+    if (activePreampTab_ == 0) {
+        float v = config_.params.eqUserPreampDb;
+        if (ui::ParsePreampInputText(eqPreampBuf_, -12.0f, 12.0f, v) &&
+            std::abs(v - config_.params.eqUserPreampDb) > 0.01f) {
+            config_.params.eqUserPreampDb = v;
+            pushParamsAndSave(true);
+        }
+        ui::FormatPreampText(config_.params.eqUserPreampDb, eqPreampBuf_, sizeof(eqPreampBuf_));
+    } else if (activePreampTab_ == 1) {
+        float v = config_.params.hpCalUserPreampDb;
+        if (ui::ParsePreampInputText(hpPreampBuf_, -12.0f, 12.0f, v) &&
+            std::abs(v - config_.params.hpCalUserPreampDb) > 0.01f) {
+            config_.params.hpCalUserPreampDb = v;
+            pushParamsAndSave(true);
+        }
+        ui::FormatPreampText(config_.params.hpCalUserPreampDb, hpPreampBuf_, sizeof(hpPreampBuf_));
+    }
+    activePreampTab_ = -1;
+    ++preampEpoch_;
 }
 
 void SpatialStageApp::toggleSpatialEnabled(bool showOsd) {
@@ -706,7 +729,7 @@ void SpatialStageApp::toggleSpatialEnabled(bool showOsd) {
             osd_.showToast(L"空间环绕声已启用", sub, true);
         } else {
             const bool hpStillOn = config_.params.hpCalEqEnabled &&
-                                   config_.params.hpCalPeqCount > 0 &&
+                                   (config_.params.hpCalPeqCount > 0 || std::abs(config_.params.hpCalUserPreampDb) > 0.01f) &&
                                    config_.params.outputTarget == OutputTarget::Headphones &&
                                    !config_.params.hpCalOnlyWhenSpatialOn;
             osd_.showToast(L"空间环绕声已关闭",
@@ -1091,6 +1114,9 @@ void SpatialStageApp::renderTopHeader() {
         if (tabDisabled) ImGui::BeginDisabled();
         if (DolbyNavTab(tabLabels[i], static_cast<int>(activePage_) == i, h, dpiScale_)) {
             const auto nextPage = static_cast<AppPage>(i);
+            if (activePage_ == AppPage::Equalizer && nextPage != AppPage::Equalizer) {
+                commitPendingPreampEdit();
+            }
             if ((nextPage == AppPage::AppsGlobal || nextPage == AppPage::Soundstage) &&
                 activePage_ != nextPage &&
                 uiSnap_.audioInitialized && !sessionPollQueued_.load(std::memory_order_acquire)) {
@@ -1388,7 +1414,9 @@ void SpatialStageApp::renderSlimBanners() {
                    "改为 Win+Alt+S", [this]() {
                        config_.hotkeyModifiers = MOD_WIN | MOD_ALT;
                        config_.hotkeyVk = 'S';
-                       hotkeyConflict_ = !trayHotkey_.registerHotkey(hwnd_, config_.hotkeyModifiers, config_.hotkeyVk);
+                       if (!smokeTestMode_) {
+                           hotkeyConflict_ = !trayHotkey_.registerHotkey(hwnd_, config_.hotkeyModifiers, config_.hotkeyVk);
+                       }
                        pushParamsAndSave(true);
                    }, nullptr);
     }

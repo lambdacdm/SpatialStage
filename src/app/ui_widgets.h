@@ -95,10 +95,24 @@ bool DolbyOutlineButton(const char* label, ImVec2 size, float s, bool highlighte
 // Compact vector-icon outline button (e.g. 34x34 dp "详细调节" next to Soundstage headphone pill)
 bool DolbyIconButton(const char* id, VectorIcon icon, ImVec2 size, float s, bool highlighted = false);
 
+// Exact rendered width of DolbyHeadphonePill (single source of truth for centered header layout!)
+float CalcDolbyHeadphonePillWidth(const char* text, float maxWidth, float s);
+
 // Soundstage quick headphone selector pill (vector Headphones + truncated model + ChevronDown; ZERO emoji tofu!)
 // state: 0 = Off/Unselected, 1 = Active (cyan glow), 2 = Paused/Bypassed (dimmed amber dot)
 bool DolbyHeadphonePill(const char* id, const char* text, int state, float maxWidth, float height, float s,
                         float* outActualWidth = nullptr);
+
+// Compact IME-safe editable numeric Preamp capsule ("Preamp [ 0.0 ] dB", ~147 dp wide, 32 dp tall).
+// Maps Chinese IME punctuation (。/、/full-width digits/minus), commits on Enter/blur, Esc cancels,
+// wheel steps +-0.5 dB, double-click "Preamp" label resets to 0.0 dB.
+float CalcDolbyPreampBoxWidth(float s);
+bool ParsePreampInputText(const char* buf, float vMin, float vMax, float& outClamped) noexcept;
+void FormatPreampText(float val, char* buf, size_t bufSize) noexcept;
+bool DolbyPreampBox(const char* id, float* val, float vMin, float vMax,
+                    char* buf, size_t bufSize, int resetEpoch,
+                    ImFont* monoFont, float s,
+                    bool* outIsActive = nullptr, float* outWidth = nullptr);
 
 // Clickable status pill button (e.g. lightweight Global Mode toggle on main page)
 bool DolbyPillButton(const char* id, const char* text, bool active, ImU32 accentCol, float s);

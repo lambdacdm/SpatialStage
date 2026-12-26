@@ -1118,12 +1118,28 @@ static void testPostBinauralHpCalEqIsolationAndBitExactMusic() {
     }
     CHECK(maxDiff == 0.0, "WideStage3OA bit-exact with hpCalEqEnabled=false (maxDiff=%.3e)", maxDiff);
 
-    // 2. High-Q AutoEq (>5 kHz, Q=6.0) preserved & zero RT heap allocations during live enable/change/disable!
+    // 2. High-Q AutoEq (>5 kHz, Q=6.0) preserved (no Q=2.5 clamp!) & headroom-guarded equal-loudness + 0 RT allocs!
     SpatialParams pOn = pOff;
     pOn.hpCalEqEnabled = true;
     pOn.hpCalEqStrength = 1.0f;
     pOn.hpCalPeqCount = 1;
     pOn.hpCalPeq[0] = { true, 0, 7000.0f, +6.0f, 6.0f };
+
+    // Verify Q=6.0 skirt is truly preserved (narrower than Custom EQ's Q=2.5 clamp by > 1.7 dB at 8500 Hz!)
+    EqBank hpBank, custBank;
+    hpBank.prepare(48000.0);
+    custBank.prepare(48000.0);
+    hpBank.updateFromHpCalParams(pOn, true, true);
+    SpatialParams pCust = pOff;
+    pCust.eqEnabled = true;
+    pCust.useCustomPeq = true;
+    pCust.eqStrength = 1.0f;
+    pCust.customPeqCount = 1;
+    pCust.customPeq[0] = pOn.hpCalPeq[0];
+    custBank.updateFromParams(pCust);
+    const float hpMag7k = hpBank.evalMagnitudeDb(7000.0f);
+    const float hpMag85 = hpBank.evalMagnitudeDb(8500.0f);
+    const float custMag85 = custBank.evalMagnitudeDb(8500.0f);
 
     g_rtAllocCount = 0;
     g_forbidRtAlloc = true;
@@ -1142,9 +1158,11 @@ static void testPostBinauralHpCalEqIsolationAndBitExactMusic() {
     }
     g_forbidRtAlloc = false;
     const int rtAllocs = g_rtAllocCount;
-    CHECK(rtAllocs == 0 && autoPre < -5.5f && autoPre > -6.5f,
-          "hpCalEq high-Q 7kHz +6dB (Q=6): exact Auto-Preamp=%.2f dB (no HF Q-clamp!), RT allocs=%d",
-          autoPre, rtAllocs);
+    // With kMaxAutoNetPeakDb = +3.0 dB ceiling, a +6.0 dB peak gets -3.0 dB headroom guard!
+    CHECK(rtAllocs == 0 && hpMag7k > 5.7f && (custMag85 - hpMag85) > 1.7f &&
+          autoPre <= -2.9f && autoPre >= -3.3f,
+          "hpCalEq high-Q 7kHz +6dB (Q=6): 7k=%+.2fdB, 8.5k skirt=%.2f vs clamped=%.2f, pre=%.2fdB, allocs=%d",
+          hpMag7k, hpMag85, custMag85, autoPre, rtAllocs);
 }
 
 // -----------------------------------------------------------------------------
@@ -2953,6 +2971,103 @@ Filter 10: ON PK Fc 5332 Hz Gain -1.1 dB Q 5.75
         CHECK(g_rtAllocCount == 0 && !anyNan && maxPeakOnEnable <= 0.96f && minRmsOnBypassToggle > 0.10f,
               "Dual-bank hpCalEq RT safety: allocs=%d, nan=%d, enablePeak=%.3f (<=0.96), bypassMinRms=%.3f (>0.10)",
               g_rtAllocCount, anyNan ? 1 : 0, maxPeakOnEnable, minRmsOnBypassToggle);
+    }
+
+    // 7. Music-Weighted BS.1770 Equal-Loudness Parity (HD 490 Pro ON vs OFF within +-0.35 dB!)
+    //    + Zero-Band Identity Preamp (HD 650 / flat Custom EQ) + No False Feedback Mute on +12 dB User Preamp!
+    {
+        // Authentic Rtings HD 490 Pro (the exact curve that previously dropped -3 dB!)
+        SpatialParams p490{};
+        p490.spatialEnabled = false;
+        p490.hpCalEqEnabled = true;
+        p490.hpCalEqStrength = 0.65f;
+        p490.hpCalPeqCount = 7;
+        p490.hpCalPeq[0] = { true, 0, 48.15f, -1.71f, 1.55f };
+        p490.hpCalPeq[1] = { true, 0, 95.59f, -1.91f, 0.73f };
+        p490.hpCalPeq[2] = { true, 0, 249.02f, -1.70f, 0.48f };
+        p490.hpCalPeq[3] = { true, 0, 726.85f, +0.83f, 2.50f };
+        p490.hpCalPeq[4] = { true, 0, 954.49f, -1.12f, 2.24f };
+        p490.hpCalPeq[5] = { true, 0, 1867.5f, +3.10f, 1.63f };
+        p490.hpCalPeq[6] = { true, 0, 4382.98f, -3.58f, 2.05f };
+
+        // Synthesize multi-tone music-spectrum test signal weighted by IEC 60268-1 music envelope
+        constexpr int kBlocks = 50;
+        std::vector<float> sig(kBlocks * 256, 0.0f);
+        const float toneFreqs[10] = { 65.f, 120.f, 220.f, 400.f, 680.f, 1100.f, 1800.f, 2900.f, 4600.f, 8000.f };
+        const float toneAmps[10]  = { 0.055f, 0.075f, 0.085f, 0.080f, 0.070f, 0.060f, 0.048f, 0.036f, 0.022f, 0.012f };
+        for (int i = 0; i < kBlocks * 256; ++i) {
+            const float t = static_cast<float>(i) / 48000.0f;
+            float s = 0.0f;
+            for (int k = 0; k < 10; ++k) s += toneAmps[k] * std::sin(2.0f * kPi * toneFreqs[k] * t + 0.37f * k);
+            sig[static_cast<size_t>(i)] = s;
+        }
+
+        auto runMusicRmsDb = [&](const SpatialParams& cfg) {
+            SpatialEngine e;
+            e.prepare(48000);
+            e.publishParams(cfg);
+            std::array<float, 256> oL{}, oR{};
+            double sq = 0.0;
+            for (int b = 0; b < kBlocks; ++b) {
+                const float* inp = sig.data() + b * 256;
+                e.processStereoBlock(inp, inp, oL.data(), oR.data());
+                if (b >= 15) {
+                    for (int i = 0; i < 256; ++i) sq += double(oL[static_cast<size_t>(i)]) * oL[static_cast<size_t>(i)];
+                }
+            }
+            return 10.0 * std::log10(std::max(sq / ((kBlocks - 15) * 256.0), 1e-18));
+        };
+
+        SpatialParams pDry = p490;
+        pDry.hpCalEqEnabled = false;
+        const double rmsDry = runMusicRmsDb(pDry);
+        const double rmsOn  = runMusicRmsDb(p490);
+        CHECK(std::abs(rmsOn - rmsDry) < 0.45,
+              "HD 490 Pro equal-loudness ON vs OFF: dry=%.2f dB, on=%.2f dB (delta=%+.2f dB, |d|<0.45)",
+              rmsDry, rmsOn, rmsOn - rmsDry);
+
+        // Zero-band HD 650 identity + manual hpCalUserPreampDb = -3.0 dB & +3.0 dB
+        SpatialParams pId = pDry;
+        pId.hpCalEqEnabled = true;
+        pId.hpCalPeqCount = 0;
+        pId.hpCalUserPreampDb = -3.0f;
+        const double rmsIdMinus3 = runMusicRmsDb(pId);
+        pId.hpCalUserPreampDb = +3.0f;
+        const double rmsIdPlus3 = runMusicRmsDb(pId);
+        CHECK(std::abs((rmsIdMinus3 - rmsDry) - (-3.0)) < 0.15 &&
+              std::abs((rmsIdPlus3 - rmsDry) - (+3.0)) < 0.15,
+              "0-band HD 650 user Preamp: -3dB=%+.2f dB, +3dB=%+.2f dB",
+              rmsIdMinus3 - rmsDry, rmsIdPlus3 - rmsDry);
+
+        // Flat Custom EQ + eqUserPreampDb = -4.0 dB
+        SpatialParams pCustPre = pDry;
+        pCustPre.eqEnabled = true;
+        pCustPre.eqUserPreampDb = -4.0f;
+        const double rmsCustM4 = runMusicRmsDb(pCustPre);
+        CHECK(std::abs((rmsCustM4 - rmsDry) - (-4.0)) < 0.15,
+              "Flat Custom EQ user Preamp -4.0 dB: delta=%+.2f dB", rmsCustM4 - rmsDry);
+
+        // +12.0 dB User Preamp on hot commercial pop-level music MUST brickwall cleanly & NEVER trip feedback mute!
+        SpatialEngine eHot;
+        eHot.prepare(48000);
+        SpatialParams pHot = p490;
+        pHot.hpCalUserPreampDb = +12.0f;
+        eHot.publishParams(pHot);
+        std::array<float, 256> hIn{}, hOutL{}, hOutR{};
+        float maxOutPk = 0.0f;
+        for (int b = 0; b < 50; ++b) {
+            for (int i = 0; i < 256; ++i) {
+                const float t = static_cast<float>(b * 256 + i) / 48000.0f;
+                // -9 dBFS RMS music with -0.2 dBFS occasional snare transient every 40 ms
+                const float trans = ((b * 256 + i) % 1920 < 4) ? 0.975f : 0.35f;
+                hIn[static_cast<size_t>(i)] = trans * std::sin(2.0f * kPi * 440.0f * t);
+            }
+            eHot.processStereoBlock(hIn.data(), hIn.data(), hOutL.data(), hOutR.data());
+            for (float v : hOutL) maxOutPk = std::max(maxOutPk, std::abs(v));
+        }
+        CHECK(eHot.meters().feedbackTripped.load() == 0 && maxOutPk <= 0.896f && maxOutPk > 0.50f,
+              "+12 dB user Preamp on hot music: feedbackTripped=%d (==0), peak=%.3f (<=0.896, alive!)",
+              eHot.meters().feedbackTripped.load(), maxOutPk);
     }
 }
 

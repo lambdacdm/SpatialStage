@@ -441,6 +441,42 @@ static void testAutoEqStoreSecurityAndConfigPersistence() {
         CHECK(!rSony.empty() && !rMdrp.empty() && !rDia.empty() && rAll.size() >= 5,
               "Aliases & diacritics: sony=%zu, moondrop=%zu, celestee=%zu, multi-source HD650=%zu",
               rSony.size(), rMdrp.size(), rDia.size(), rAll.size());
+
+        // HD 490 vs HD490 deduplication & authority fix: MUST surface oratory1990 (same-rig HD 650!) at #1
+        const auto r490Mix = store.search("hd 490 pro mixing", 0, true, 10);
+        const auto r490Full = store.search("hd 490 pro mixing", 0, false, 10);
+        const auto r490Prod = store.search("hd 490 pro producing", 0, true, 10);
+        CHECK(!r490Mix.empty() && r490Mix[0].source == "oratory1990" && r490Mix[0].hd650EntryIdx >= 0 &&
+              !r490Full.empty() && r490Full[0].source == "oratory1990" &&
+              !r490Prod.empty() && r490Prod[0].source == "oratory1990" && r490Prod[0].hd650EntryIdx >= 0,
+              "HD 490 Pro search selects oratory1990 (same-rig HD650): mix=%s(hd=%d) prod=%s(hd=%d)",
+              r490Mix.empty() ? "" : r490Mix[0].source.c_str(), r490Mix.empty() ? -1 : r490Mix[0].hd650EntryIdx,
+              r490Prod.empty() ? "" : r490Prod[0].source.c_str(), r490Prod.empty() ? -1 : r490Prod[0].hd650EntryIdx);
+
+        // Zero false-positive pollution from source digits / broken token adjacency ("dt990", "ie600", "xm5")
+        const auto rDt990 = store.search("dt990", 0, true, 40);
+        bool badDt1770 = false;
+        for (const auto& x : rDt990) if (x.name.find("1770") != std::string::npos) badDt1770 = true;
+        const auto rIe600 = store.search("ie600", 0, true, 40);
+        bool badHd600 = false;
+        for (const auto& x : rIe600) if (x.name.find("HD 600") != std::string::npos) badHd600 = true;
+        const auto rXm5 = store.search("xm5", 0, true, 40);
+        bool badM50x = false;
+        for (const auto& x : rXm5) if (x.name.find("M50x") != std::string::npos) badM50x = true;
+        CHECK(!badDt1770 && !badHd600 && !badM50x,
+              "Contiguous token gate prevents false matches: dt1770=%d, hd600=%d, m50x=%d",
+              badDt1770 ? 1 : 0, badHd600 ? 1 : 0, badM50x ? 1 : 0);
+
+        // '+' model preservation during deduplication (CCA CRA vs CCA CRA+)
+        const auto rCra = store.search("cca cra", 0, true, 20);
+        bool hasCraBase = false, hasCraPlus = false;
+        for (const auto& x : rCra) {
+            if (x.name == "CCA CRA") hasCraBase = true;
+            if (x.name == "CCA CRA+") hasCraPlus = true;
+        }
+        CHECK(hasCraBase && hasCraPlus,
+              "Model dedup preserves '+' variants cleanly: CCA CRA=%d, CCA CRA+=%d",
+              hasCraBase ? 1 : 0, hasCraPlus ? 1 : 0);
     }
 
     // 4. Security: nested parentheses INDEX.md parser, RFC 3986 encoding, & path-traversal rejection!
@@ -473,6 +509,8 @@ static void testAutoEqStoreSecurityAndConfigPersistence() {
 
         AppConfig outCfg{};
         ConfigStore::initDefaultScenes(outCfg);
+        outCfg.params.eqUserPreampDb = -2.5f;
+        outCfg.params.hpCalUserPreampDb = +1.5f;
         outCfg.params.hpCalEqEnabled = true;
         outCfg.params.hpCalOnlyWhenSpatialOn = true;
         outCfg.params.hpCalEqStrength = 0.72f;
@@ -492,6 +530,8 @@ static void testAutoEqStoreSecurityAndConfigPersistence() {
 
         AppConfig inCfg{};
         CHECK(ConfigStore::loadFromPath(cfgPath, inCfg, false) &&
+              std::abs(inCfg.params.eqUserPreampDb - (-2.5f)) < 0.01f &&
+              std::abs(inCfg.params.hpCalUserPreampDb - (+1.5f)) < 0.01f &&
               inCfg.params.hpCalEqEnabled &&
               inCfg.params.hpCalOnlyWhenSpatialOn &&
               std::abs(inCfg.params.hpCalEqStrength - 0.72f) < 0.005f &&

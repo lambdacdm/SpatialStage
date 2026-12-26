@@ -112,7 +112,9 @@ public:
     }
 
     // In-place stereo or multichannel processing (zero heap allocations, O(1) per sample).
-    void process(float* const* chBufs, int numCh, int numSamples, bool enableFeedbackBreaker = true) noexcept {
+    void process(float* const* chBufs, int numCh, int numSamples,
+                 bool enableFeedbackBreaker = true,
+                 const float* feedbackMonitorPeak = nullptr) noexcept {
         if (clearTripPending_.exchange(false, std::memory_order_acq_rel)) {
             feedbackHotCount_ = 0;
             feedbackTripped_.store(false, std::memory_order_release);
@@ -162,7 +164,8 @@ public:
 
             // 2. Feedback runaway breaker (only sustained full-scale screech)
             if (enableFeedbackBreaker && !tripped) {
-                if (rawPeak > kHotThresh) {
+                const float fbPeak = feedbackMonitorPeak ? feedbackMonitorPeak[i] : rawPeak;
+                if (fbPeak > kHotThresh) {
                     if (++feedbackHotCount_ >= feedbackLimitSamples_) {
                         tripped = true;
                         feedbackTripped_.store(true, std::memory_order_release);

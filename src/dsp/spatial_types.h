@@ -147,6 +147,7 @@ struct SpatialParams {
     float graphicGainsDb[kNumGraphicEqBands] = {};
     int customPeqCount = 0;
     float customPeqPreampDb = 0.0f;
+    float eqUserPreampDb = 0.0f;      // [-12.0, +12.0] user-editable Preamp for Custom EQ (Option A)
     PeqBandSpec customPeq[kMaxCustomPeqBands] = {};
 
     // Output trim & calibration
@@ -166,6 +167,7 @@ struct SpatialParams {
     float hpCalEqStrength = 0.65f;       // [0.0, 1.0] linear dB scaling (default 65% natural tolerance)
     int hpCalPeqCount = 0;
     float hpCalPeqPreampDb = 0.0f;
+    float hpCalUserPreampDb = 0.0f;      // [-12.0, +12.0] user-editable Preamp for Headphone Calibration (Option A)
     uint32_t hpCalProfileEpoch = 0;      // Incremented on headphone/guardrail switch -> 10 ms clickless bank crossfade
     PeqBandSpec hpCalPeq[kMaxCustomPeqBands] = {};
 

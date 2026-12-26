@@ -4,6 +4,7 @@
 #include <shlobj.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -17,6 +18,8 @@
 namespace spatial {
 
 namespace {
+
+std::atomic<bool> s_smokeTestMode{ false };
 
 std::string joinWList(const std::vector<std::wstring>& v) {
     std::string out;
@@ -316,7 +319,16 @@ void ConfigStore::applyPreset(PresetId preset, SpatialParams& p) {
     p.levelerStrength = keepLv;
 }
 
+void ConfigStore::setSmokeTestMode(bool enable) noexcept {
+    s_smokeTestMode.store(enable, std::memory_order_release);
+}
+
+bool ConfigStore::isSmokeTestMode() noexcept {
+    return s_smokeTestMode.load(std::memory_order_acquire);
+}
+
 bool ConfigStore::save(const AppConfig& cfg) {
+    if (isSmokeTestMode()) return true;
     return saveToPath(getConfigPath(), cfg);
 }
 
@@ -337,6 +349,7 @@ bool ConfigStore::saveToPath(const std::wstring& path, const AppConfig& cfg) {
     f << "eqStrength=" << p.eqStrength << "\n";
     f << "bassShelfDb=" << p.bassShelfDb << "\n";
     f << "trebleShelfDb=" << p.trebleShelfDb << "\n";
+    f << "eqUserPreampDb=" << (std::isfinite(p.eqUserPreampDb) ? std::clamp(p.eqUserPreampDb, -12.0f, 12.0f) : 0.0f) << "\n";
     for (int i = 0; i < kNumGraphicEqBands; ++i) {
         f << "geq" << i << "=" << p.graphicGainsDb[i] << "\n";
     }
@@ -394,6 +407,7 @@ bool ConfigStore::saveToPath(const std::wstring& path, const AppConfig& cfg) {
     f << "hpCalCustomMode=" << (cfg.hpCalCustomMode ? 1 : 0) << "\n";
     f << "hpCalCustomLabel=" << sanitizeLine(cfg.hpCalCustomLabel) << "\n";
     f << "hpCalPeqPreampDb=" << (std::isfinite(p.hpCalPeqPreampDb) ? p.hpCalPeqPreampDb : 0.0f) << "\n";
+    f << "hpCalUserPreampDb=" << (std::isfinite(p.hpCalUserPreampDb) ? std::clamp(p.hpCalUserPreampDb, -12.0f, 12.0f) : 0.0f) << "\n";
     const int nHp = std::clamp(p.hpCalPeqCount, 0, kMaxCustomPeqBands);
     f << "hpCalPeqCount=" << nHp << "\n";
     for (int i = 0; i < nHp; ++i) {
@@ -419,6 +433,15 @@ bool ConfigStore::saveToPath(const std::wstring& path, const AppConfig& cfg) {
 }
 
 bool ConfigStore::load(AppConfig& cfg, bool persistMigration) {
+    if (isSmokeTestMode()) {
+        // Pure in-memory factory defaults: never read user config.ini, custom PEQ files, or HKCU Run!
+        cfg = AppConfig{};
+        initDefaultScenes(cfg);
+        cfg.activeBlueScene = SceneSlot::Music;
+        cfg.activeGreenScene = SceneSlot::Game;
+        applySceneProfile(cfg.params, cfg.blueScenes[static_cast<size_t>(cfg.activeBlueScene)]);
+        return false;
+    }
     return loadFromPath(getConfigPath(), cfg, persistMigration);
 }
 
@@ -478,6 +501,10 @@ bool ConfigStore::loadFromPath(const std::wstring& path, AppConfig& cfg, bool pe
         else if (k == "eqStrength") p.eqStrength = std::clamp(asFlt(), 0.0f, 1.0f);
         else if (k == "bassShelfDb") p.bassShelfDb = std::clamp(asFlt(), -6.0f, 6.0f);
         else if (k == "trebleShelfDb") p.trebleShelfDb = std::clamp(asFlt(), -6.0f, 6.0f);
+        else if (k == "eqUserPreampDb") {
+            const float pre = asFlt();
+            if (std::isfinite(pre)) p.eqUserPreampDb = std::clamp(pre, -12.0f, 12.0f);
+        }
         else if (k == "userTrimDb") p.userTrimDb = std::clamp(asFlt(), -12.0f, 6.0f);
         else if (k == "lfeTrimMinus10Db") p.lfeTrimMinus10Db = (asInt() != 0);
         else if (k.rfind("geq", 0) == 0 && k.size() == 4) {
@@ -528,6 +555,10 @@ bool ConfigStore::loadFromPath(const std::wstring& path, AppConfig& cfg, bool pe
         else if (k == "hpCalPeqPreampDb") {
             const float pre = asFlt();
             if (std::isfinite(pre)) p.hpCalPeqPreampDb = std::clamp(pre, -24.0f, 0.0f);
+        }
+        else if (k == "hpCalUserPreampDb") {
+            const float pre = asFlt();
+            if (std::isfinite(pre)) p.hpCalUserPreampDb = std::clamp(pre, -12.0f, 12.0f);
         }
         else if (k == "hpCalPeqCount") p.hpCalPeqCount = std::clamp(asInt(), 0, kMaxCustomPeqBands);
         else if (k.rfind("hpCalBand", 0) == 0) {
@@ -678,6 +709,7 @@ bool ConfigStore::loadFromPath(const std::wstring& path, AppConfig& cfg, bool pe
 }
 
 bool ConfigStore::setLaunchAtLogin(bool enable) {
+    if (isSmokeTestMode()) return true;
     HKEY hKey = nullptr;
     if (RegOpenKeyExW(HKEY_CURRENT_USER,
                       L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",

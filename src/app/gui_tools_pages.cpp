@@ -26,15 +26,19 @@ void SpatialStageApp::renderPageEqualizer(float width, float height) {
     const float padX = (width < dp(900.0f)) ? dp(28.0f) : dp(38.0f);
     const float contentW = width - padX * 2.0f;
     const float topY = dp(14.0f);
+    const bool narrowTopBar = (contentW < dp(860.0f));
 
-    // Top-left Dolby Segmented Sub-Tabs (replaces redundant 32pt "均衡器" title -> +14 dp extra height!)
-    const float subTabW = dp(248.0f);
+    // Top-left Dolby Segmented Sub-Tabs (reclaims +36 dp when narrow so Preamp never collides at 1020x670!)
+    const float subTabW = narrowTopBar ? dp(212.0f) : dp(248.0f);
     const float subTabH = dp(36.0f);
     ImGui::SetCursorPos(ImVec2(padX, topY));
     const ImVec2 segScrP0 = ImGui::GetCursorScreenPos();
     const char* eqSubLbls[2] = { "自定义均衡", "耳机优化" };
     ImGui::PushFont(fonts_.regular, 18.0f);
-    if (DolbySegmented("##eq_subtabs", eqSubLbls, 2, &eqSubTab_, subTabW, subTabH, dpiScale_)) {
+    int nextSubTab = eqSubTab_;
+    if (DolbySegmented("##eq_subtabs", eqSubLbls, 2, &nextSubTab, subTabW, subTabH, dpiScale_)) {
+        commitPendingPreampEdit();
+        eqSubTab_ = nextSubTab;
         if (eqSubTab_ == 1) autoEqStore_.ensureLoaded();
     }
     ImGui::PopFont();
@@ -43,10 +47,11 @@ void SpatialStageApp::renderPageEqualizer(float width, float height) {
     {
         ImDrawList* dl = ImGui::GetWindowDrawList();
         const float halfSeg = subTabW * 0.5f;
+        const bool hpHasEffect = (config_.params.hpCalPeqCount > 0) || (std::abs(config_.params.hpCalUserPreampDb) > 0.01f);
         if (eqSubTab_ == 1 && config_.params.eqEnabled) {
             const ImVec2 dotC(segScrP0.x + halfSeg - dp(12.0f), segScrP0.y + dp(10.0f));
             dl->AddCircleFilled(dotC, dp(3.0f), kColCyan, 10);
-        } else if (eqSubTab_ == 0 && config_.params.hpCalEqEnabled && config_.params.hpCalPeqCount > 0) {
+        } else if (eqSubTab_ == 0 && config_.params.hpCalEqEnabled && hpHasEffect) {
             const ImVec2 dotC(segScrP0.x + subTabW - dp(12.0f), segScrP0.y + dp(10.0f));
             const bool hpPaused = (config_.params.outputTarget != OutputTarget::Headphones) ||
                                   (config_.params.hpCalOnlyWhenSpatialOn && !config_.params.spatialEnabled);
@@ -56,27 +61,54 @@ void SpatialStageApp::renderPageEqualizer(float width, float height) {
 
     const float subTabRightX = padX + subTabW;
     if (eqSubTab_ == 1) {
-        renderEqualizerHeadphoneSubPage(width, height, padX, contentW, topY, subTabRightX);
+        renderEqualizerHeadphoneSubPage(width, height, padX, contentW, topY, subTabRightX, narrowTopBar);
         ImGui::EndChild();
         return;
     }
 
-    // ---- SUB-TAB 0: 自定义均衡 (10-BAND GRAPHIC EQ + PERSONAL TONE) ----
+    // ---- SUB-TAB 0: 自定义均衡 (10-BAND GRAPHIC EQ + PERSONAL TONE + OPTION A PREAMP) ----
     ImGui::PushFont(fonts_.regular, 17.5f);
-    const float bImpW = ImGui::CalcTextSize("导入 .txt").x + dp(22.0f);
-    const float bSwW  = config_.params.useCustomPeq ? (ImGui::CalcTextSize("切回 10 段").x + dp(22.0f)) : 0.0f;
-    const float bDefW = std::max(dp(74.0f), ImGui::CalcTextSize("默认").x + dp(28.0f));
+    const float bImpW = ImGui::CalcTextSize("导入 .txt").x + dp(narrowTopBar ? 18.0f : 22.0f);
+    const float bSwW  = config_.params.useCustomPeq ? (ImGui::CalcTextSize("切回 10 段").x + dp(narrowTopBar ? 18.0f : 22.0f)) : 0.0f;
+    const float bDefW = std::max(dp(narrowTopBar ? 58.0f : 74.0f), ImGui::CalcTextSize("默认").x + dp(narrowTopBar ? 22.0f : 28.0f));
     const float bGap  = dp(7.0f);
     const float bH    = dp(34.0f);
     const float rightBtnsW = bImpW + bGap + (bSwW > 0.0f ? (bSwW + bGap) : 0.0f) + bDefW;
     ImGui::PopFont();
 
-    ImGui::SetCursorPos(ImVec2(subTabRightX + dp(16.0f), topY + dp(4.0f)));
+    const float togX = subTabRightX + dp(narrowTopBar ? 10.0f : 16.0f);
+    const char* togOnLbl  = narrowTopBar ? "开" : "已开启";
+    const char* togOffLbl = narrowTopBar ? "关" : "已关闭";
+    ImGui::SetCursorPos(ImVec2(togX, topY + dp(4.0f)));
     ImGui::PushFont(fonts_.regular, 18.5f);
-    if (DolbyToggle("##eq_page_on", &config_.params.eqEnabled, "已开启", "已关闭", dpiScale_)) {
+    const float togW = CalcDolbyToggleWidth(togOnLbl, togOffLbl, dpiScale_);
+    if (DolbyToggle("##eq_page_on", &config_.params.eqEnabled, togOnLbl, togOffLbl, dpiScale_)) {
         changed = true;
     }
     ImGui::PopFont();
+
+    // Option A Preamp (Custom EQ independent user Preamp, -12.0 ~ +12.0 dB, IME-safe direct typing!)
+    {
+        ImGui::PushFont(fonts_.regular, 17.0f);
+        const float preW = CalcDolbyPreampBoxWidth(dpiScale_);
+        const float availLeft = togX + togW + dp(12.0f);
+        const float availRight = padX + contentW - rightBtnsW - dp(12.0f);
+        const float preX = std::clamp((availLeft + availRight - preW) * 0.5f,
+                                      availLeft, std::max(availLeft, availRight - preW));
+        ImGui::SetCursorPos(ImVec2(preX, topY + dp(2.0f)));
+        bool preActive = false;
+        if (DolbyPreampBox("##eq_preamp", &config_.params.eqUserPreampDb, -12.0f, 12.0f,
+                           eqPreampBuf_, sizeof(eqPreampBuf_), preampEpoch_, fonts_.mono, dpiScale_, &preActive)) {
+            pushParamsAndSave(true);
+        }
+        if (preActive) activePreampTab_ = 0;
+        else if (activePreampTab_ == 0) activePreampTab_ = -1;
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+            DolbyTooltip("自定义均衡前置增益（-12.0 ~ +12.0 dB，独立于耳机优化）\n"
+                         "点击直接输入数值，回车生效，滚轮 ±0.5 dB，双击 Preamp 归零", dpiScale_);
+        }
+        ImGui::PopFont();
+    }
 
     ImGui::PushFont(fonts_.regular, 17.5f);
     ImGui::SetCursorPos(ImVec2(padX + contentW - rightBtnsW, topY + dp(1.0f)));
@@ -96,7 +128,8 @@ void SpatialStageApp::renderPageEqualizer(float width, float height) {
     }
     bool eqAtDefault = (std::abs(config_.params.bassShelfDb) <= 0.05f) &&
                        (std::abs(config_.params.trebleShelfDb) <= 0.05f) &&
-                       (std::abs(config_.params.eqStrength - 1.0f) <= 0.005f);
+                       (std::abs(config_.params.eqStrength - 1.0f) <= 0.005f) &&
+                       (std::abs(config_.params.eqUserPreampDb) <= 0.05f);
     if (!config_.params.useCustomPeq && eqAtDefault) {
         for (float g : config_.params.graphicGainsDb) {
             if (std::abs(g) > 0.05f) {
@@ -113,13 +146,17 @@ void SpatialStageApp::renderPageEqualizer(float width, float height) {
         config_.params.bassShelfDb = 0.0f;
         config_.params.trebleShelfDb = 0.0f;
         config_.params.eqStrength = 1.0f;
+        config_.params.eqUserPreampDb = 0.0f;
+        FormatPreampText(0.0f, eqPreampBuf_, sizeof(eqPreampBuf_));
+        ++preampEpoch_;
+        if (activePreampTab_ == 0) activePreampTab_ = -1;
         pushParamsAndSave(true);
     }
     if (eqAtDefault) ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
         DolbyTooltip(eqAtDefault ? "当前自定义均衡参数已是默认设置"
-                                 : (config_.params.useCustomPeq ? "恢复低音/高音与 EQ 强度为默认设置"
-                                                                : "恢复 10 段均衡器与音调调节为默认设置"),
+                                 : (config_.params.useCustomPeq ? "恢复低音/高音、强度与 Preamp 为默认设置"
+                                                                : "恢复 10 段均衡器、音调与 Preamp 为默认设置"),
                      dpiScale_);
     }
     ImGui::PopFont();
@@ -1006,7 +1043,7 @@ void SpatialStageApp::renderPageSettings(float width, float height) {
                                config_.hotkeyVk == 'V' && (config_.hotkeyModifiers & MOD_WIN))) {
             config_.hotkeyModifiers = MOD_WIN | MOD_ALT;
             config_.hotkeyVk = 'V';
-            hotkeyConflict_ = !trayHotkey_.registerHotkey(hwnd_, config_.hotkeyModifiers, config_.hotkeyVk);
+            if (!smokeTestMode_) hotkeyConflict_ = !trayHotkey_.registerHotkey(hwnd_, config_.hotkeyModifiers, config_.hotkeyVk);
             changed = true;
         }
         ImGui::SameLine(0, hkGap);
@@ -1014,7 +1051,7 @@ void SpatialStageApp::renderPageSettings(float width, float height) {
                                config_.hotkeyVk == 'S' && (config_.hotkeyModifiers & MOD_WIN))) {
             config_.hotkeyModifiers = MOD_WIN | MOD_ALT;
             config_.hotkeyVk = 'S';
-            hotkeyConflict_ = !trayHotkey_.registerHotkey(hwnd_, config_.hotkeyModifiers, config_.hotkeyVk);
+            if (!smokeTestMode_) hotkeyConflict_ = !trayHotkey_.registerHotkey(hwnd_, config_.hotkeyModifiers, config_.hotkeyVk);
             changed = true;
         }
         ImGui::SameLine(0, hkGap);
@@ -1022,7 +1059,7 @@ void SpatialStageApp::renderPageSettings(float width, float height) {
                                config_.hotkeyVk == 'V' && (config_.hotkeyModifiers & MOD_CONTROL))) {
             config_.hotkeyModifiers = MOD_CONTROL | MOD_ALT;
             config_.hotkeyVk = 'V';
-            hotkeyConflict_ = !trayHotkey_.registerHotkey(hwnd_, config_.hotkeyModifiers, config_.hotkeyVk);
+            if (!smokeTestMode_) hotkeyConflict_ = !trayHotkey_.registerHotkey(hwnd_, config_.hotkeyModifiers, config_.hotkeyVk);
             changed = true;
         }
 
@@ -1160,7 +1197,7 @@ void SpatialStageApp::renderPageSettings(float width, float height) {
         if (isChecking) ImGui::BeginDisabled();
         if (DolbyOutlineButton(isChecking ? "正在检查更新...##upd_chk" : "检查更新##upd_chk",
                                ImVec2(chkW, chkBtnH), dpiScale_, !isChecking)) {
-            updateChecker_.startCheck(verStr);
+            if (!smokeTestMode_) updateChecker_.startCheck(verStr);
         }
         if (isChecking) ImGui::EndDisabled();
 

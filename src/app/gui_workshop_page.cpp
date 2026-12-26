@@ -805,7 +805,7 @@ void SpatialStageApp::renderPageWorkshop(float width, float height) {
             if (DolbyOutlineButton("删除##ws_del", ImVec2(btnDelW, btnH), dpiScale_)) {
                 const size_t uIdx = static_cast<size_t>(config_.workshopPresetIndex - static_cast<int>(builtins.size()));
                 if (uIdx < wsUi_.userPresets.size()) {
-                    deleteUserWorkshopPreset(wsUi_.userPresets[uIdx].filePath);
+                    if (!smokeTestMode_) deleteUserWorkshopPreset(wsUi_.userPresets[uIdx].filePath);
                     refreshUserWorkshopPresets();
                     loadWorkshopPresetByIndex(0, config_.params.workshopEnabled);
                     wsUi_.toastText     = "已删除收藏预设";

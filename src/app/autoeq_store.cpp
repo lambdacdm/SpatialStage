@@ -359,6 +359,121 @@ std::string AutoEqStore::normalizeSearchString(std::string_view raw, bool stripS
     return out;
 }
 
+namespace {
+
+// Splits ASCII letter<->digit boundaries for headphone model names ("HD490" -> "hd 490", "K701" -> "k 701")
+// without ever splitting source names like "oratory1990"!
+std::string normalizeNameWithDigitSplits(std::string_view raw) {
+    std::string out;
+    out.reserve(raw.size() + 8);
+    const auto* p = reinterpret_cast<const uint8_t*>(raw.data());
+    size_t i = 0;
+    // 0 = space/none, 1 = letter, 2 = digit, 3 = non-ascii
+    int prevType = 0;
+    while (i < raw.size()) {
+        char folded = 0;
+        size_t consumed = 0;
+        if (tryFoldLatinUtf8(p + i, raw.size() - i, folded, consumed)) {
+            if (prevType == 2) out.push_back(' ');
+            out.push_back(folded);
+            prevType = 1;
+            i += consumed;
+            continue;
+        }
+        const uint8_t c = p[i];
+        if (c < 0x80) {
+            const char lc = toLowerAsciiChar(static_cast<char>(c));
+            const bool isLet = (lc >= 'a' && lc <= 'z');
+            const bool isDig = (lc >= '0' && lc <= '9');
+            if (isLet || isDig) {
+                const int curType = isLet ? 1 : 2;
+                if ((prevType == 1 && curType == 2) || (prevType == 2 && curType == 1)) {
+                    out.push_back(' ');
+                }
+                out.push_back(lc);
+                prevType = curType;
+            } else if (prevType != 0) {
+                out.push_back(' ');
+                prevType = 0;
+            }
+            ++i;
+        } else {
+            size_t seqLen = 0;
+            if (isValidUtf8Seq(p + i, raw.size() - i, seqLen)) {
+                out.append(reinterpret_cast<const char*>(p + i), seqLen);
+                prevType = 3;
+                i += seqLen;
+            } else {
+                ++i;
+            }
+        }
+    }
+    while (!out.empty() && out.back() == ' ') out.pop_back();
+    return out;
+}
+
+// Model deduplication key: identical to compact search key except preserves '+' so distinct models
+// ("Beats Studio Buds +" vs "Beats Studio Buds", "CCA CRA+" vs "CCA CRA") never collapse!
+std::string makeModelDedupKey(std::string_view raw) {
+    std::string out;
+    out.reserve(raw.size());
+    const auto* p = reinterpret_cast<const uint8_t*>(raw.data());
+    size_t i = 0;
+    while (i < raw.size()) {
+        char folded = 0;
+        size_t consumed = 0;
+        if (tryFoldLatinUtf8(p + i, raw.size() - i, folded, consumed)) {
+            out.push_back(folded);
+            i += consumed;
+            continue;
+        }
+        const uint8_t c = p[i];
+        if (c < 0x80) {
+            const char lc = toLowerAsciiChar(static_cast<char>(c));
+            if ((lc >= 'a' && lc <= 'z') || (lc >= '0' && lc <= '9') || lc == '+') {
+                out.push_back(lc);
+            }
+            ++i;
+        } else {
+            size_t seqLen = 0;
+            if (isValidUtf8Seq(p + i, raw.size() - i, seqLen)) {
+                out.append(reinterpret_cast<const char*>(p + i), seqLen);
+                i += seqLen;
+            } else {
+                ++i;
+            }
+        }
+    }
+    return out;
+}
+
+bool hasWordStartMatch(const std::string& haystack, const std::string& tok) noexcept {
+    if (tok.empty() || haystack.size() < tok.size()) return false;
+    if (haystack.rfind(tok, 0) == 0) return true;
+    size_t pos = 0;
+    while ((pos = haystack.find(' ', pos)) != std::string::npos) {
+        ++pos;
+        if (pos + tok.size() <= haystack.size() &&
+            std::memcmp(haystack.data() + pos, tok.data(), tok.size()) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool isHigherQualityCanonical(const AutoEqCatalogItem& a, const AutoEqCatalogItem& b) noexcept {
+    if (a.hasRawProfile != b.hasRawProfile) return a.hasRawProfile;
+    if (a.authority != b.authority) return a.authority > b.authority;
+    const bool aHd = (a.hd650EntryIdx >= 0);
+    const bool bHd = (b.hd650EntryIdx >= 0);
+    if (aHd != bHd) return aHd;
+    if (a.isRecommended != b.isRecommended) return a.isRecommended;
+    if (a.name.size() != b.name.size()) return a.name.size() < b.name.size();
+    return a.key < b.key;
+}
+
+}  // namespace
+
 std::string AutoEqStore::expandChineseBrandAliases(std::string_view query) {
     struct AliasPair { const char* zh; const char* en; };
     // Ordered longest-first so "森海塞尔" matches before "森海", "拜雅动力" before "拜雅", etc.
@@ -707,6 +822,9 @@ bool AutoEqStore::loadFromMemory(const uint8_t* data, size_t size) {
         item.relFolderPath = item.source + "/" + item.rigFolder + "/" + leaf;
         item.searchWords = normalizeSearchString(item.name + " " + item.source, false);
         item.searchCompact = normalizeSearchString(item.name, true);
+        item.searchNameWords = normalizeNameWithDigitSplits(item.name);
+        item.searchSourceWords = normalizeSearchString(item.source, false);
+        item.dedupKey = makeModelDedupKey(item.name);
         item.formFactor = sm.form;
         item.authority = sm.authority;
         item.targetBassDb = sm.targetBassDb;
@@ -830,19 +948,23 @@ std::vector<AutoEqCatalogItem> AutoEqStore::search(std::string_view query,
     if (items_.empty() || maxResults <= 0) return results;
 
     const std::string expanded = expandChineseBrandAliases(query);
-    const std::string qWords = normalizeSearchString(expanded, false);
+    const std::string qRawWords = normalizeSearchString(expanded, false);
+    const std::string qSplitWords = normalizeNameWithDigitSplits(expanded);
     const std::string qCompact = normalizeSearchString(expanded, true);
 
-    std::vector<std::string> tokens;
-    {
+    auto splitSpaces = [](const std::string& s) {
+        std::vector<std::string> out;
         size_t pos = 0;
-        while (pos < qWords.size()) {
-            size_t sp = qWords.find(' ', pos);
-            if (sp == std::string::npos) sp = qWords.size();
-            if (sp > pos) tokens.push_back(qWords.substr(pos, sp - pos));
-            pos = (sp < qWords.size()) ? (sp + 1) : qWords.size();
+        while (pos < s.size()) {
+            size_t sp = s.find(' ', pos);
+            if (sp == std::string::npos) sp = s.size();
+            if (sp > pos) out.push_back(s.substr(pos, sp - pos));
+            pos = (sp < s.size()) ? (sp + 1) : s.size();
         }
-    }
+        return out;
+    };
+    const std::vector<std::string> rawTokens = splitSpaces(qRawWords);
+    const std::vector<std::string> scoreTokens = splitSpaces(qSplitWords);
 
     auto formMatches = [&](HeadphoneFormFactor ff) -> bool {
         if (formFilter == 1) return ff == HeadphoneFormFactor::OverEar || ff == HeadphoneFormFactor::OnEar;
@@ -857,10 +979,11 @@ std::vector<AutoEqCatalogItem> AutoEqStore::search(std::string_view query,
     std::vector<Scored> matches;
     matches.reserve(256);
 
-    if (tokens.empty() && qCompact.empty()) {
+    if (rawTokens.empty() && qCompact.empty()) {
         // Default empty-search browse order: showcase widely recognized mainstream & Hi-Fi headphones first!
         static constexpr const char* kPopularCompact[] = {
             "sennheiserhd600", "sennheiserhd650", "sennheiserhd560s", "sennheiserhd660s2", "sennheiserhd800s",
+            "sennheiserhd490promixingearpads", "sennheiserhd490proproducingearpads",
             "sonywh1000xm5", "sonywh1000xm4", "sonywh1000xm3",
             "appleairpodspro2", "appleairpodsmax",
             "beyerdynamicdt770pro80ohm", "beyerdynamicdt990pro250ohm", "beyerdynamicdt1990pro",
@@ -872,11 +995,13 @@ std::vector<AutoEqCatalogItem> AutoEqStore::search(std::string_view query,
         for (int i = 0; i < static_cast<int>(items_.size()); ++i) {
             const auto& it = items_[static_cast<size_t>(i)];
             if (!formMatches(it.formFactor)) continue;
-            int sc = static_cast<int>(it.authority) * 4 + (it.isRecommended ? 120 : 0) + (it.isCloudOnly ? -20 : 0);
-            if (it.hd650EntryIdx >= 0) sc += 30;
+            int sc = static_cast<int>(it.authority) * 6 +
+                     (it.hd650EntryIdx >= 0 ? 40 : 0) +
+                     (it.isRecommended ? 25 : 0) +
+                     (it.isCloudOnly ? -20 : 0);
             for (const char* pop : kPopularCompact) {
                 if (it.searchCompact == pop) {
-                    sc += 800;
+                    sc += 900;
                     break;
                 }
             }
@@ -887,7 +1012,19 @@ std::vector<AutoEqCatalogItem> AutoEqStore::search(std::string_view query,
             const auto& it = items_[static_cast<size_t>(i)];
             if (!formMatches(it.formFactor)) continue;
 
+            // 1. Strict contiguous token gate (zero false-positive pollution on "dt990", "ie600", "t1", "xm5", "z1r"!)
             bool allMatch = true;
+            for (const auto& rtok : rawTokens) {
+                const bool inName = (it.searchCompact.find(rtok) != std::string::npos);
+                const bool inSrc  = !inName && hasWordStartMatch(it.searchSourceWords, rtok);
+                if (!inName && !inSrc) {
+                    allMatch = false;
+                    break;
+                }
+            }
+            if (!allMatch) continue;
+
+            // 2. Space/digit-invariant relevance scoring (so "HD 490 Pro" and "HD490 Pro" get identical text scores!)
             int score = 0;
             if (!qCompact.empty() && it.searchCompact == qCompact) {
                 score += 10000;
@@ -897,49 +1034,73 @@ std::vector<AutoEqCatalogItem> AutoEqStore::search(std::string_view query,
                 score += 2500;
             }
 
-            for (const auto& tok : tokens) {
-                const size_t wp = it.searchWords.find(tok);
-                if (wp != std::string::npos) {
-                    if (wp == 0 || it.searchWords[wp - 1] == ' ') score += 450;
-                    else score += 200;
-                } else if (it.searchCompact.find(tok) != std::string::npos) {
-                    score += 180;
-                } else {
-                    allMatch = false;
-                    break;
+            for (const auto& tok : scoreTokens) {
+                if (hasWordStartMatch(it.searchNameWords, tok)) {
+                    score += 450;
+                } else if (hasWordStartMatch(it.searchSourceWords, tok)) {
+                    score += 320;
+                } else if (it.searchNameWords.find(tok) != std::string::npos ||
+                           it.searchCompact.find(tok) != std::string::npos) {
+                    score += 200;
                 }
             }
-            if (!allMatch) continue;
 
-            score += static_cast<int>(it.authority) * 3;
-            if (it.isRecommended) score += 90;
-            if (it.hd650EntryIdx >= 0) score += 20;
-            if (it.isCloudOnly) score -= 10;
+            // 3. Consistent authority-first quality bonus across BOTH quick popup and Equalizer page!
+            score += static_cast<int>(it.authority) * 6;
+            if (it.hd650EntryIdx >= 0) score += 40;
+            if (it.isRecommended) score += 25;
+            if (it.isCloudOnly) score -= 20;
             // Mild preference for shorter exact model names over long earpad variants
             score -= static_cast<int>(std::min<size_t>(it.name.size(), 80u));
             matches.push_back({ i, score });
         }
     }
 
+    if (deduplicateByModel) {
+        // Group matched entries by dedupKey (preserving '+') and ALWAYS select the highest-authority
+        // canonical lab (e.g. oratory1990 with same-rig HD 650 over Super Review!), carrying best group score!
+        struct Group {
+            int bestIdx = -1;
+            int bestScore = -1000000;
+        };
+        std::unordered_map<std::string, Group> groups;
+        groups.reserve(matches.size());
+        for (const auto& m : matches) {
+            const auto& cand = items_[static_cast<size_t>(m.idx)];
+            auto& g = groups[cand.dedupKey];
+            if (m.score > g.bestScore) g.bestScore = m.score;
+            if (g.bestIdx < 0 || isHigherQualityCanonical(cand, items_[static_cast<size_t>(g.bestIdx)])) {
+                g.bestIdx = m.idx;
+            }
+        }
+        matches.clear();
+        matches.reserve(groups.size());
+        for (const auto& kv : groups) {
+            if (kv.second.bestIdx >= 0) {
+                matches.push_back({ kv.second.bestIdx, kv.second.bestScore });
+            }
+        }
+    }
+
     std::sort(matches.begin(), matches.end(), [&](const Scored& a, const Scored& b) {
         if (a.score != b.score) return a.score > b.score;
-        return items_[static_cast<size_t>(a.idx)].name < items_[static_cast<size_t>(b.idx)].name;
+        const auto& ia = items_[static_cast<size_t>(a.idx)];
+        const auto& ib = items_[static_cast<size_t>(b.idx)];
+        if (ia.authority != ib.authority) return ia.authority > ib.authority;
+        if (ia.name != ib.name) return ia.name < ib.name;
+        return ia.key < ib.key;
     });
 
-    std::unordered_set<std::string> seenModels;
     results.reserve(static_cast<size_t>(std::min<int>(maxResults, static_cast<int>(matches.size()))));
     for (const auto& m : matches) {
-        const auto& it = items_[static_cast<size_t>(m.idx)];
-        if (deduplicateByModel) {
-            if (!seenModels.insert(it.searchCompact).second) continue;
-        }
-        results.push_back(it);
+        results.push_back(items_[static_cast<size_t>(m.idx)]);
         if (static_cast<int>(results.size()) >= maxResults) break;
     }
     return results;
 }
 
 std::wstring AutoEqStore::cacheDirPath() const {
+    if (smokeTestMode_) return {};
     PWSTR appData = nullptr;
     std::wstring base;
     if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &appData)) && appData) {
@@ -1068,6 +1229,9 @@ int AutoEqStore::mergeCloudIndexLocked(const std::vector<CloudIndexEntry>& cloud
         classifyRigMeta(ce.source, ce.rigFolder, item.formFactor, item.authority, item.targetBassDb, item.rigDisplay);
         item.searchWords = normalizeSearchString(item.name + " " + item.source, false);
         item.searchCompact = normalizeSearchString(item.name, true);
+        item.searchNameWords = normalizeNameWithDigitSplits(item.name);
+        item.searchSourceWords = normalizeSearchString(item.source, false);
+        item.dedupKey = makeModelDedupKey(item.name);
         item.isRecommended = false;
         item.isCloudOnly = true;
         item.hasRawProfile = false;

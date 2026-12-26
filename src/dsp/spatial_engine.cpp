@@ -261,12 +261,15 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
     const int nIn = std::clamp(numInCh, 1, kMaxCh);
     const int nOut = std::clamp(numOutCh, 1, kMaxCh);
 
-    // 1. Copy inputs to local scratch & track raw pre-mix peak across all input channels
-    float inputMaxPeak = 0.0f;
+    // 1. Copy inputs to local scratch & track per-sample raw pre-DSP peak across all input channels
+    //    (drives feedback runaway breaker strictly on raw capture signal, never falsely tripping on EQ/Preamp boosts!)
+    rawInPeak_.fill(0.0f);
     for (int c = 0; c < nIn; ++c) {
         std::memcpy(workIn_[c].data(), inCh[c], sizeof(float) * kBlockSize);
         for (int i = 0; i < kBlockSize; ++i) {
-            inputMaxPeak = std::max(inputMaxPeak, std::abs(workIn_[c][i]));
+            const float v = workIn_[c][i];
+            const float a = std::isfinite(v) ? std::abs(v) : 0.0f;
+            if (a > rawInPeak_[i]) rawInPeak_[i] = a;
         }
     }
     if (nIn == 1) {
@@ -381,8 +384,7 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
                 }
             }
         }
-        const bool allowFeedbackTrip = !detectedNativeSurround_ || (inputMaxPeak > 0.966f);
-        limiter_.process(outCh, nOut, kBlockSize, allowFeedbackTrip);
+        limiter_.process(outCh, nOut, kBlockSize, true, rawInPeak_.data());
         float pkOutL = 0.0f, pkOutR = 0.0f;
         double sqOut = 0.0;
         for (int i = 0; i < kBlockSize; ++i) {
@@ -523,7 +525,7 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
         }
 
         // Hidden 2 ms True-Peak Safety Limiter across ALL 6/8 speaker channels!
-        limiter_.process(outCh, nOut, kBlockSize, true);
+        limiter_.process(outCh, nOut, kBlockSize, true, rawInPeak_.data());
 
         float pkOutL = 0.0f, pkOutR = 0.0f;
         double sqOut = 0.0;
@@ -940,7 +942,9 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
     //   - Zero transient overshoot on OFF -> ON (snapPreamp=true on incoming bank)
     //   - Zero click on live headphone / guardrail switch (hpCalProfileEpoch -> 10 ms bank A->B crossfade)
     //   - Smooth lockstep fade on Win+Alt+V when hpCalOnlyWhenSpatialOn == true
-    const bool effectiveHpCalOn = p.hpCalEqEnabled && (p.hpCalPeqCount > 0) &&
+    const float hpUserPre = std::isfinite(p.hpCalUserPreampDb) ? p.hpCalUserPreampDb : 0.0f;
+    const bool effectiveHpCalOn = p.hpCalEqEnabled &&
+                                  (p.hpCalPeqCount > 0 || std::abs(hpUserPre) > 0.01f) &&
                                   (!p.hpCalOnlyWhenSpatialOn || p.spatialEnabled);
     const int hpCh = std::min(nOut, 2);
 
@@ -956,9 +960,12 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
     } else {
         float hpCalPreampDb = 0.0f;
         if (effectiveHpCalOn && !lastHpCalEffectiveOn_) {
-            // OFF -> ON: reset incoming active bank & snap preamp immediately to target (zero +8 dB overshoot!)
-            hpCalEq_[hpCalActiveBank_].reset();
-            hpCalPreampDb = hpCalEq_[hpCalActiveBank_].updateFromHpCalParams(p, true, /*snapPreamp=*/true);
+            // OFF -> ON: only hard-reset & snap preamp if bank was fully silent (prevents click on rapid ON->OFF->ON!)
+            const bool coldStart = (hpCalWetMix_ <= 1e-5f);
+            if (coldStart) {
+                hpCalEq_[hpCalActiveBank_].reset();
+            }
+            hpCalPreampDb = hpCalEq_[hpCalActiveBank_].updateFromHpCalParams(p, true, /*snapPreamp=*/coldStart);
             hpCalSwapFade_ = 0;
             lastHpCalProfileEpoch_ = p.hpCalProfileEpoch;
         } else if (effectiveHpCalOn && p.hpCalProfileEpoch != lastHpCalProfileEpoch_) {
@@ -1034,11 +1041,10 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
         }
     }
 
-    // 6. Hidden Lookahead 4x True-Peak Safety Limiter (-1.0 dBTP) + 50 ms Feedback Breaker
-    // For native 5.1/7.1, only arm feedback breaker when a raw input channel itself rails > -0.3 dBFS
-    // (prevents hot 8ch BS.775 downmix / +6 dB LFE explosions from tripping permanent feedback mute!).
-    const bool allowFeedbackTrip = !detectedNativeSurround_ || (inputMaxPeak > 0.966f);
-    limiter_.process(outCh, std::min(nOut, 2), kBlockSize, allowFeedbackTrip);
+    // 6. Hidden Lookahead 4x True-Peak Safety Limiter (-1.0 dBTP) + Raw-Capture 50 ms Feedback Breaker
+    //    Feedback breaker monitors raw capture input (`rawInPeak_`) so internal EQ / +12 dB user Preamp
+    //    is cleanly brickwalled to -1.0 dBTP without ever falsely tripping permanent runaway mute!
+    limiter_.process(outCh, std::min(nOut, 2), kBlockSize, true, rawInPeak_.data());
 
     // 7. Update atomic UI meters
     float pkOutL = 0.0f, pkOutR = 0.0f;

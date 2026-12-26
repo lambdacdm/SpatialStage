@@ -175,6 +175,7 @@ private:
     bool bassGainInited_ = false;
     std::array<std::array<float, kBlockSize>, kMaxCh> workIn_{};
     std::array<float*, kMaxCh> workInPtrs_{};
+    std::array<float, kBlockSize> rawInPeak_{};
     std::array<float, kBlockSize> preObrDryL_{};
     std::array<float, kBlockSize> preObrDryR_{};
     std::array<float, kBlockSize> delayedDryL_{};

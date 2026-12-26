@@ -157,6 +157,7 @@ public:
     void setActivePage(AppPage page) noexcept { activePage_ = page; }
     void setEqSubTab(int tab) noexcept { eqSubTab_ = std::clamp(tab, 0, 1); }
     void smokeSelectHeadphoneByQuery(std::string_view query);
+    void smokeRequestOpenHpPopup() noexcept { if (smokeTestMode_) hpUi_.smokeOpenPopupOnce = true; }
 
 private:
     static std::wstring toLowerW(std::wstring s);
@@ -228,9 +229,12 @@ private:
     void applySelectedHeadphoneCalibration(bool autoEnable, bool saveToDisk);
     bool applyCustomHpCalText(std::string_view text, const std::string& label);
     bool openHpCalFileDialog();
-    void renderSoundstageHeadphoneQuickBar(float rightEdgeX, float topY, float maxBarW, float& outUsedW);
+    float calcSoundstageHeadphoneClusterWidth(float maxPillW, bool& outVisible, std::string& outLabel,
+                                              int& outState, bool& outHasDetail) const;
+    void renderSoundstageHeadphoneQuickBar(float clusterStartX, float topY, float maxPillW);
     void renderEqualizerHeadphoneSubPage(float width, float height, float padX, float contentW,
-                                         float topY, float subTabRightX);
+                                         float topY, float subTabRightX, bool narrowTopBar);
+    void commitPendingPreampEdit();
 
     // Spatial Workshop UI helpers (implemented in gui_workshop_page.cpp)
     void initWorkshopUi();
@@ -259,6 +263,10 @@ private:
     char widthInputBuf_[16] = "135";
     char ambInputBuf_[16] = "100";
     int capsuleEpoch_ = 0;
+    char eqPreampBuf_[16] = "0.0";
+    char hpPreampBuf_[16] = "0.0";
+    int preampEpoch_ = 0;
+    int activePreampTab_ = -1; // -1=none, 0=Custom EQ preamp active, 1=Headphone Cal preamp active
     int appsSubTab_ = 0;
     int eqSubTab_ = 0; // 0 = 自定义均衡, 1 = 耳机优化 (AutoEq)
     EngineMode preferred71Engine_ = EngineMode::WideStage71OBR;
@@ -273,6 +281,7 @@ private:
         bool pageSearchDirty = true;
         bool resetPopupScroll = false;
         bool resetPageScroll = false;
+        bool smokeOpenPopupOnce = false;
         int popupClosedFrame = -10;
         std::vector<AutoEqCatalogItem> popupResults;
         std::vector<AutoEqCatalogItem> pageResults;

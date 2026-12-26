@@ -900,6 +900,20 @@ bool DolbyIconButton(const char* id, VectorIcon icon, ImVec2 size, float s, bool
     return clicked;
 }
 
+float CalcDolbyHeadphonePillWidth(const char* text, float maxWidth, float s) {
+    const float padL = std::round(11.0f * s);
+    const float padR = std::round(10.0f * s);
+    const float iconR = std::round(6.8f * s);
+    const float gapL = std::round(7.5f * s);
+    const float gapR = std::round(7.0f * s);
+    const float chevR = std::round(4.6f * s);
+    const float chromeW = padL + iconR * 2.0f + gapL + gapR + chevR * 2.0f + padR;
+    const float maxTextW = std::max(std::round(42.0f * s), maxWidth - chromeW);
+    const std::string disp = TruncateUtf8ToWidth(text ? text : "", maxTextW);
+    const ImVec2 ts = ImGui::CalcTextSize(disp.c_str());
+    return std::min(maxWidth, chromeW + ts.x);
+}
+
 bool DolbyHeadphonePill(const char* id, const char* text, int state, float maxWidth, float height, float s,
                         float* outActualWidth) {
     ImGui::PushID(id);
@@ -956,6 +970,213 @@ bool DolbyHeadphonePill(const char* id, const char* text, int state, float maxWi
 
     ImGui::PopID();
     return clicked;
+}
+
+namespace {
+
+int preampCharFilterCallback(ImGuiInputTextCallbackData* data) {
+    ImWchar ch = data->EventChar;
+    // Map full-width ASCII (U+FF01..U+FF5E: －＋．０-９) -> ASCII
+    if (ch >= 0xFF01 && ch <= 0xFF5E) {
+        ch = static_cast<ImWchar>(ch - 0xFEE0);
+    }
+    // Map Chinese Pinyin decimal & minus keys so typing "-2.5" with Chinese IME NEVER drops '.'!
+    if (ch == 0x3002 || ch == 0x3001 || ch == ',') {
+        ch = '.';
+    } else if (ch == 0x2212 || ch == 0x2013 || ch == 0x2014) {
+        ch = '-';
+    }
+    if ((ch >= '0' && ch <= '9') || ch == '.' || ch == '-' || ch == '+') {
+        data->EventChar = ch;
+        return 0;
+    }
+    return 1; // Reject all other characters (including '*', '/', spaces, letters)
+}
+
+}  // namespace
+
+bool ParsePreampInputText(const char* buf, float vMin, float vMax, float& outClamped) noexcept {
+    if (!buf || !*buf) return false;
+    // Skip leading whitespace
+    const char* s = buf;
+    while (*s == ' ' || *s == '\t') ++s;
+    if (!*s) return false;
+    char* endPtr = nullptr;
+    const float parsed = std::strtof(s, &endPtr);
+    if (endPtr == s || !std::isfinite(parsed)) return false;
+    while (*endPtr == ' ' || *endPtr == '\t') ++endPtr;
+    if (*endPtr != '\0') return false; // Reject garbage like "+-3" or "2.5.3"
+    float clamped = std::clamp(parsed, vMin, vMax);
+    clamped = std::round(clamped * 10.0f) * 0.1f;
+    if (std::abs(clamped) < 0.05f) clamped = 0.0f;
+    outClamped = clamped;
+    return true;
+}
+
+void FormatPreampText(float val, char* buf, size_t bufSize) noexcept {
+    if (!buf || bufSize == 0) return;
+    float v = std::isfinite(val) ? (std::round(val * 10.0f) * 0.1f) : 0.0f;
+    if (std::abs(v) < 0.05f) {
+        std::snprintf(buf, bufSize, "0.0");
+    } else {
+        std::snprintf(buf, bufSize, "%+.1f", v);
+    }
+}
+
+float CalcDolbyPreampBoxWidth(float s) {
+    const float padX = std::round(8.0f * s);
+    const float lblW = ImGui::CalcTextSize("Preamp").x;
+    const float unitW = ImGui::CalcTextSize("dB").x;
+    const float gap1 = std::round(6.0f * s);
+    const float gap2 = std::round(5.0f * s);
+    const float boxW = std::round(58.0f * s);
+    return padX + lblW + gap1 + boxW + gap2 + unitW + padX;
+}
+
+bool DolbyPreampBox(const char* id, float* val, float vMin, float vMax,
+                    char* buf, size_t bufSize, int resetEpoch,
+                    ImFont* monoFont, float s,
+                    bool* outIsActive, float* outWidth) {
+    ImGui::PushID(id);
+    const bool dis = IsDisabledStyle();
+    const float capH = std::round(32.0f * s);
+    const float boxH = std::round(24.0f * s);
+    const float boxW = std::round(58.0f * s);
+    const float padX = std::round(8.0f * s);
+    const float gap1 = std::round(6.0f * s);
+    const float gap2 = std::round(5.0f * s);
+
+    const ImVec2 lblTs = ImGui::CalcTextSize("Preamp");
+    const ImVec2 unitTs = ImGui::CalcTextSize("dB");
+    const float capW = padX + lblTs.x + gap1 + boxW + gap2 + unitTs.x + padX;
+    if (outWidth) *outWidth = capW;
+
+    const ImVec2 p0 = ImGui::GetCursorScreenPos();
+    const ImVec2 p1(p0.x + capW, p0.y + capH);
+    const float cy = p0.y + capH * 0.5f;
+    const ImVec2 lblP0(p0.x, p0.y);
+    const ImVec2 lblP1(p0.x + padX + lblTs.x + gap1 * 0.5f, p1.y);
+    const ImVec2 boxP0(p0.x + padX + lblTs.x + gap1, cy - boxH * 0.5f);
+    const ImVec2 boxP1(boxP0.x + boxW, boxP0.y + boxH);
+
+    struct PreampActiveState {
+        bool active = false;
+        int lastFrame = -10;
+        int lastEpoch = -1;
+    };
+    static std::unordered_map<ImGuiID, PreampActiveState> activeMap;
+    const int curFrame = ImGui::GetFrameCount();
+    const ImGuiID inputId = ImGui::GetID("##pre_in");
+    auto& st = activeMap[inputId];
+    const bool wasActive = !dis && st.active && (st.lastFrame == curFrame - 1) && (st.lastEpoch == resetEpoch);
+
+    const bool capHov = !dis && ImGui::IsMouseHoveringRect(p0, p1);
+    const bool boxHov = !dis && ImGui::IsMouseHoveringRect(boxP0, boxP1);
+    const bool lblHov = !dis && ImGui::IsMouseHoveringRect(lblP0, lblP1);
+    const bool nonZero = (std::abs(*val) >= 0.05f);
+
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImU32 accent = nonZero ? kColCyan : IM_COL32(132, 160, 198, 220);
+    const ImU32 capBg = (wasActive || capHov) ? IM_COL32(22, 34, 52, 222) : IM_COL32(14, 20, 32, 185);
+    const ImU32 capBd = wasActive ? kColCyan
+                                  : (capHov ? IM_COL32(38, 216, 246, 165)
+                                            : (nonZero ? IM_COL32(38, 216, 246, 125) : kColHairlineMid));
+    const float r = std::round(7.5f * s);
+    dl->AddRectFilled(p0, p1, ApplyStyleAlpha(capBg), r);
+    dl->AddRect(p0, p1, ApplyStyleAlpha(capBd), r, 0, wasActive ? 1.35f : 1.05f);
+
+    if (wasActive) {
+        dl->AddRectFilled(ImVec2(boxP0.x - std::round(1.5f * s), boxP0.y - std::round(1.5f * s)),
+                          ImVec2(boxP1.x + std::round(1.5f * s), boxP1.y + std::round(1.5f * s)),
+                          IM_COL32(38, 216, 246, 40), std::round(6.0f * s));
+    }
+    dl->AddRectFilled(boxP0, boxP1, ApplyStyleAlpha(IM_COL32(7, 11, 20, 242)), std::round(5.0f * s));
+    const ImU32 boxBd = wasActive ? kColCyanBright
+                                  : (boxHov ? IM_COL32(38, 216, 246, 205) : IM_COL32(130, 156, 194, 130));
+    dl->AddRect(boxP0, boxP1, ApplyStyleAlpha(boxBd), std::round(5.0f * s), 0, wasActive ? 1.5f : 1.05f);
+    dl->AddLine(ImVec2(boxP0.x + std::round(5.0f * s), boxP1.y - 1.0f),
+                ImVec2(boxP1.x - std::round(5.0f * s), boxP1.y - 1.0f),
+                ApplyStyleAlpha(wasActive ? kColCyanBright : ((accent & 0x00FFFFFFu) | (165u << 24))),
+                std::max(1.1f, 1.35f * s));
+
+    dl->AddText(ImVec2(p0.x + padX, cy - lblTs.y * 0.5f),
+                ApplyStyleAlpha(lblHov ? kColTextPrimary : kColTextSecondary), "Preamp");
+    dl->AddText(ImVec2(boxP1.x + gap2, cy - unitTs.y * 0.5f), ApplyStyleAlpha(kColTextSecondary), "dB");
+
+    if (!wasActive) {
+        FormatPreampText(*val, buf, bufSize);
+    }
+
+    ImGui::SetCursorScreenPos(boxP0);
+    if (monoFont) ImGui::PushFont(monoFont, 16.5f);
+    ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0, 0, 0, 0));
+    ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, ImVec4(0, 0, 0, 0));
+    ImGui::PushStyleColor(ImGuiCol_FrameBgActive, ImVec4(0, 0, 0, 0));
+    ImGui::PushStyleColor(ImGuiCol_Text, nonZero ? ImVec4(0.30f, 0.92f, 1.0f, 1.0f) : ImVec4(0.96f, 0.98f, 1.0f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_TextSelectedBg, ImVec4(0.15f, 0.85f, 0.96f, 0.35f));
+    const float padV = std::max(1.0f, (boxH - ImGui::GetTextLineHeight()) * 0.5f);
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(std::round(5.0f * s), padV));
+    ImGui::SetNextItemWidth(boxW);
+
+    const ImGuiInputTextFlags flags = ImGuiInputTextFlags_AutoSelectAll |
+                                      ImGuiInputTextFlags_EnterReturnsTrue |
+                                      ImGuiInputTextFlags_CallbackCharFilter;
+    const bool enterPressed = ImGui::InputText("##pre_in", buf, bufSize, flags, preampCharFilterCallback);
+    const bool isActive = !dis && ImGui::IsItemActive();
+    const bool deactivatedAfterEdit = !dis && ImGui::IsItemDeactivatedAfterEdit();
+    st = { isActive, curFrame, resetEpoch };
+
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor(5);
+    if (monoFont) ImGui::PopFont();
+
+    bool changed = false;
+    const bool escCancelled = ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+    if (!dis && (enterPressed || deactivatedAfterEdit) && !escCancelled) {
+        float nextVal = *val;
+        if (ParsePreampInputText(buf, vMin, vMax, nextVal)) {
+            if (std::abs(nextVal - *val) > 0.01f) {
+                *val = nextVal;
+                changed = true;
+            }
+        }
+        FormatPreampText(*val, buf, bufSize);
+    } else if (!dis && escCancelled && wasActive) {
+        FormatPreampText(*val, buf, bufSize);
+    }
+
+    // Double-click "Preamp" label (NOT inside text input!) resets cleanly to 0.0 dB
+    if (lblHov && !isActive && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+        if (std::abs(*val) > 0.01f) {
+            *val = 0.0f;
+            FormatPreampText(0.0f, buf, bufSize);
+            changed = true;
+        }
+    }
+
+    // Mouse wheel +-0.5 dB stepping when hovered & inactive
+    if (capHov && !isActive) {
+        ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
+        const float wheel = ImGui::GetIO().MouseWheel;
+        if (std::abs(wheel) > 0.01f) {
+            float nextVal = std::clamp(*val + (wheel > 0.0f ? 0.5f : -0.5f), vMin, vMax);
+            nextVal = std::round(nextVal * 10.0f) * 0.1f;
+            if (std::abs(nextVal) < 0.05f) nextVal = 0.0f;
+            if (std::abs(nextVal - *val) > 0.01f) {
+                *val = nextVal;
+                FormatPreampText(*val, buf, bufSize);
+                changed = true;
+            }
+        }
+    }
+
+    // Advance layout cursor cleanly past full capsule rectangle
+    ImGui::SetCursorScreenPos(p0);
+    ImGui::Dummy(ImVec2(capW, capH));
+
+    if (outIsActive) *outIsActive = isActive;
+    ImGui::PopID();
+    return changed;
 }
 
 bool DolbyPillButton(const char* id, const char* text, bool active, ImU32 accentCol, float s) {

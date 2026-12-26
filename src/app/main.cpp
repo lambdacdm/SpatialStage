@@ -208,6 +208,11 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
     const bool cliMinimized = (lpCmdLine && wcsstr(lpCmdLine, L"--minimized") != nullptr);
     const bool cliSmokeTest = (lpCmdLine && wcsstr(lpCmdLine, L"--smoke-test") != nullptr);
     const bool cliMinSize   = cliSmokeTest && (lpCmdLine && wcsstr(lpCmdLine, L"--min-size") != nullptr);
+    const bool cliSmokeOpenPopup = cliSmokeTest && (lpCmdLine && wcsstr(lpCmdLine, L"--smoke-open-hp-popup") != nullptr);
+    if (cliSmokeTest) {
+        // Hard process-wide isolation: smoke tests NEVER read/write real user config.ini or HKCU Run!
+        spatial::ConfigStore::setSmokeTestMode(true);
+    }
     int cliStartPage = 0;
     int cliEqTab = 0;
     std::wstring cliSmokeShot;
@@ -348,8 +353,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
     if (cliStartPage > 0) app.setActivePage(static_cast<spatial::AppPage>(cliStartPage));
     if (cliEqTab > 0) app.setEqSubTab(cliEqTab);
     if (cliSmokeTest && !cliSmokeHp.empty()) app.smokeSelectHeadphoneByQuery(cliSmokeHp);
+    if (cliSmokeOpenPopup) app.smokeRequestOpenHpPopup();
 
-    if (cliMinimized || app.startMinimized()) {
+    if (!cliSmokeTest && (cliMinimized || app.startMinimized())) {
         ShowWindow(hwnd, SW_HIDE);
         g_windowVisible = false;
     } else {

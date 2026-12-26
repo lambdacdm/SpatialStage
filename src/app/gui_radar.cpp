@@ -784,18 +784,25 @@ void SpatialStageApp::drawCombinedEqPlot(float width, float height) {
     }
     dl->AddPolyline(pts, N, p.eqEnabled ? kColCyan : IM_COL32(120, 134, 158, 130), dp(2.2f), 0);
 
-    // Compact in-plot top-right status pill (saves header width & gives 10-band sliders extra height!)
-    ImGui::PushFont(fonts_.regular, 14.5f);
+    // Compact in-plot top-right status pill (matches RT auto-preamp + Option A user Preamp bit-for-bit!)
+    ImGui::PushFont(fonts_.regular, 15.0f);
     if (p.eqEnabled) {
-        float pre = engine_.meters().eqAutoPreampDb.load(std::memory_order_relaxed);
-        if (std::abs(pre) < 0.05f) pre = 0.0f;
-        char pBuf[40];
-        std::snprintf(pBuf, sizeof(pBuf), "防破音衰减 %+.1f dB", pre);
-        const float pw = ImGui::CalcTextSize(pBuf).x + dp(20.0f);
+        const double fs = static_cast<double>(std::max(engine_.sampleRate(), 44100));
+        float autoPeakDb = 0.0f, totalPreDb = 0.0f;
+        EqBank::computeCustomEqPreampBreakdown(p, fs, autoPeakDb, totalPreDb);
+        if (std::abs(autoPeakDb) < 0.05f) autoPeakDb = 0.0f;
+        const float userPre = std::isfinite(p.eqUserPreampDb) ? p.eqUserPreampDb : 0.0f;
+        char pBuf[64];
+        if (std::abs(userPre) >= 0.05f) {
+            std::snprintf(pBuf, sizeof(pBuf), "防破音 %+.1f · Preamp %+.1f dB", autoPeakDb, userPre);
+        } else {
+            std::snprintf(pBuf, sizeof(pBuf), "防破音衰减 %+.1f dB", autoPeakDb);
+        }
+        const float pw = ImGui::CalcTextSize(pBuf).x + dp(22.0f);
         DrawStatusPill(dl, ImVec2(p1.x - pw - dp(8.0f), p0.y + dp(6.0f)), pBuf, kColCyan, dpiScale_);
     } else {
         const char* offLbl = "默认关闭 · 保留原声";
-        const float pw = ImGui::CalcTextSize(offLbl).x + dp(20.0f);
+        const float pw = ImGui::CalcTextSize(offLbl).x + dp(22.0f);
         DrawStatusPill(dl, ImVec2(p1.x - pw - dp(8.0f), p0.y + dp(6.0f)), offLbl, kColTextMuted, dpiScale_);
     }
     ImGui::PopFont();
@@ -820,7 +827,8 @@ void SpatialStageApp::drawHpCalEqPlot(float width, float height) {
     const auto& p = config_.params;
     const bool isHt = (p.outputTarget != OutputTarget::Headphones);
     const bool pausedBySpatial = p.hpCalEqEnabled && p.hpCalOnlyWhenSpatialOn && !p.spatialEnabled;
-    const bool activelyRunning = p.hpCalEqEnabled && (p.hpCalPeqCount > 0) && !isHt && !pausedBySpatial;
+    const bool hasActiveEffect = (p.hpCalPeqCount > 0) || (std::abs(p.hpCalUserPreampDb) > 0.01f);
+    const bool activelyRunning = p.hpCalEqEnabled && hasActiveEffect && !isHt && !pausedBySpatial;
 
     // Subtle visual protection zones (so normal users immediately SEE what each toggle protects!)
     if (!config_.hpCalCustomMode && config_.hpCalProtectSpatialHf) {
@@ -848,14 +856,14 @@ void SpatialStageApp::drawHpCalEqPlot(float width, float height) {
         dl->AddLine(ImVec2(x, p0.y + dp(6)), ImVec2(x, p1.y - dp(6)), kColHairline, 1.0f);
     }
 
-    // Subtle axis micro-labels
-    ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, 12.5f);
-    dl->AddText(ImVec2(p0.x + dp(8), p0.y + dp(4)), IM_COL32(126, 140, 166, 155), "+12 dB");
-    dl->AddText(ImVec2(p0.x + dp(8), p1.y - dp(17)), IM_COL32(126, 140, 166, 155), "-12 dB");
+    // Readable axis micro-labels
+    ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, 13.5f);
+    dl->AddText(ImVec2(p0.x + dp(8), p0.y + dp(4)), IM_COL32(138, 154, 180, 175), "+12 dB");
+    dl->AddText(ImVec2(p0.x + dp(8), p1.y - dp(18)), IM_COL32(138, 154, 180, 175), "-12 dB");
     const std::pair<float, const char*> fTicks[3] = { {100.0f, "100 Hz"}, {1000.0f, "1 kHz"}, {10000.0f, "10 kHz"} };
     for (const auto& ft : fTicks) {
         const float x = freqToX(ft.first);
-        dl->AddText(ImVec2(x + dp(4), p1.y - dp(17)), IM_COL32(126, 140, 166, 150), ft.second);
+        dl->AddText(ImVec2(x + dp(4), p1.y - dp(18)), IM_COL32(138, 154, 180, 170), ft.second);
     }
     ImGui::PopFont();
 
@@ -865,25 +873,15 @@ void SpatialStageApp::drawHpCalEqPlot(float width, float height) {
     const float str = std::clamp(p.hpCalEqStrength, 0.0f, 1.0f);
     const double fs = static_cast<double>(std::max(engine_.sampleRate(), 44100));
     const bool drawCurve = (p.hpCalPeqCount > 0) && (p.hpCalEqEnabled || !config_.hpCalSelectedKey.empty() || config_.hpCalCustomMode);
-    float maxCurvePeakDb = 0.0f;
     for (int i = 0; i < N; ++i) {
         const float t = static_cast<float>(i) / static_cast<float>(N - 1);
         const float fHz = std::pow(10.0f, logMin + t * (logMax - logMin));
         float db = 0.0f;
         if (drawCurve) {
             db = static_cast<float>(AutoEqCalibrator::evalBankMagDb(p.hpCalPeq, p.hpCalPeqCount, str, fHz, fs));
-            if (db > maxCurvePeakDb) maxCurvePeakDb = db;
         }
         const float clamped = std::clamp(db, -12.0f, 12.0f);
         pts[i] = ImVec2(p0.x + t * width, midY - (clamped / 12.0f) * (height * 0.43f));
-    }
-    if (drawCurve) {
-        for (int b = 0; b < std::min(p.hpCalPeqCount, kMaxCustomPeqBands); ++b) {
-            if (!p.hpCalPeq[b].enabled) continue;
-            const float db = static_cast<float>(
-                AutoEqCalibrator::evalBankMagDb(p.hpCalPeq, p.hpCalPeqCount, str, p.hpCalPeq[b].freqHz, fs));
-            if (db > maxCurvePeakDb) maxCurvePeakDb = db;
-        }
     }
 
     if (activelyRunning) {
@@ -898,33 +896,36 @@ void SpatialStageApp::drawHpCalEqPlot(float width, float height) {
         dl->AddPolyline(pts, N, IM_COL32(120, 134, 158, 120), dp(1.8f), 0);
     }
 
-    // Top-right in-plot status badge (never collides with header controls!)
-    ImGui::PushFont(fonts_.regular, 14.5f);
+    // Top-right in-plot status badge (transparent equal-loudness + Option A user Preamp!)
+    ImGui::PushFont(fonts_.regular, 15.0f);
     if (isHt && p.hpCalEqEnabled) {
         const char* htMsg = "家庭影院模式 · 已自动旁路";
-        const float pw = ImGui::CalcTextSize(htMsg).x + dp(20.0f);
+        const float pw = ImGui::CalcTextSize(htMsg).x + dp(22.0f);
         DrawStatusPill(dl, ImVec2(p1.x - pw - dp(8.0f), p0.y + dp(6.0f)), htMsg, kColAmber, dpiScale_);
     } else if (pausedBySpatial) {
         const char* pMsg = "原声模式 · 耳机优化已暂停";
-        const float pw = ImGui::CalcTextSize(pMsg).x + dp(20.0f);
+        const float pw = ImGui::CalcTextSize(pMsg).x + dp(22.0f);
         DrawStatusPill(dl, ImVec2(p1.x - pw - dp(8.0f), p0.y + dp(6.0f)), pMsg, kColAmber, dpiScale_);
     } else if (activelyRunning) {
-        float pre = engine_.meters().hpCalAutoPreampDb.load(std::memory_order_relaxed);
-        const float computedPre = std::min(-maxCurvePeakDb,
-                                           (p.hpCalPeqPreampDb < -0.01f) ? (p.hpCalPeqPreampDb * str) : 0.0f);
-        if (std::abs(pre) < 0.01f && computedPre < -0.05f) pre = computedPre;
-        if (std::abs(pre) < 0.05f) pre = 0.0f;
-        char pBuf[40];
-        std::snprintf(pBuf, sizeof(pBuf), "防破音衰减 %+.1f dB", pre);
-        const float pw = ImGui::CalcTextSize(pBuf).x + dp(20.0f);
+        float autoLoudDb = 0.0f, totalPreDb = 0.0f;
+        EqBank::computeHpCalPreampBreakdown(p, fs, autoLoudDb, totalPreDb);
+        if (std::abs(autoLoudDb) < 0.05f) autoLoudDb = 0.0f;
+        const float userPre = std::isfinite(p.hpCalUserPreampDb) ? p.hpCalUserPreampDb : 0.0f;
+        char pBuf[64];
+        if (std::abs(userPre) >= 0.05f) {
+            std::snprintf(pBuf, sizeof(pBuf), "等响 %+.1f · Preamp %+.1f dB", autoLoudDb, userPre);
+        } else {
+            std::snprintf(pBuf, sizeof(pBuf), "自动等响 %+.1f dB", autoLoudDb);
+        }
+        const float pw = ImGui::CalcTextSize(pBuf).x + dp(22.0f);
         DrawStatusPill(dl, ImVec2(p1.x - pw - dp(8.0f), p0.y + dp(6.0f)), pBuf, kColCyan, dpiScale_);
     } else if (!config_.hpCalSelectedKey.empty() || config_.hpCalCustomMode) {
         const char* offMsg = "优化已关闭（预览曲线）";
-        const float pw = ImGui::CalcTextSize(offMsg).x + dp(20.0f);
+        const float pw = ImGui::CalcTextSize(offMsg).x + dp(22.0f);
         DrawStatusPill(dl, ImVec2(p1.x - pw - dp(8.0f), p0.y + dp(6.0f)), offMsg, kColTextMuted, dpiScale_);
     } else {
         const char* noneMsg = "未选择耳机 · 保留出厂原声";
-        const float pw = ImGui::CalcTextSize(noneMsg).x + dp(20.0f);
+        const float pw = ImGui::CalcTextSize(noneMsg).x + dp(22.0f);
         DrawStatusPill(dl, ImVec2(p1.x - pw - dp(8.0f), p0.y + dp(6.0f)), noneMsg, kColTextMuted, dpiScale_);
     }
     ImGui::PopFont();

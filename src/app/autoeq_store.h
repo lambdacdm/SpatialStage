@@ -26,8 +26,11 @@ struct AutoEqCatalogItem {
     std::string rigDisplay;    // Short display rig label (e.g., "B&K 5128", "GRAS 43AG", "")
     std::string relFolderPath; // Canonical UTF-8 relative folder ("<source>/<rigFolder>/<leaf>")
 
-    std::string searchCompact; // Lowercased, diacritic-folded, space/hyphen stripped
-    std::string searchWords;   // Lowercased, diacritic-folded with spaces
+    std::string searchCompact;     // Lowercased, diacritic-folded, space/hyphen stripped
+    std::string searchWords;       // Lowercased, diacritic-folded with spaces (legacy compat)
+    std::string searchNameWords;   // Name-only with letter<->digit boundary splits ("HD490" -> "hd 490")
+    std::string searchSourceWords; // Source-only without digit splits ("oratory1990" stays intact!)
+    std::string dedupKey;          // Model dedup key preserving '+' ("CCA CRA+" != "CCA CRA")
 
     HeadphoneFormFactor formFactor = HeadphoneFormFactor::OverEar;
     uint8_t authority = 50;
