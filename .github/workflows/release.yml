@@ -106,22 +106,22 @@ jobs:
           $notes = @(
             "## SpatialStage $tag (Windows x64 Portable)"
             ""
-            "Turn regular stereo music and movies into clean, realistic surround sound on Windows headphones and 5.1/7.1 home theater speakers — powered by first-principles covariance-domain 3OA upmixing and AOMedia OBR v2."
+            "Turn regular stereo music, movies, and games into clean, spacious surround sound on Windows headphones and 5.1/7.1 home theater speakers — powered by SpatialStage FP12 phase-preserving Gram-Schmidt / Wiener 3OA upmixing, runtime AVX2 optimization (~2.25% single-core CPU), and AOMedia OBR v2."
             ""
             "### Included Files in ``$zip``"
-            "- ``SpatialStage.exe`` — Standalone real-time spatial audio app (DirectX 11 + Dear ImGui, 0 RT heap allocations)"
+            "- ``SpatialStage.exe`` — Standalone real-time spatial audio app (DirectX 11 + Dear ImGui, 4-scene Blue/Green UI, transparent -14 LUFS Volume Leveler, 2.0 ms Q28 zero-overshoot limiter, 0 RT heap allocations)"
             "- ``spatial_watchdog.exe`` — Idle-0%-CPU crash-proof audio route recovery watchdog"
             "- ``README.md``, ``LICENSE`` (MIT), ``THIRD_PARTY_LICENSES.txt``"
-            "- Technical paper attached separately: ``spatialstage_fp11_2.pdf``"
+            "- Technical paper attached separately: ``spatialstage_fp12.pdf``"
             ""
             "### Quick Start"
             "1. Install a virtual audio driver ([VB-CABLE](https://vb-audio.com/Cable/) or [Voicemeeter](https://vb-audio.com/Voicemeeter/)) and set it to **7.1 / 24-bit / 48 kHz** in Windows Sound Panel."
             "2. Extract ``$zip`` and launch ``SpatialStage.exe``."
-            "3. Select your apps (or enable **Global Takeover**) and press ``Win + Alt + V`` anytime to A/B compare Dry vs. Spatial."
+            "3. Select your apps (or enable **Global Mode / 全局应用**) and press ``Win + Alt + V`` anytime to A/B compare Dry vs. Spatial."
             ""
             "### Verification"
             "- Built cleanly from source on GitHub Actions ``windows-latest`` (MSVC x64 Release, ``-DOBR_EMBED_3OA_ONLY=ON``)"
-            "- Passed ``dsp_tests.exe`` (9/9), ``audio_bridge_tests.exe``, and ``SpatialStage.exe --smoke-test``"
+            "- Passed ``dsp_tests.exe`` (17/17), ``audio_bridge_tests.exe``, and ``SpatialStage.exe --smoke-test``"
             "- SHA256 (``$zip``): ``$sha``"
           ) -join "`n"
           $notes | Out-File -FilePath release_notes.md -Encoding utf8
@@ -130,12 +130,12 @@ jobs:
           $exists = ($LASTEXITCODE -eq 0)
           $ErrorActionPreference = "Stop"
           if ($exists) {
-            gh release upload $tag $zip "$zip.sha256" paper/spatialstage_fp11_2.pdf --clobber
+            gh release upload $tag $zip "$zip.sha256" paper/spatialstage_fp12.pdf --clobber
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             gh release edit $tag --title "SpatialStage $tag (Windows x64)" --notes-file release_notes.md
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } else {
-            gh release create $tag $zip "$zip.sha256" paper/spatialstage_fp11_2.pdf `
+            gh release create $tag $zip "$zip.sha256" paper/spatialstage_fp12.pdf `
               --title "SpatialStage $tag (Windows x64)" `
               --notes-file release_notes.md
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
