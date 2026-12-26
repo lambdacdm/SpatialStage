@@ -41,7 +41,9 @@ enum class VectorIcon {
     CloseX,
     RoomStudio,
     RoomAnechoic,
-    RoomHall
+    RoomHall,
+    Sparkle,
+    CodeBrackets
 };
 
 // Multi-stop dark twilight-aurora ambient canvas (0 custom shader cost!)

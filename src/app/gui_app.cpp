@@ -135,6 +135,7 @@ bool SpatialStageApp::initialize(HWND hwnd, HINSTANCE hInst, float dpiScale,
     preferred71Engine_ = EngineMode::WideStage71OBR;
 #endif
     engine_.prepare(48000);
+    initWorkshopUi();
     engine_.publishParams(config_.params);
 
     // Seed worker config mirrors before spawning controlThread_
@@ -684,6 +685,9 @@ void SpatialStageApp::toggleSpatialEnabled(bool showOsd) {
             wchar_t sub[160];
             if (engine_.meters().activeNativeSurround.load(std::memory_order_relaxed)) {
                 swprintf_s(sub, L"%ls  |  原生多声道直通", sceneW.c_str());
+            } else if (config_.params.workshopEnabled) {
+                const std::wstring wsW = AudioDeviceManager::utf8ToWide(activeWorkshopTitle());
+                swprintf_s(sub, L"创意工坊  |  %ls", wsW.c_str());
             } else if (config_.params.outputTarget != OutputTarget::Headphones) {
                 swprintf_s(sub, L"%ls  |  家庭影院多声道", sceneW.c_str());
             } else if (config_.params.engineMode == EngineMode::VirtualStereo20) {
@@ -704,6 +708,11 @@ void SpatialStageApp::toggleSpatialEnabled(bool showOsd) {
 void SpatialStageApp::selectScene(SceneSlot slot, bool isManual, bool showOsd) {
     // Persist current slot before switching
     syncActiveParamsToCurrentScene();
+
+    // Manually choosing a standard scene (Music/Movie/Game/Custom) intuitively yields Workshop control!
+    if (isManual && config_.params.workshopEnabled) {
+        config_.params.workshopEnabled = false;
+    }
 
     if (uiIsGreenMode_) {
         config_.activeGreenScene = slot;
@@ -1037,21 +1046,26 @@ void SpatialStageApp::renderTopHeader() {
     ImGui::PopFont();
 
     const float rightClusterW = dp(24.0f);
-    const char* tabLabels[5] = { "空间声场", "均衡器", "应用", "高级调音", "设置" };
-    ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, 22.0f);
-    float totalTabsW = 0.0f;
-    for (int i = 0; i < 5; ++i) totalTabsW += ImGui::CalcTextSize(tabLabels[i]).x + dp(20.0f);
-    const float tabGap = dp(18.0f);
-    totalTabsW += tabGap * 4.0f;
+    const char* tabLabels[6] = { "空间声场", "均衡器", "应用", "创意工坊", "高级调音", "设置" };
+    ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, 21.0f);
+    float pureTabsW = 0.0f;
+    for (int i = 0; i < 6; ++i) pureTabsW += ImGui::CalcTextSize(tabLabels[i]).x + dp(18.0f);
+    const float minTabStart = dp(220.0f);
+    const float availForTabs = std::max(dp(420.0f), winW - minTabStart - rightClusterW - dp(12.0f));
+    const float tabGap = std::clamp((availForTabs - pureTabsW) / 5.0f, dp(8.0f), dp(18.0f));
+    const float totalTabsW = pureTabsW + tabGap * 5.0f;
 
-    const float minTabStart = dp(224.0f);
     const float maxTabEnd = std::max(minTabStart + totalTabsW, winW - rightClusterW - dp(12.0f));
     const float centeredX = std::clamp((winW - totalTabsW) * 0.5f, minTabStart,
                                        std::max(minTabStart, maxTabEnd - totalTabsW));
     const bool missingVirtualSink = uiSnap_.audioInitialized && !uiSnap_.preflight.hasVirtualSink;
+    const bool wsLiveDot = config_.params.workshopEnabled &&
+                           config_.params.spatialEnabled &&
+                           !(engine_.meters().activeNativeSurround.load(std::memory_order_relaxed) != 0 &&
+                             config_.params.outputTarget == OutputTarget::Headphones);
     ImGui::SetCursorPos(ImVec2(centeredX, 0));
-    for (int i = 0; i < 5; ++i) {
-        const bool tabDisabled = missingVirtualSink && (i == 1 || i == 2 || i == 3);
+    for (int i = 0; i < 6; ++i) {
+        const bool tabDisabled = missingVirtualSink && (i == 1 || i == 2 || i == 3 || i == 4);
         if (tabDisabled) ImGui::BeginDisabled();
         if (DolbyNavTab(tabLabels[i], static_cast<int>(activePage_) == i, h, dpiScale_)) {
             const auto nextPage = static_cast<AppPage>(i);
@@ -1064,13 +1078,21 @@ void SpatialStageApp::renderTopHeader() {
             }
             activePage_ = nextPage;
         }
+        // Subtle aurora violet live indicator dot on "创意工坊" tab whenever Workshop is active
+        if (i == static_cast<int>(AppPage::Workshop) && wsLiveDot) {
+            const ImVec2 rMax = ImGui::GetItemRectMax();
+            const ImVec2 rMin = ImGui::GetItemRectMin();
+            const ImVec2 dotC(rMax.x - dp(4.0f), rMin.y + dp(16.0f));
+            dl->AddCircleFilled(dotC, dp(5.5f), IM_COL32(139, 92, 246, 70), 12);
+            dl->AddCircleFilled(dotC, dp(3.0f), kColViolet, 12);
+        }
         if (tabDisabled) {
             ImGui::EndDisabled();
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
                 DolbyTooltip("需先安装虚拟声卡（如 VB-Cable）后才能使用此功能", dpiScale_);
             }
         }
-        if (i < 4) ImGui::SameLine(0, tabGap);
+        if (i < 5) ImGui::SameLine(0, tabGap);
     }
     ImGui::PopFont();
 
@@ -1582,19 +1604,24 @@ void SpatialStageApp::renderUi(float width, float height) {
     const float footerH = dp(56.0f);
     const float bodyTopY = ImGui::GetCursorPosY();
     const float bodyH = std::max(dp(260.0f), height - bodyTopY - footerH);
-    const float sbW = dp(180.0f);
-    const float mainW = std::max(dp(480.0f), width - sbW);
 
-    renderLeftPresetSidebar(sbW, bodyH);
-    ImGui::SameLine(0, 0);
+    if (activePage_ == AppPage::Workshop) {
+        // Workshop owns the full window width (hides 4-scene sidebar -> zero concept confusion & airy 2-column stage!)
+        renderPageWorkshop(width, bodyH);
+    } else {
+        const float sbW = dp(180.0f);
+        const float mainW = std::max(dp(480.0f), width - sbW);
+        renderLeftPresetSidebar(sbW, bodyH);
+        ImGui::SameLine(0, 0);
 
-    switch (activePage_) {
-        case AppPage::Soundstage: renderPageSoundstage(mainW, bodyH); break;
-        case AppPage::Equalizer:  renderPageEqualizer(mainW, bodyH);  break;
-        case AppPage::AppsGlobal: renderPageAppsGlobal(mainW, bodyH); break;
-        case AppPage::Advanced:   renderPageAdvanced(mainW, bodyH);   break;
-        case AppPage::Settings:   renderPageSettings(mainW, bodyH);   break;
-        default:                  renderPageSoundstage(mainW, bodyH); break;
+        switch (activePage_) {
+            case AppPage::Soundstage: renderPageSoundstage(mainW, bodyH); break;
+            case AppPage::Equalizer:  renderPageEqualizer(mainW, bodyH);  break;
+            case AppPage::AppsGlobal: renderPageAppsGlobal(mainW, bodyH); break;
+            case AppPage::Advanced:   renderPageAdvanced(mainW, bodyH);   break;
+            case AppPage::Settings:   renderPageSettings(mainW, bodyH);   break;
+            default:                  renderPageSoundstage(mainW, bodyH); break;
+        }
     }
 
     ImGui::SetCursorPos(ImVec2(0, height - footerH));

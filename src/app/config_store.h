@@ -95,6 +95,13 @@ struct AppConfig {
     // Auto-route & Pre-Registered Game Profiles (lowercase exe names)
     std::vector<std::wstring> autoRouteApps = { L"spotify.exe" };
     std::vector<std::wstring> gameProfiles71;
+
+    // Spatial Workshop preferences (default OFF; active script/user presets live in workshop*.ssfx)
+    int workshopPresetIndex = 0;      // -1 = auto-saved draft, 0..7 = built-in, >=8 = user library
+    bool workshopShowCodeView = false;
+    std::string workshopUserPrompt;
+    std::array<float, 8> workshopSavedParams{};
+    bool workshopHasSavedParams = false;
 };
 
 class ConfigStore {

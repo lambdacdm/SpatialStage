@@ -273,6 +273,37 @@ void DrawVectorIcon(ImDrawList* dl, VectorIcon icon, ImVec2 c, float r, ImU32 co
             }
             break;
         }
+
+        case VectorIcon::Sparkle: {
+            // Crisp 4-point aurora diamond star (zero emoji tofu!)
+            const float outer = r * 0.96f;
+            const float inner = r * 0.28f;
+            ImVec2 pts[8] = {
+                ImVec2(c.x, c.y - outer),
+                ImVec2(c.x + inner, c.y - inner),
+                ImVec2(c.x + outer, c.y),
+                ImVec2(c.x + inner, c.y + inner),
+                ImVec2(c.x, c.y + outer),
+                ImVec2(c.x - inner, c.y + inner),
+                ImVec2(c.x - outer, c.y),
+                ImVec2(c.x - inner, c.y - inner)
+            };
+            dl->AddConcavePolyFilled(pts, 8, (col & 0x00FFFFFFu) | (195u << 24));
+            dl->AddPolyline(pts, 8, col, ImDrawFlags_Closed, th * 0.9f);
+            break;
+        }
+
+        case VectorIcon::CodeBrackets: {
+            // Clean </> vector icon
+            const float dx = r * 0.42f;
+            const float dy = r * 0.50f;
+            dl->AddLine(ImVec2(c.x - r * 0.86f, c.y), ImVec2(c.x - dx, c.y - dy), col, th);
+            dl->AddLine(ImVec2(c.x - r * 0.86f, c.y), ImVec2(c.x - dx, c.y + dy), col, th);
+            dl->AddLine(ImVec2(c.x + r * 0.86f, c.y), ImVec2(c.x + dx, c.y - dy), col, th);
+            dl->AddLine(ImVec2(c.x + r * 0.86f, c.y), ImVec2(c.x + dx, c.y + dy), col, th);
+            dl->AddLine(ImVec2(c.x + r * 0.16f, c.y - dy * 1.1f), ImVec2(c.x - r * 0.16f, c.y + dy * 1.1f), col, th * 0.9f);
+            break;
+        }
     }
 }
 

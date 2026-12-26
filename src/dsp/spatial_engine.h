@@ -10,6 +10,7 @@
 #include "dsp/true_peak_limiter.h"
 #include "dsp/upmixer_widestage_3oa.h"
 #include "dsp/volume_leveler.h"
+#include "dsp/workshop_engine.h"
 
 #ifdef SPATIALSTAGE_INTERNAL_AB_BENCH
 #include "dsp/upmixer_eary_ref.h"
@@ -52,6 +53,16 @@ public:
     int sampleRate() const noexcept { return sampleRate_; }
     int currentAlgoLatencySamples() const noexcept;
     void clearFeedbackTrip() noexcept { limiter_.clearFeedbackTrip(); meters_.feedbackTripped.store(0, std::memory_order_relaxed); }
+
+    // Spatial Workshop UI-thread compile/publish & lock-free telemetry read
+    WorkshopCompileResult compileAndPublishWorkshopScript(std::string_view rawInput) {
+        return workshop_.compileAndPublishScript(rawInput);
+    }
+    WorkshopTelemetrySnapshot readWorkshopTelemetryUi() noexcept {
+        return workshop_.readTelemetryUi();
+    }
+    WorkshopEngine& workshopEngineMut() noexcept { return workshop_; }
+    const WorkshopEngine& workshopEngine() const noexcept { return workshop_; }
 
 private:
     struct BiquadLpf {
@@ -102,6 +113,7 @@ private:
     VolumeLeveler leveler_;
     TruePeakSafetyLimiter limiter_;
     BiquadLpf lfeLpf_;                // Zero-alloc 2nd-order Butterworth 120 Hz LPF for native dry LFE
+    WorkshopEngine workshop_;         // Independent opt-in Spatial Workshop engine (0 CPU when OFF)
 
 #ifdef SPATIALSTAGE_INTERNAL_AB_BENCH
     EaryRefUpmixer earyRef_;
@@ -137,6 +149,8 @@ private:
     bool lastNativeSurround_ = false;
     bool lastNativeLfeDryBypass_ = true;
     bool lastHpCalEqEnabled_ = false;
+    bool lastWorkshopActive_ = false;
+    RoomProfile lastWorkshopRoom_ = RoomProfile::Ambient;
     int directDrainBlocks_ = 0;
     int nativeDirectDrainBlocks_ = 0;
 

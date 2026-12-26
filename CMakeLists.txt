@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 cmake_policy(SET CMP0091 NEW)
 
-project(SpatialStage VERSION 1.1.0 LANGUAGES C CXX)
+project(SpatialStage VERSION 1.2.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -27,6 +27,7 @@ if(MSVC)
 endif()
 
 include(cmake/obr.cmake)
+include(cmake/lua.cmake)
 
 # Core DSP static library (pure C++20, zero UI / OS audio dependency)
 set(SPATIAL_DSP_SOURCES
@@ -35,6 +36,8 @@ set(SPATIAL_DSP_SOURCES
     src/dsp/upmixer_widestage_3oa_avx2.cpp
     src/dsp/obr_pool.cpp
     src/dsp/eq_bank.cpp
+    src/dsp/workshop_sandbox.cpp
+    src/dsp/workshop_engine.cpp
     src/dsp/spatial_engine.cpp
 )
 if(SPATIALSTAGE_INTERNAL_AB_BENCH)
@@ -55,7 +58,7 @@ endif()
 
 add_library(spatial_dsp STATIC ${SPATIAL_DSP_SOURCES})
 target_include_directories(spatial_dsp PUBLIC src)
-target_link_libraries(spatial_dsp PUBLIC obr pffft)
+target_link_libraries(spatial_dsp PUBLIC obr pffft lua54_sandbox)
 if(SPATIALSTAGE_INTERNAL_AB_BENCH)
     target_compile_definitions(spatial_dsp PUBLIC SPATIALSTAGE_INTERNAL_AB_BENCH)
 endif()
@@ -65,8 +68,12 @@ add_executable(wasapi_probe tools/wasapi_probe.cpp)
 target_link_libraries(wasapi_probe PRIVATE ole32 advapi32 runtimeobject avrt)
 
 # Phase 1 verification, calibration, and offline WAV ear-gate bench
-add_executable(dsp_tests tests/dsp_tests.cpp)
-target_link_libraries(dsp_tests PRIVATE spatial_dsp)
+add_executable(dsp_tests
+    tests/dsp_tests.cpp
+    src/app/workshop_presets.cpp
+    src/app/config_store.cpp
+)
+target_link_libraries(dsp_tests PRIVATE spatial_audio)
 
 add_executable(calibrate_modes tools/calibrate_modes.cpp)
 target_link_libraries(calibrate_modes PRIVATE spatial_dsp)
@@ -116,8 +123,10 @@ add_executable(SpatialStage WIN32
     src/app/tray_and_hotkey.cpp
     src/app/ui_widgets.cpp
     src/app/update_checker.cpp
+    src/app/workshop_presets.cpp
     src/app/gui_radar.cpp
     src/app/gui_soundstage_pages.cpp
+    src/app/gui_workshop_page.cpp
     src/app/gui_tools_pages.cpp
     src/app/gui_app.cpp
     src/app/main.cpp

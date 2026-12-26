@@ -166,6 +166,10 @@ struct SpatialParams {
     int hpCalPeqCount = 0;
     float hpCalPeqPreampDb = 0.0f;
     PeqBandSpec hpCalPeq[kMaxCustomPeqBands] = {};
+
+    // Spatial Workshop (independent opt-in programmable 3D stage; default OFF -> 0.000e+00 bit-exact v1.1.0!)
+    bool workshopEnabled = false;
+    std::array<float, 8> workshopParams{};
 };
 
 static constexpr int kRadarSectors = 32;  // 32 angular sectors around 360 deg (11.25 deg/sector, 0 = front, CCW)
@@ -183,6 +187,7 @@ struct SpatialMeters {
     std::atomic<float> hpCalAutoPreampDb{0.0f};
     std::atomic<float> dspCpuPct{0.0f};
     std::atomic<int> activeNativeSurround{0};  // 0 = Stereo Upmix, 1 = Native 5.1/7.1
+    std::atomic<int> workshopActive{0};        // 1 when Spatial Workshop is actively rendering
     std::atomic<int> feedbackTripped{0};
     std::atomic<int> algoLatencySamples{0};
     std::atomic<float> radarSector[kRadarSectors]{};

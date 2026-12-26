@@ -18,6 +18,7 @@
 #include "app/osd_window.h"
 #include "app/tray_and_hotkey.h"
 #include "app/update_checker.h"
+#include "app/workshop_presets.h"
 #include "audio/app_router.h"
 #include "audio/audio_device.h"
 #include "audio/process_sentinel.h"
@@ -31,9 +32,10 @@ enum class AppPage : int {
     Soundstage = 0, // 空间声场 (Hero APL Radar + 4-Scene Blue/Green Controls)
     Equalizer = 1,  // 均衡器 (Dolby 10-band thin vertical ◎ sliders + Curve)
     AppsGlobal = 2, // 应用 (One-Click Global Mode + Per-App + Game 7.1)
-    Advanced = 3,   // 高级调音 (DSP fine-tuning + Audio Doctor)
-    Settings = 4,   // 设置 (General, Hotkeys, 3-step Beginner Guide, Version & Update)
-    Count = 5
+    Workshop = 3,   // 创意工坊 (AI-Driven 3D Programmable Soundstage)
+    Advanced = 4,   // 高级调音 (DSP fine-tuning + Audio Doctor)
+    Settings = 5,   // 设置 (General, Hotkeys, 3-step Beginner Guide, Version & Update)
+    Count = 6
 };
 
 // Continuous EMA + 2.5 Hz (400 ms) text latch + deadband -> ZERO telemetry ghosting!
@@ -204,13 +206,24 @@ private:
     void renderPageSoundstage(float width, float height);
     void renderPageEqualizer(float width, float height);
     void renderPageAppsGlobal(float width, float height);
+    void renderPageWorkshop(float width, float height);
     void renderPageAdvanced(float width, float height);
     void renderPageSettings(float width, float height);
     void renderStatusFooter();
     void renderDevicePickerModal();
 
     bool drawSpatialRadar(float width, float height);
+    void drawWorkshopDome(float width, float height);
     void drawCombinedEqPlot(float width, float height);
+
+    // Spatial Workshop UI helpers (implemented in gui_workshop_page.cpp)
+    void initWorkshopUi();
+    void refreshUserWorkshopPresets();
+    void loadWorkshopPresetByIndex(int idx, bool autoEnable);
+    bool applyWorkshopScriptText(std::string_view raw, bool autoEnable, bool saveAsDraft, bool preserveParamValues);
+    bool openWorkshopSsfxFileDialog();
+    bool saveWorkshopSsfxFileDialog();
+    std::string activeWorkshopTitle() const;
 
     enum class DomeDragAxis : int { None = 0, Width = 1, Ambience = 2 };
 
@@ -232,6 +245,39 @@ private:
     int capsuleEpoch_ = 0;
     int appsSubTab_ = 0;
     EngineMode preferred71Engine_ = EngineMode::WideStage71OBR;
+
+    // Spatial Workshop UI state (completely isolated from standard 4-scene controls)
+    struct WorkshopUiState {
+        std::vector<WorkshopPresetEntry> userPresets;
+        std::string draftCode;
+        bool hasDraft = false;
+
+        std::string activeTitle = "人声锁定 · 3D 星轨";
+        std::string activeAuthor = "SpatialStage 官方";
+        std::string activeCategory = "空间轨迹";
+        std::string activeDesc = "主唱稳居正前不晕头，左右伴奏沿头顶 ∞ 字立体星轨丝滑环绕。";
+        std::string activeCleanCode;
+        std::vector<WorkshopParamSpec> activeParams;
+
+        std::array<char, 512> promptBuf{};
+        std::array<char, 32768> codeBuf{};
+        int codeEpoch = 0;
+        bool codeDirty = false;
+        bool lastCompileOk = true;
+        int lastErrorLine = 0;
+        std::string lastErrorMsg;
+
+        std::string toastText;
+        ImU32 toastCol = 0;
+        float toastTimerSec = 0.0f;
+
+        // 3-frame comet motion trail history for 3D floating orbs
+        static constexpr int kTrailLen = 4;
+        std::array<std::array<WorkshopLiveObjectVis, kMaxWorkshopObjects>, kTrailLen> orbHistory{};
+        int orbHistoryHead = 0;
+        float orbTrailAccumSec = 0.0f;
+        WorkshopTelemetrySnapshot liveTel{};
+    } wsUi_{};
 
     // Blue (2.0) <-> Green (5.1/7.1) parallel state machine (runs in tickPeriodic even when minimized!)
     bool uiIsGreenMode_ = false;

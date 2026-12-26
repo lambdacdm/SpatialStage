@@ -238,6 +238,7 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
     const bool missingVirtualSink = uiSnap_.audioInitialized && !uiSnap_.preflight.hasVirtualSink;
     const bool isNative = (engine_.meters().activeNativeSurround.load(std::memory_order_relaxed) != 0);
     const bool isGreen = uiIsGreenMode_ && !isHt;
+    const bool wsTakeover = config_.params.workshopEnabled && !(isNative && !isHt) && !missingVirtualSink;
     const bool isStereo20 = !isNative && !isHt && (config_.params.engineMode == EngineMode::VirtualStereo20);
     const bool isEaryMode = !isNative && !isHt && (config_.params.engineMode == EngineMode::EaryRef);
     const SceneSlot curSlot = activeSceneSlot();
@@ -252,16 +253,19 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
     ImGui::SameLine(0, dp(14));
     ImGui::PushFont(fonts_.regular, 17.5f);
     const ImVec2 pillPos = ImVec2(ImGui::GetCursorScreenPos().x, ImGui::GetCursorScreenPos().y + dp(6));
+    const float maxPillTextW = std::max(dp(120.0f), contentW - dp(260.0f));
+    const std::string wsPillText = TruncateUtf8ToWidth("创意工坊接管中 · " + activeWorkshopTitle(), maxPillTextW);
     const char* modeTag = missingVirtualSink ? "未检测到虚拟声卡"
                         : (!enabled ? "原声立体声直通"
+                        : (wsTakeover ? wsPillText.c_str()
                         : (isNative ? "原生多声道直通"
                         : (isHt ? "家庭影院多声道"
                         : (config_.params.engineMode == EngineMode::WideStage71OBR ? "虚拟 7.1 环绕"
                         : (config_.params.engineMode == EngineMode::EaryRef        ? "虚拟 7.1 · Eary's Spatial Expander"
                         : (config_.params.engineMode == EngineMode::VirtualStereo20 ? "虚拟 2.0 音箱"
-                                                                                    : "全景空间声场"))))));
+                                                                                    : "全景空间声场")))))));
     const ImU32 pillCol = missingVirtualSink ? kColAmber
-                        : (!enabled ? kColTextSecondary : (isNative ? kColGreen : kColCyan));
+                        : (!enabled ? kColTextSecondary : (wsTakeover ? kColViolet : (isNative ? kColGreen : kColCyan)));
     DrawStatusPill(dl, pillPos, modeTag, pillCol, dpiScale_);
     ImGui::PopFont();
 
@@ -328,6 +332,24 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
         const std::string offTxt = "原声立体声直通  ·  按 " +
             TrayAndHotkey::formatHotkeyLabel(config_.hotkeyModifiers, config_.hotkeyVk) + " 开启环绕";
         drawCenterPill(offTxt.c_str(), kColGlassBg, kColHairline, kColTextSecondary);
+    } else if (wsTakeover) {
+        // Clear, one-click return to standard surround when Workshop is currently taking over
+        ImGui::PushFont(fonts_.regular, 17.0f);
+        const std::string btnLbl = "创意工坊生效中 · 切回标准声场##ws_exit_pill";
+        const float bw = std::min(leftW, ImGui::CalcTextSize("创意工坊生效中 · 切回标准声场").x + dp(34.0f));
+        ImGui::SetCursorPos(ImVec2(padX + (leftW - bw) * 0.5f, readoutY + dp(6.0f)));
+        if (DolbyOutlineButton(btnLbl.c_str(), ImVec2(bw, dp(36.0f)), dpiScale_, true)) {
+            config_.params.workshopEnabled = false;
+            pushParamsAndSave(true);
+        }
+        ImGui::PopFont();
+        ImGui::PushFont(fonts_.regular, 15.5f);
+        const std::string subHint = "当前预设：" + activeWorkshopTitle() + "（可在「创意工坊」中调节）";
+        const std::string truncSub = TruncateUtf8ToWidth(subHint, leftW);
+        const ImVec2 hts = ImGui::CalcTextSize(truncSub.c_str());
+        ImGui::SetCursorPos(ImVec2(padX + (leftW - hts.x) * 0.5f, readoutY + dp(48.0f)));
+        ImGui::TextColored(ImVec4(0.68f, 0.58f, 0.96f, 0.95f), "%s", truncSub.c_str());
+        ImGui::PopFont();
     } else if (isNative) {
         drawCenterPill("检测到原生多声道 · 已跳过上混零延迟直通",
                        IM_COL32(20, 56, 44, 185), IM_COL32(52, 211, 153, 160), kColGreen);
@@ -578,6 +600,7 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
     rdl->ChannelsSetCurrent(1);
 
     ImGui::SetCursorPos(ImVec2(grpPadX, grpStartY + grpPadY));
+    if (wsTakeover) ImGui::BeginDisabled();
 
     // Shared helper: Virtual Soundstage selector (Music & Custom-Blue)
     auto drawVirtualSoundstageSelector = [&]() {
@@ -854,6 +877,7 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
             drawNative71Sliders();
         }
     }
+    if (wsTakeover) ImGui::EndDisabled();
 
     // Measure exact bottom of scene card & paint perfectly-fitted glass container on channel 0!
     const float actualGrpH = (ImGui::GetItemRectMax().y - grpScrP0.y) + grpPadY;

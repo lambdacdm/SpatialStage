@@ -358,6 +358,22 @@ bool ConfigStore::saveToPath(const std::wstring& path, const AppConfig& cfg) {
     f << "autoRouteApps=" << joinWList(cfg.autoRouteApps) << "\n";
     f << "gameProfiles71=" << joinWList(cfg.gameProfiles71) << "\n";
 
+    // Spatial Workshop preferences (always backward-compatible with v11 configs)
+    f << "workshopEnabled=" << (p.workshopEnabled ? 1 : 0) << "\n";
+    f << "workshopPresetIndex=" << cfg.workshopPresetIndex << "\n";
+    f << "workshopShowCodeView=" << (cfg.workshopShowCodeView ? 1 : 0) << "\n";
+    {
+        std::string safePrompt = cfg.workshopUserPrompt;
+        for (char& ch : safePrompt) {
+            if (ch == '\r' || ch == '\n') ch = ' ';
+        }
+        f << "workshopUserPrompt=" << safePrompt << "\n";
+    }
+    f << "workshopHasSavedParams=" << (cfg.workshopHasSavedParams ? 1 : 0) << "\n";
+    for (int i = 0; i < 8; ++i) {
+        f << "wsParam" << i << "=" << p.workshopParams[static_cast<size_t>(i)] << "\n";
+    }
+
     // 8 Parallel Scene Slots (4 Blue 2.0 + 4 Green 5.1/7.1)
     for (int i = 0; i < static_cast<int>(SceneSlot::Count); ++i) {
         writeSceneProfile(f, "b" + std::to_string(i) + "_", cfg.blueScenes[static_cast<size_t>(i)]);
@@ -431,6 +447,19 @@ bool ConfigStore::loadFromPath(const std::wstring& path, AppConfig& cfg, bool pe
         else if (k == "showEqExpanded") cfg.showEqExpanded = (asInt() != 0);
         else if (k == "autoRouteApps") cfg.autoRouteApps = splitWList(v);
         else if (k == "gameProfiles71") cfg.gameProfiles71 = splitWList(v);
+        else if (k == "workshopEnabled") p.workshopEnabled = (asInt() != 0);
+        else if (k == "workshopPresetIndex") cfg.workshopPresetIndex = std::clamp(asInt(), -1, 256);
+        else if (k == "workshopShowCodeView") cfg.workshopShowCodeView = (asInt() != 0);
+        else if (k == "workshopUserPrompt") cfg.workshopUserPrompt = v;
+        else if (k == "workshopHasSavedParams") cfg.workshopHasSavedParams = (asInt() != 0);
+        else if (k.rfind("wsParam", 0) == 0 && k.size() == 8 && k[7] >= '0' && k[7] <= '7') {
+            const size_t idx = static_cast<size_t>(k[7] - '0');
+            const float val = asFlt();
+            if (std::isfinite(val)) {
+                p.workshopParams[idx] = val;
+                cfg.workshopSavedParams[idx] = val;
+            }
+        }
         else if (k.size() > 3 && (k[0] == 'b' || k[0] == 'g') && k[1] >= '0' && k[1] <= '3' && k[2] == '_') {
             const size_t slotIdx = static_cast<size_t>(k[1] - '0');
             SceneProfile& dst = (k[0] == 'b') ? cfg.blueScenes[slotIdx] : cfg.greenScenes[slotIdx];

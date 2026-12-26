@@ -13,6 +13,7 @@ out/
 # Vendored third-party git clones (exact commits & patches recorded in patches/)
 third_party/imgui/
 third_party/oar/
+third_party/lua/
 
 # Python / LaTeX / Editor / OS scratch artifacts
 __pycache__/
