@@ -180,9 +180,19 @@ private:
     bool lastUseRear_ = false;
 
     // Physical-ms EMA coefficients (sample-rate & hop invariant)
-    float covAlpha_ = 0.05f;      // 25 ms
-    float gainAlpha_ = 0.36f;     // 3 ms
+    float covAlpha_ = 0.05f;      // 50 ms per-bin covariance EMA
+    float gainAlpha_ = 0.36f;     // 3 ms real-gain EMA
+    float wideAlpha_ = 0.009f;    // 150 ms wideband foreground-gated Ambience equal-loudness EMA
     float tdWeightAlpha_ = 0.001f;// 20 ms per-sample projection smoothing
+
+    // Slider-independent wideband equal-loudness Ambience tracking (4 signal scalars + 3 ms lockstep gain;
+    // strictly 1.000000 bit-exact at amb == 100%, zero dip/swell lag when dragging slider live!).
+    float wideRefE_  = 0.0f;
+    float wideFgE_   = 0.0f;
+    float wideLinE_  = 0.0f;
+    float wideQuadE_ = 0.0f;
+    float ambEqGainSm_ = 1.0f;
+    bool  wideInited_ = false;
 
     // Time-domain smoothed spatial projection weights (clickless slider & room changes)
     int lastRenderMode_ = -1; // 0 = 3OA, 1 = 7.1

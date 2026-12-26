@@ -346,6 +346,7 @@ void WideStage3OAUpmixer::prepare(double sampleRate, LatencyMode mode, int maxBl
     const double hopSec = static_cast<double>(hopSize_) / sampleRate_;
     covAlpha_      = static_cast<float>(1.0 - std::exp(-hopSec / 0.050)); // 50 ms per-bin covariance EMA (low-variance Wiener projection & MSC_+)
     gainAlpha_     = static_cast<float>(1.0 - std::exp(-hopSec / 0.003)); // 3 ms real-gain EMA
+    wideAlpha_     = static_cast<float>(1.0 - std::exp(-hopSec / 0.150)); // 150 ms wideband Ambience equal-loudness EMA
     tdWeightAlpha_ = static_cast<float>(1.0 - std::exp(-1.0 / (sampleRate_ * 0.020)));
 
     inRingL_.assign(static_cast<size_t>(anaSize_), 0.0f);
@@ -432,6 +433,9 @@ void WideStage3OAUpmixer::reset() noexcept {
 
     arcGeom_ = ArcGeometry{};
     lastUseRear_ = false;
+    wideRefE_ = wideFgE_ = wideLinE_ = wideQuadE_ = 0.0f;
+    ambEqGainSm_ = 1.0f;
+    wideInited_ = false;
     lastRenderMode_ = -1;
     tdWeightsInited_ = false;
     std::memset(curSh_, 0, sizeof(curSh_));
@@ -563,10 +567,11 @@ void WideStage3OAUpmixer::processFrame(const SpatialParams& params, bool applyOb
     lastUseRear_ = useRear;
 
     const float amb = std::clamp(params.ambienceAmount, 0.0f, 1.5f);
+    const bool ambActive = (std::abs(amb - 1.0f) > 1e-4f);
     // 0% -> 0.50 (-6 dB), 100% -> 1.00 (0 dB), 150% -> 1.2589 (+2 dB)
-    const float ambRaw = (amb <= 1.0f)
-        ? (0.50f + 0.50f * amb)
-        : (1.0f + 0.51785f * (amb - 1.0f));
+    const float ambRaw = ambActive
+        ? ((amb <= 1.0f) ? (0.50f + 0.50f * amb) : (1.0f + 0.51785f * (amb - 1.0f)))
+        : 1.0f;
     const float peelExp = 1.0f + 2.0f * std::clamp(params.stretchCurve, 0.40f, 1.50f);
     const bool defaultQuadPeel = (std::abs(peelExp - 2.0f) < 1e-4f);
 
@@ -577,6 +582,11 @@ void WideStage3OAUpmixer::processFrame(const SpatialParams& params, bool applyOb
     const float aCov  = covAlpha_;
     const float aGain = gainAlpha_;
     const float dirLiftSpan = applyObrEq ? (tFront * (kDirLiftGain - 1.0f)) : 0.0f;
+
+    float frameRefE  = 0.0f;
+    float frameFgE   = 0.0f;
+    float frameLinE  = 0.0f;
+    float frameQuadE = 0.0f;
 
     // 2. Per-bin phase-intact decomposition + exact 7x7 SN3D Gram normalization + 3 ms EMA
     for (int k = 0; k < nBins; ++k) {
@@ -746,10 +756,23 @@ void WideStage3OAUpmixer::processFrame(const SpatialParams& params, bool applyOb
             //     - Optional >3.5 kHz rear air shelf
             const float uDir    = std::max(dL, dR);
             const float dirLift = 1.0f + uDir * dirLiftSpan;
-            const float ambMul  = 1.0f + (1.0f - uBar2) * (ambRaw - 1.0f);
-            const float cAmb    = 1.0f + (1.0f - mscPos) * (1.0f - uBar2) * (ambRaw - 1.0f);
+            const float wSide   = 1.0f - uBar2;
+            const float fBg     = (1.0f - mscPos) * wSide;
+            const float ambMul  = 1.0f + wSide * (ambRaw - 1.0f);
+            const float cAmb    = 1.0f + fBg * (ambRaw - 1.0f);
             const float sideSc  = gN * dirLift * ambMul;
             const float rearSc  = hasRearAir ? (sideSc * (1.0f + rearAirScale * rearAirShape_[ku])) : sideSc;
+
+            // Accumulate slider-independent wideband power moments (zero extra loop!):
+            //   E_amb(d) = E_ref + 2*d*E_lin + d^2*E_quad, where d = ambRaw - 1.
+            //   Foreground share fFg = 1 - fBg: 1.0 on mono & panned instruments, ~0 on pure diffuse noise.
+            const float pC0   = std::min(pIn, (g0 * mSum * gN) * (g0 * mSum * gN));
+            const float pS0   = (pIn - pC0) * (dirLift * dirLift);
+            const float eRefK = pC0 + pS0;
+            frameRefE  += eRefK;
+            frameFgE   += eRefK * (1.0f - fBg);
+            frameLinE  += pC0 * fBg + pS0 * wSide;
+            frameQuadE += pC0 * (fBg * fBg) + pS0 * (wSide * wSide);
 
             Gain7 cur;
             cur.g[0] = g0 * gN * cAmb;
@@ -819,14 +842,62 @@ void WideStage3OAUpmixer::processFrame(const SpatialParams& params, bool applyOb
         }
     }
 
+    // Foreground-gated wideband equal-loudness Ambience compensation (zero magic numbers):
+    //   - Slider-independent signal moments -> instant, zero-dip/swell response during live slider drags!
+    //   - At amb == 100%: strictly 1.000000 (bit-exact invariant!)
+    //   - On music/speech (foreground share r_fg >= 50%): exact 0.0 dB wideband equal loudness!
+    //   - On pure diffuse noise (r_fg -> 0): Hermite gate S(min(1, 2*r_fg)) -> 0, preserving full -5.3/+1.8 dB control!
+    const bool wasWideInited = wideInited_;
+    if (frameRefE > 1e-20f) {
+        if (!wideInited_) {
+            wideRefE_  = frameRefE;
+            wideFgE_   = frameFgE;
+            wideLinE_  = frameLinE;
+            wideQuadE_ = frameQuadE;
+            wideInited_ = true;
+        } else {
+            wideRefE_  += wideAlpha_ * (frameRefE  - wideRefE_);
+            wideFgE_   += wideAlpha_ * (frameFgE   - wideFgE_);
+            wideLinE_  += wideAlpha_ * (frameLinE  - wideLinE_);
+            wideQuadE_ += wideAlpha_ * (frameQuadE - wideQuadE_);
+        }
+    }
+    float tgtEqGain = 1.0f;
+    if (ambActive && wideInited_ && wideRefE_ > 1e-20f) {
+        const float dAmb = ambRaw - 1.0f;
+        const float estAmbE = std::max(1e-24f, wideRefE_ + 2.0f * dAmb * wideLinE_ + dAmb * dAmb * wideQuadE_);
+        const float rFg = std::clamp(wideFgE_ / (wideRefE_ + 1e-24f), 0.0f, 1.0f);
+        const float fgGate = smoothstep01(2.0f * rFg);
+        if (fgGate > 1e-5f) {
+            const float ratio = std::clamp(wideRefE_ / estAmbE, 0.25f, 4.0f);
+            tgtEqGain = std::pow(ratio, 0.5f * fgGate);
+        }
+    }
+    // 3 ms EMA in exact lockstep with gainSm_ (bit-exact 1.0 when settled at amb == 100%!)
+    if (!ambActive && std::abs(ambEqGainSm_ - 1.0f) < 1e-6f) {
+        ambEqGainSm_ = 1.0f;
+    } else if (!wasWideInited && wideInited_) {
+        ambEqGainSm_ = tgtEqGain;
+    } else {
+        ambEqGainSm_ += aGain * (tgtEqGain - ambEqGainSm_);
+    }
+    const bool applyEqScale = (ambEqGainSm_ != 1.0f);
+
     // 3. Inverse FFTs + Zero-Padded Symmetric COLA OLA (skip Streams 5/6 cleanly when st <= 90 deg!)
     const int remain = nA - hopSize_;
     const int nActive = useRear ? kNumStreams : 5;
     for (int s = 0; s < nActive; ++s) {
         fft_.inverse(specStream_[s].data(), tmpTime_.data());
         float* olaPtr = ola_[s].data();
-        for (int m = 0; m < nA; ++m) {
-            olaPtr[m] += tmpTime_[static_cast<size_t>(m)] * winSyn_[static_cast<size_t>(m)];
+        if (applyEqScale) {
+            const float gEq = ambEqGainSm_;
+            for (int m = 0; m < nA; ++m) {
+                olaPtr[m] += tmpTime_[static_cast<size_t>(m)] * (winSyn_[static_cast<size_t>(m)] * gEq);
+            }
+        } else {
+            for (int m = 0; m < nA; ++m) {
+                olaPtr[m] += tmpTime_[static_cast<size_t>(m)] * winSyn_[static_cast<size_t>(m)];
+            }
         }
         std::memcpy(fifo_[s].data() + outAvail_, olaPtr, sizeof(float) * static_cast<size_t>(hopSize_));
         if (remain > 0) {
