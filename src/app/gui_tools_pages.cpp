@@ -31,7 +31,7 @@ void SpatialStageApp::renderPageEqualizer(float width, float height) {
     ImGui::PushFont(fonts_.regular, 18.0f);
     const float bImpW = ImGui::CalcTextSize("导入配置 (.txt)").x + dp(26.0f);
     const float bSwW  = config_.params.useCustomPeq ? (ImGui::CalcTextSize("切回 10 段").x + dp(26.0f)) : 0.0f;
-    const float bDefW = ImGui::CalcTextSize("默认").x + dp(28.0f);
+    const float bDefW = std::max(dp(82.0f), ImGui::CalcTextSize("默认").x + dp(34.0f));
     const float bGap  = dp(8.0f);
     const float bH    = dp(36.0f);
     const float rightBtnsW = bImpW + bGap + (bSwW > 0.0f ? (bSwW + bGap) : 0.0f) + bDefW;
@@ -86,12 +86,33 @@ void SpatialStageApp::renderPageEqualizer(float width, float height) {
         }
         ImGui::SameLine(0, bGap);
     }
-    if (DolbyOutlineButton("默认##eq_reset", ImVec2(bDefW, bH), dpiScale_)) {
-        for (float& g : config_.params.graphicGainsDb) g = 0.0f;
+    bool eqAtDefault = (std::abs(config_.params.bassShelfDb) <= 0.05f) &&
+                       (std::abs(config_.params.trebleShelfDb) <= 0.05f) &&
+                       (std::abs(config_.params.eqStrength - 1.0f) <= 0.005f);
+    if (!config_.params.useCustomPeq && eqAtDefault) {
+        for (float g : config_.params.graphicGainsDb) {
+            if (std::abs(g) > 0.05f) {
+                eqAtDefault = false;
+                break;
+            }
+        }
+    }
+    if (eqAtDefault) ImGui::BeginDisabled();
+    if (DolbyOutlineButton("默认##eq_reset", ImVec2(bDefW, bH), dpiScale_, !eqAtDefault)) {
+        if (!config_.params.useCustomPeq) {
+            for (float& g : config_.params.graphicGainsDb) g = 0.0f;
+        }
         config_.params.bassShelfDb = 0.0f;
         config_.params.trebleShelfDb = 0.0f;
         config_.params.eqStrength = 1.0f;
-        changed = true;
+        pushParamsAndSave(true);
+    }
+    if (eqAtDefault) ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
+        DolbyTooltip(eqAtDefault ? "当前均衡器参数已是默认设置"
+                                 : (config_.params.useCustomPeq ? "恢复低音/高音与 EQ 强度为默认设置"
+                                                                : "恢复 10 段均衡器与音调调节为默认设置"),
+                     dpiScale_);
     }
     ImGui::PopFont();
 
@@ -203,7 +224,7 @@ void SpatialStageApp::renderPageEqualizer(float width, float height) {
 }
 
 // =============================================================================
-// VIEW 3: 应用与全局 (WRAPPED HERO CARD + DYNAMIC PILLS + LARGE TYPOGRAPHY)
+// VIEW 3: 应用 (WRAPPED HERO CARD + DYNAMIC PILLS + LARGE TYPOGRAPHY)
 // =============================================================================
 void SpatialStageApp::renderPageAppsGlobal(float width, float height) {
     ImGui::BeginChild("##page_apps", ImVec2(width, height), ImGuiChildFlags_None);
@@ -503,24 +524,43 @@ void SpatialStageApp::renderPageAdvanced(float width, float height) {
     const float contentW = width - padX * 2.0f;
     const bool isNative = (engine_.meters().activeNativeSurround.load(std::memory_order_relaxed) != 0);
     const bool isHt = (config_.params.outputTarget != OutputTarget::Headphones);
+    const bool isGreen = uiIsGreenMode_ && !isHt;
 
-    // Header Row: Title + Right-Aligned "恢复默认" Button
+    // Header Row: Title + Right-Aligned Dolby-style "默认" Button (disabled when at default!)
     const float topY = dp(16.0f);
     ImGui::SetCursorPos(ImVec2(padX, topY));
     ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, 32.0f);
     ImGui::Text("高级调音与音频诊断");
     ImGui::PopFont();
 
+    SceneProfile liveScene{};
+    ConfigStore::captureSceneProfile(liveScene, config_.params);
+    const bool advAtDefault =
+        ConfigStore::isSceneAtDefault(isGreen, activeSceneSlot(), liveScene) &&
+#ifdef SPATIALSTAGE_INTERNAL_AB_BENCH
+        (preferred71Engine_ == EngineMode::WideStage71OBR) &&
+#endif
+        (config_.params.inputOverride == InputOverride::Auto) &&
+        (std::abs(config_.params.userTrimDb) <= 0.05f) &&
+        (!isHt || !config_.params.lfeTrimMinus10Db);
+
     ImGui::PushFont(fonts_.regular, 18.0f);
-    const float resetBtnW = ImGui::CalcTextSize("恢复默认").x + dp(28.0f);
-    ImGui::SetCursorPos(ImVec2(padX + contentW - resetBtnW, topY + dp(2.0f)));
-    if (DolbyOutlineButton("恢复默认##adv_reset", ImVec2(resetBtnW, dp(36.0f)), dpiScale_)) {
-        resetCurrentSceneToDefault();
+    const float resetBtnW = std::max(dp(82.0f), ImGui::CalcTextSize("默认").x + dp(34.0f));
+    ImGui::SetCursorPos(ImVec2(padX + contentW - resetBtnW, topY + dp(4.0f)));
+    if (advAtDefault) ImGui::BeginDisabled();
+    if (DolbyOutlineButton("默认##adv_reset", ImVec2(resetBtnW, dp(34.0f)), dpiScale_, !advAtDefault)) {
+        // Mutate global overrides BEFORE resetCurrentSceneToDefault() so pushParamsAndSave(true) commits atomically!
         preferred71Engine_ = EngineMode::WideStage71OBR;
         config_.params.inputOverride = InputOverride::Auto;
         config_.params.userTrimDb = 0.0f;
-        config_.params.lfeTrimMinus10Db = false;
-        changed = true;
+        if (isHt) config_.params.lfeTrimMinus10Db = false;
+        resetCurrentSceneToDefault();
+    }
+    if (advAtDefault) ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
+        DolbyTooltip(advAtDefault ? "当前场景与高级调音参数已是默认设置"
+                                  : "恢复当前场景与高级调音参数为默认设置",
+                     dpiScale_);
     }
     ImGui::PopFont();
 
@@ -584,7 +624,7 @@ void SpatialStageApp::renderPageAdvanced(float width, float height) {
     ImGui::PopFont();
 
     ImGui::PushFont(fonts_.regular, 18.0f);
-    const char* algLbls[2] = { "SpatialStage (推荐)", "Eary's Spatial Expander" };
+    const char* algLbls[2] = { "SpatialStage", "Eary's Spatial Expander" };
     int algIdx = (preferred71Engine_ == EngineMode::EaryRef) ? 1 : 0;
     if (DolbySegmented("##adv_71_alg", algLbls, 2, &algIdx, lw, dp(38), dpiScale_)) {
         preferred71Engine_ = (algIdx == 1) ? EngineMode::EaryRef : EngineMode::WideStage71OBR;
@@ -627,7 +667,7 @@ void SpatialStageApp::renderPageAdvanced(float width, float height) {
     ImGui::TextColored(ImVec4(0.84f, 0.89f, 0.96f, 1.0f), "延迟与解析模式");
     ImGui::PopFont();
     ImGui::PushFont(fonts_.regular, 18.0f);
-    const char* latLbls[3] = { "低延迟 9.3ms", "音乐平衡", "高解析 2048" };
+    const char* latLbls[3] = { "低延迟 9.3ms", "音乐平衡", "高解析 40ms" };
     int latIdx = static_cast<int>(config_.params.latencyMode);
     if (DolbySegmented("##adv_lat", latLbls, 3, &latIdx, lw, dp(38), dpiScale_)) {
         config_.params.latencyMode = static_cast<LatencyMode>(latIdx);
@@ -1073,53 +1113,57 @@ void SpatialStageApp::renderPageSettings(float width, float height) {
     }
     endGlassCard();
 
-    // ---- RIGHT BOTTOM CARD: 关于与检查更新 ----
+    // ---- RIGHT BOTTOM CARD: SpatialStage 版本与检查更新 ----
     beginGlassCard("##set_about_card", ImVec2(rightX, colY + guideH + cardGapV), ImVec2(rightW, aboutH));
     {
         const float leftPad = ImGui::GetCursorPosX();
+        const float topPad = ImGui::GetCursorPosY();
         const float rw = ImGui::GetContentRegionAvail().x;
+        const float cardInnerH = ImGui::GetContentRegionAvail().y;
         ImDrawList* adl = ImGui::GetWindowDrawList();
         const std::string verStr = appVersionString();
         const UpdateCheckResult upd = updateChecker_.snapshot();
+        const bool isChecking = (upd.status == UpdateCheckStatus::Checking);
 
+        // Row 1: "SpatialStage" [v1.1.0] (left)  +  [检查更新] (right-aligned)
         ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, 21.5f);
-        ImGui::Text("关于 SpatialStage");
+        const float titleH = ImGui::GetTextLineHeight();
+        ImGui::PopFont();
+        const float chkBtnH = dp(32.0f);
+        const float hdrRowH = std::max(titleH, chkBtnH);
+
+        ImGui::SetCursorPos(ImVec2(leftPad, topPad + (hdrRowH - titleH) * 0.5f));
+        ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, 21.5f);
+        ImGui::Text("SpatialStage");
         const ImVec2 hdrMin = ImGui::GetItemRectMin();
         const ImVec2 hdrMax = ImGui::GetItemRectMax();
-        const float afterHdrY = ImGui::GetCursorPosY();
         ImGui::PopFont();
+
         ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, 16.0f);
         const float pillH = ImGui::GetTextLineHeight() + dp(7.0f);
         const float pillY = hdrMin.y + ((hdrMax.y - hdrMin.y) - pillH) * 0.5f;
         DrawStatusPill(adl, ImVec2(hdrMax.x + dp(12.0f), pillY), verStr.c_str(), kColCyan, dpiScale_);
         ImGui::PopFont();
 
-        ImGui::SetCursorPos(ImVec2(leftPad, afterHdrY + dp(8.0f)));
         ImGui::PushFont(fonts_.regular, 17.5f);
-        ImGui::TextDisabled("开源实时空间环绕声与双耳渲染引擎 · MIT 协议");
-
-        ImGui::Dummy(ImVec2(0, dp(10)));
-        const bool isChecking = (upd.status == UpdateCheckStatus::Checking);
+        const char* chkLbl = isChecking ? "正在检查更新..." : "检查更新";
+        const float chkW = ImGui::CalcTextSize(chkLbl).x + dp(26.0f);
+        ImGui::SetCursorPos(ImVec2(leftPad + rw - chkW, topPad + (hdrRowH - chkBtnH) * 0.5f));
         if (isChecking) ImGui::BeginDisabled();
-        const float chkW = ImGui::CalcTextSize(isChecking ? "正在检查更新..." : "检查更新").x + dp(28.0f);
         if (DolbyOutlineButton(isChecking ? "正在检查更新...##upd_chk" : "检查更新##upd_chk",
-                               ImVec2(chkW, dp(34)), dpiScale_, !isChecking)) {
+                               ImVec2(chkW, chkBtnH), dpiScale_, !isChecking)) {
             updateChecker_.startCheck(verStr);
         }
         if (isChecking) ImGui::EndDisabled();
 
-        if (upd.status == UpdateCheckStatus::UpdateAvailable) {
-            ImGui::SameLine(0, dp(10));
-            const float dlW = ImGui::CalcTextSize("前往下载最新版").x + dp(26.0f);
-            if (DolbyOutlineButton("前往下载最新版##upd_dl", ImVec2(dlW, dp(34)), dpiScale_, true)) {
-                const std::wstring wUrl = AudioDeviceManager::utf8ToWide(
-                    UpdateChecker::sanitizeReleaseUrl(upd.releaseUrl));
-                ShellExecuteW(nullptr, L"open", wUrl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-            }
-        }
+        // Row 2: Concise subtitle
+        ImGui::SetCursorPos(ImVec2(leftPad, topPad + hdrRowH + dp(8.0f)));
+        ImGui::TextDisabled("开源实时空间环绕声与双耳渲染引擎 · MIT 协议");
 
-        if (!upd.message.empty()) {
-            ImGui::Dummy(ImVec2(0, dp(6)));
+        // Row 3: Full-width update status feedback (with inline [前往下载] when UpdateAvailable)
+        if (!upd.message.empty() || upd.status == UpdateCheckStatus::UpdateAvailable) {
+            ImGui::Dummy(ImVec2(0, dp(8.0f)));
+            const float msgRowY = ImGui::GetCursorPosY();
             ImVec4 msgCol(0.76f, 0.82f, 0.92f, 1.0f);
             if (upd.status == UpdateCheckStatus::UpToDate) msgCol = ImVec4(0.20f, 0.86f, 0.58f, 1.0f);
             else if (upd.status == UpdateCheckStatus::UpdateAvailable ||
@@ -1127,21 +1171,44 @@ void SpatialStageApp::renderPageSettings(float width, float height) {
             else if (upd.status == UpdateCheckStatus::Error || upd.status == UpdateCheckStatus::RateLimited) {
                 msgCol = ImVec4(0.98f, 0.78f, 0.30f, 1.0f);
             }
-            DrawWrappedTextUtf8(upd.message.c_str(), rw, msgCol, dp(2.0f));
+
+            if (upd.status == UpdateCheckStatus::UpdateAvailable) {
+                const float dlW = ImGui::CalcTextSize("前往下载").x + dp(22.0f);
+                const float dlH = dp(28.0f);
+                const float msgMaxW = std::max(dp(120.0f), rw - dlW - dp(10.0f));
+                ImGui::SetCursorPos(ImVec2(leftPad, msgRowY + dp(3.0f)));
+                const float msgH = upd.message.empty()
+                    ? dp(20.0f)
+                    : DrawWrappedTextUtf8(upd.message.c_str(), msgMaxW, msgCol, dp(2.0f));
+                ImGui::SetCursorPos(ImVec2(leftPad + rw - dlW, msgRowY + std::max(0.0f, (msgH - dlH) * 0.5f)));
+                if (DolbyOutlineButton("前往下载##upd_dl", ImVec2(dlW, dlH), dpiScale_, true)) {
+                    const std::wstring wUrl = AudioDeviceManager::utf8ToWide(
+                        UpdateChecker::sanitizeReleaseUrl(upd.releaseUrl));
+                    ShellExecuteW(nullptr, L"open", wUrl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                }
+                ImGui::SetCursorPos(ImVec2(leftPad, msgRowY + std::max(msgH + dp(3.0f), dlH)));
+            } else {
+                ImGui::SetCursorPos(ImVec2(leftPad, msgRowY));
+                DrawWrappedTextUtf8(upd.message.c_str(), rw, msgCol, dp(2.0f));
+            }
         }
 
-        ImGui::Dummy(ImVec2(0, dp(10)));
+        // Row 4: Bottom-anchored project links (zero jump & zero scrollbar before/after update check!)
+        const float linkBtnH = dp(34.0f);
+        const float bottomLinksY = std::max(ImGui::GetCursorPosY() + dp(10.0f),
+                                            topPad + cardInnerH - linkBtnH);
+        ImGui::SetCursorPos(ImVec2(leftPad, bottomLinksY));
         const float lGap = dp(8.0f);
         const float lBtnW = std::floor((rw - lGap * 2.0f) / 3.0f);
-        if (DolbyOutlineButton("GitHub 主页##lnk_gh", ImVec2(lBtnW, dp(34)), dpiScale_)) {
+        if (DolbyOutlineButton("GitHub 主页##lnk_gh", ImVec2(lBtnW, linkBtnH), dpiScale_)) {
             ShellExecuteW(nullptr, L"open", L"https://github.com/lambdacdm/SpatialStage", nullptr, nullptr, SW_SHOWNORMAL);
         }
         ImGui::SameLine(0, lGap);
-        if (DolbyOutlineButton("Releases 下载##lnk_rel", ImVec2(lBtnW, dp(34)), dpiScale_)) {
+        if (DolbyOutlineButton("Releases 下载##lnk_rel", ImVec2(lBtnW, linkBtnH), dpiScale_)) {
             ShellExecuteW(nullptr, L"open", L"https://github.com/lambdacdm/SpatialStage/releases", nullptr, nullptr, SW_SHOWNORMAL);
         }
         ImGui::SameLine(0, lGap);
-        if (DolbyOutlineButton("问题反馈##lnk_iss", ImVec2(lBtnW, dp(34)), dpiScale_)) {
+        if (DolbyOutlineButton("问题反馈##lnk_iss", ImVec2(lBtnW, linkBtnH), dpiScale_)) {
             ShellExecuteW(nullptr, L"open", L"https://github.com/lambdacdm/SpatialStage/issues", nullptr, nullptr, SW_SHOWNORMAL);
         }
         ImGui::PopFont();

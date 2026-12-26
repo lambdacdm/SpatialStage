@@ -470,6 +470,12 @@ bool ConfigStore::loadFromPath(const std::wstring& path, AppConfig& cfg, bool pe
             }
         }
 
+        // Pre-v9 MovieLowLatency defaulted to Light leveler; clear that legacy factory default so all scenes start Off
+        if (legacyPreset == PresetId::MovieLowLatency &&
+            legacyActive.levelerStrength == LevelerStrength::Light) {
+            legacyActive.levelerStrength = LevelerStrength::Off;
+        }
+
         cfg.activeBlueScene = legacyPresetToScene(legacyPreset);
         cfg.activeGreenScene = SceneSlot::Game;
         cfg.blueScenes[static_cast<size_t>(cfg.activeBlueScene)] = legacyActive;

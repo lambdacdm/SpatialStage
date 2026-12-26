@@ -251,8 +251,32 @@ static void testConfigStoreBlueGreenDefaults() {
     for (int i = 0; i < 4; ++i) {
         const auto slot = static_cast<SceneSlot>(i);
         CHECK(ConfigStore::isSceneAtDefault(false, slot, cfg.blueScenes[static_cast<size_t>(i)]) &&
-              ConfigStore::isSceneAtDefault(true, slot, cfg.greenScenes[static_cast<size_t>(i)]),
-              "Slot %d Blue & Green defaults report clean atDefault=true", i);
+              ConfigStore::isSceneAtDefault(true, slot, cfg.greenScenes[static_cast<size_t>(i)]) &&
+              cfg.blueScenes[static_cast<size_t>(i)].levelerStrength == LevelerStrength::Off &&
+              cfg.greenScenes[static_cast<size_t>(i)].levelerStrength == LevelerStrength::Off,
+              "Slot %d Blue & Green defaults report clean atDefault=true & VolumeLeveler=Off", i);
+    }
+    // Enabling VolumeLeveler on any scene must immediately mark that scene dirty (lights up [默认] button)
+    {
+        auto bCust = cfg.blueScenes[static_cast<size_t>(SceneSlot::Custom)];
+        bCust.levelerStrength = LevelerStrength::Medium;
+        CHECK(!ConfigStore::isSceneAtDefault(false, SceneSlot::Custom, bCust),
+              "Enabling VolumeLeveler marks Custom scene dirty (atDefault=false)");
+    }
+    // Legacy pre-v9 MovieLowLatency (levelerStrength=Light) must migrate cleanly to Off
+    {
+        wchar_t tmpDir0[MAX_PATH] = {};
+        GetTempPathW(MAX_PATH, tmpDir0);
+        const std::wstring v8Path = std::wstring(tmpDir0) + L"spatialstage_v8_movie_lv_test.ini";
+        {
+            std::ofstream f(v8Path, std::ios::trunc);
+            f << "dspTuningVersion=8\nactivePreset=3\nlevelerStrength=1\n";
+        }
+        AppConfig mig8{};
+        const bool ok8 = ConfigStore::loadFromPath(v8Path, mig8, true);
+        CHECK(ok8 && mig8.blueScenes[static_cast<size_t>(SceneSlot::Movie)].levelerStrength == LevelerStrength::Off,
+              "Pre-v9 MovieLowLatency legacy Light leveler migrates cleanly to Off");
+        DeleteFileW(v8Path.c_str());
     }
     // Mutating Green LFE gain must mark Green dirty, while mutating LFE gain on a Blue profile must NOT dirty Blue!
     auto gGame = cfg.greenScenes[static_cast<size_t>(SceneSlot::Game)];

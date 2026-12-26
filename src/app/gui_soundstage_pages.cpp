@@ -790,7 +790,7 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
         if (gameRoomDisabled) ImGui::BeginDisabled();
         ImGui::SetCursorPosX(grpPadX);
         ImGui::PushFont(fonts_.regular, 18.5f);
-        const char* gmLbls[2] = { "竞技定位（FPS 推荐）", "3A 沉浸" };
+        const char* gmLbls[2] = { "竞技定位", "3A 沉浸" };
         int gmIdx = (config_.params.roomProfile == RoomProfile::Direct) ? 0
                   : ((config_.params.roomProfile == RoomProfile::Ambient) ? 1 : -1);
         if (DolbySegmented("##game_style", gmLbls, 2, &gmIdx, grpInnerW, dp(38.0f), dpiScale_)) {

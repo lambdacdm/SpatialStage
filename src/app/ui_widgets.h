@@ -95,7 +95,7 @@ bool DolbyPillButton(const char* id, const char* text, bool active, ImU32 accent
 bool DolbySidebarItem(const char* id, VectorIcon icon, const char* label, bool selected,
                       float width, float height, float s);
 
-// Top-bar Dolby underline navigation tab ("空间声场", "均衡器", "应用与全局", "高级调音")
+// Top-bar Dolby underline navigation tab ("空间声场", "均衡器", "应用", "高级调音", "设置")
 bool DolbyNavTab(const char* label, bool active, float height, float s);
 
 // Compact rounded status pill badge (e.g. "全景空间声场" or "游戏多声道直通")

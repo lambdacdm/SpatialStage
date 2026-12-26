@@ -1149,7 +1149,7 @@ static void testPostBinauralHpCalEqIsolationAndBitExactMusic() {
 //          Burst Taming, Noise-Floor/Silence Freeze, Stereo ILD Preservation, Peak Guard)
 // -----------------------------------------------------------------------------
 static void testDolbyVolumeLeveler() {
-    std::printf("\n=== Test 14: Dolby-Style Volume Leveler ===\n");
+    std::printf("\n=== Test 14: Lightweight Transparent -14 LUFS Volume Leveler ===\n");
     constexpr double kFs = 48000.0;
     VolumeLeveler lv;
     lv.prepare(kFs);
@@ -1168,21 +1168,24 @@ static void testDolbyVolumeLeveler() {
             maxDiff = std::max(maxDiff, std::abs(double(wL[static_cast<size_t>(i)]) - double(dL[static_cast<size_t>(i)])));
             maxDiff = std::max(maxDiff, std::abs(double(wR[static_cast<size_t>(i)]) - double(dR[static_cast<size_t>(i)])));
         }
-        CHECK(maxDiff == 0.0, "VolumeLeveler OFF is 100%% bit-exact transparent (maxDiff=%.3e)", maxDiff);
+        CHECK(maxDiff == 0.0 && lv.lastGainDb() == 0.0f,
+              "VolumeLeveler OFF is 100%% bit-exact 0-CPU transparent (maxDiff=%.3e)", maxDiff);
     }
 
-    auto measureGainForAmp = [&](float amp, float lrRatio = 1.0f) {
+    auto measureGainForAmp = [&](float amp, float lrRatio = 1.0f, double fs = 48000.0) {
         VolumeLeveler t;
-        t.prepare(kFs);
-        constexpr int kN = 96000;  // 2.0 s settle
-        std::vector<float> wL(kN), wR(kN), dL(kN), dR(kN);
+        t.prepare(fs);
+        const int kN = static_cast<int>(std::lround(fs * 2.0));  // 2.0 s settle
+        std::vector<float> wL(static_cast<size_t>(kN)), wR(static_cast<size_t>(kN));
+        std::vector<float> dL(static_cast<size_t>(kN)), dR(static_cast<size_t>(kN));
         for (int i = 0; i < kN; ++i) {
-            const float s = amp * std::sin(2.0f * kPi * 1000.0f * float(i) / float(kFs));
+            const float s = amp * std::sin(2.0f * kPi * 1000.0f * float(i) / float(fs));
             wL[static_cast<size_t>(i)] = dL[static_cast<size_t>(i)] = s;
             wR[static_cast<size_t>(i)] = dR[static_cast<size_t>(i)] = s * lrRatio;
         }
         t.process(wL.data(), wR.data(), dL.data(), dR.data(), kN, LevelerStrength::Medium);
         double inSq = 0.0, outSq = 0.0, outLSq = 0.0, outRSq = 0.0;
+        double maxDiff = 0.0;
         float maxPk = 0.0f;
         for (int i = kN / 2; i < kN; ++i) {
             const size_t k = static_cast<size_t>(i);
@@ -1190,37 +1193,156 @@ static void testDolbyVolumeLeveler() {
             outSq  += double(wL[k]) * wL[k] + double(wR[k]) * wR[k];
             outLSq += double(wL[k]) * wL[k];
             outRSq += double(wR[k]) * wR[k];
+            maxDiff = std::max(maxDiff, std::abs(double(wL[k]) - double(dL[k])));
+            maxDiff = std::max(maxDiff, std::abs(double(wR[k]) - double(dR[k])));
             maxPk = std::max(maxPk, std::max(std::abs(wL[k]), std::abs(wR[k])));
         }
-        struct Res { double gainDb; double outIldDb; float maxPk; };
+        struct Res { double gainDb; double outIldDb; float maxPk; double maxDiff; };
         return Res{
             10.0 * std::log10(std::max(outSq, 1e-18) / std::max(inSq, 1e-18)),
             10.0 * std::log10(std::max(outLSq, 1e-18) / std::max(outRSq, 1e-18)),
-            maxPk
+            maxPk, maxDiff
         };
     };
 
-    // 2. Quiet dialogue (~ -26 LUFS) lifted cleanly; normal music (~ -15 LUFS) sounds noticeably fuller/louder;
-    //    loud blast (~ -4 LUFS) smoothly tamed without clipping; stereo ILD preserved identically!
-    const auto rQuiet  = measureGainForAmp(0.05f, 1.0f);   // ~ -26 LUFS stereo 1 kHz
-    const auto rStream = measureGainForAmp(0.18f, 1.0f);   // ~ -14.9 LUFS streaming pop
-    const auto rPanned = measureGainForAmp(0.14f, 0.5f);   // ~ -19.1 LUFS stereo with +6.02 dB L/R ILD
-    const auto rLoud   = measureGainForAmp(0.65f, 1.0f);   // ~ -3.8 LUFS loud blast
-    const auto rHiss   = measureGainForAmp(0.002f, 1.0f);  // ~ -54 LUFS background hiss
+    // 2. Transparent -14 LUFS deadzone ([-16.5, -11.5] LUFS): normal streaming music/videos are 100% untouched!
+    const auto rApple   = measureGainForAmp(0.158f, 1.0f);  // ~ -16.06 LUFS (Apple Music norm)
+    const auto rStream  = measureGainForAmp(0.180f, 1.0f);  // ~ -14.93 LUFS (Spotify/YouTube norm)
+    const auto rHotPop  = measureGainForAmp(0.250f, 1.0f);  // ~ -12.08 LUFS (loud pop master)
+    CHECK(rApple.maxDiff == 0.0 && rStream.maxDiff == 0.0 && rHotPop.maxDiff == 0.0,
+          "Deadzone [-16.5..-11.5 LUFS] bit-exact 0.00 dB transparency: -16.1=%+.3f, -14.9=%+.3f, -12.1=%+.3f dB",
+          rApple.gainDb, rStream.gainDb, rHotPop.gainDb);
 
-    CHECK(rQuiet.gainDb >= 7.0 && rQuiet.gainDb <= 9.2,
+    // 3. Normal -14 LUFS dynamic signal with -1.0 dBFS drum peaks must pass 100% bit-exact (boost-only peak guard!)
+    {
+        VolumeLeveler t;
+        t.prepare(kFs);
+        constexpr int kN = 96000;
+        std::vector<float> wL(kN), wR(kN), dL(kN), dR(kN);
+        for (int i = 0; i < kN; ++i) {
+            const int cyc = i % 24000; // 120 BPM transient peak (-1.0 dBFS = 0.891) every 0.5 s over -15 LUFS bed
+            const float env = (cyc < 240) ? 0.890f : 0.165f;
+            const float s = env * std::sin(2.0f * kPi * 1000.0f * float(i) / float(kFs));
+            wL[static_cast<size_t>(i)] = dL[static_cast<size_t>(i)] = s;
+            wR[static_cast<size_t>(i)] = dR[static_cast<size_t>(i)] = s;
+        }
+        t.process(wL.data(), wR.data(), dL.data(), dR.data(), kN, LevelerStrength::Medium);
+        double maxDiff = 0.0;
+        for (int i = 0; i < kN; ++i) {
+            maxDiff = std::max(maxDiff, std::abs(double(wL[static_cast<size_t>(i)]) - double(dL[static_cast<size_t>(i)])));
+        }
+        CHECK(maxDiff == 0.0,
+              "Dynamic -14 LUFS music with -1.0 dBFS peaks passes 100%% bit-exact untouched (maxDiff=%.3e)", maxDiff);
+    }
+
+    // 4. Quiet dialogue lifted smoothly; high-DR music gently lifted with exact ILD; loud blasts tamed; hiss guarded
+    const auto rQuiet   = measureGainForAmp(0.050f, 1.0f);  // ~ -26.06 LUFS quiet movie dialogue
+    const auto rWhisper = measureGainForAmp(0.025f, 1.0f);  // ~ -32.08 LUFS very quiet speech
+    const auto rPanned  = measureGainForAmp(0.140f, 0.5f);  // ~ -19.16 LUFS high-DR music with +6.02 dB L/R ILD
+    const auto rLoud    = measureGainForAmp(0.650f, 1.0f);  // ~ -3.78 LUFS loud blast
+    const auto rHiss    = measureGainForAmp(0.002f, 1.0f);  // ~ -54.02 LUFS background hiss
+
+    CHECK(rQuiet.gainDb >= 4.0 && rQuiet.gainDb <= 5.5,
           "Quiet movie/dialogue (~-26 LUFS) smoothly lifted: %+.2f dB", rQuiet.gainDb);
-    CHECK(rStream.gainDb >= 1.5 && rStream.gainDb <= 3.5,
-          "Normal streaming music (~-15 LUFS) feels noticeably fuller/louder like Dolby: %+.2f dB", rStream.gainDb);
-    CHECK(rPanned.gainDb >= 4.0 && rPanned.gainDb <= 6.2,
-          "High-DR music (~-19 LUFS) boosted smoothly without overshoot: %+.2f dB", rPanned.gainDb);
+    CHECK(rWhisper.gainDb >= 6.8 && rWhisper.gainDb <= 9.2,
+          "Very quiet speech (~-32 LUFS) comfortably lifted: %+.2f dB", rWhisper.gainDb);
+    CHECK(rPanned.gainDb >= 0.5 && rPanned.gainDb <= 1.3,
+          "High-DR music (~-19.2 LUFS) gently touched without squashing dynamics: %+.2f dB", rPanned.gainDb);
     CHECK(std::abs(rPanned.outIldDb - 6.0206) < 0.02,
           "Stereo-linked processing preserves 3D binaural ILD exactly (%.3f dB vs 6.021 dB)", rPanned.outIldDb);
-    CHECK(rLoud.gainDb < -2.5 && rLoud.maxPk < 0.90f,
+    CHECK(rLoud.gainDb < -3.5 && rLoud.maxPk < 0.90f,
           "Loud blast (~-3.8 LUFS) tamed cleanly without clipping: gain=%+.2f dB, peak=%.3f (<0.90)",
           rLoud.gainDb, rLoud.maxPk);
-    CHECK(rHiss.gainDb < 2.0,
-          "Noise-floor guard prevents boosting -54 LUFS hiss/hum: %+.2f dB (<+2.0 dB)", rHiss.gainDb);
+    CHECK(std::abs(rHiss.gainDb) < 0.5,
+          "Noise-floor guard prevents boosting -54 LUFS hiss/hum: %+.2f dB (<0.5 dB)", rHiss.gainDb);
+
+    // 5. Fast 20 dB loud-to-quiet drop recovery (-11 LUFS chorus -> -31 LUFS speech must lift > +3.0 dB within 3.0 s)
+    {
+        VolumeLeveler t;
+        t.prepare(kFs);
+        constexpr int kLoudN = 96000;   // 2.0 s @ -11 LUFS (amp=0.28)
+        constexpr int kDropN = 144000;  // 3.0 s @ -31 LUFS (amp=0.028)
+        std::vector<float> wL(kLoudN + kDropN), wR(kLoudN + kDropN), dL(kLoudN + kDropN), dR(kLoudN + kDropN);
+        for (int i = 0; i < kLoudN + kDropN; ++i) {
+            const float a = (i < kLoudN) ? 0.28f : 0.028f;
+            const float s = a * std::sin(2.0f * kPi * 1000.0f * float(i) / float(kFs));
+            wL[static_cast<size_t>(i)] = dL[static_cast<size_t>(i)] = s;
+            wR[static_cast<size_t>(i)] = dR[static_cast<size_t>(i)] = s;
+        }
+        t.process(wL.data(), wR.data(), dL.data(), dR.data(), kLoudN + kDropN, LevelerStrength::Medium);
+        const float gainAt3s = t.lastGainDb();
+        CHECK(gainAt3s > 3.0f && gainAt3s < 9.1f,
+              "20 dB drop (-11 -> -31 LUFS) recovers cleanly within 3.0 s: %+.2f dB (> +3.0 dB)", gainAt3s);
+    }
+
+    // 6. State-machine safety: OFF->ON after 3s silence, ON->OFF fast bypass in <=50ms, rapid ON->OFF->ON click-free,
+    //    and exact bit-identical block-size invariance (numSamples = 17 vs 256)!
+    {
+        VolumeLeveler t;
+        t.prepare(kFs);
+        std::vector<float> z(48000, 0.0f);
+        for (int s = 0; s < 3; ++s) {
+            t.process(z.data(), z.data(), z.data(), z.data(), 48000, LevelerStrength::Medium);
+        }
+        // Now feed -16.0 LUFS after 3 s silence -> must remain exact 0.00 dB (zero cold-start false boost!)
+        std::vector<float> wL(48000), wR(48000), dL(48000), dR(48000);
+        for (int i = 0; i < 48000; ++i) {
+            const float x = 0.158f * std::sin(2.0f * kPi * 1000.0f * float(i) / float(kFs));
+            wL[static_cast<size_t>(i)] = dL[static_cast<size_t>(i)] = x;
+            wR[static_cast<size_t>(i)] = dR[static_cast<size_t>(i)] = x;
+        }
+        t.process(wL.data(), wR.data(), dL.data(), dR.data(), 48000, LevelerStrength::Medium);
+        CHECK(std::abs(t.lastGainDb()) < 0.05f,
+              "OFF->ON during 3s silence then -16 LUFS audio: zero false boost (%+.3f dB)", t.lastGainDb());
+
+        // Boost quiet signal, then toggle ON->OFF->ON mid-ramp (10ms) and verify zero click, then ON->OFF bit-exact in 50ms
+        std::vector<float> qL(96000), qR(96000), qdL(96000), qdR(96000);
+        for (int i = 0; i < 96000; ++i) {
+            const float x = 0.04f * std::sin(2.0f * kPi * 440.0f * float(i) / float(kFs));
+            qL[static_cast<size_t>(i)] = qdL[static_cast<size_t>(i)] = x;
+            qR[static_cast<size_t>(i)] = qdR[static_cast<size_t>(i)] = x;
+        }
+        t.process(qL.data(), qR.data(), qdL.data(), qdR.data(), 72000, LevelerStrength::Medium);
+        // 10 ms OFF (480 samples) then back ON (480 samples)
+        t.process(qL.data() + 72000, qR.data() + 72000, qdL.data() + 72000, qdR.data() + 72000, 480, LevelerStrength::Off);
+        t.process(qL.data() + 72480, qR.data() + 72480, qdL.data() + 72480, qdR.data() + 72480, 480, LevelerStrength::Medium);
+        float maxStep = 0.0f;
+        for (int i = 71990; i < 72960; ++i) {
+            maxStep = std::max(maxStep, std::abs(qL[static_cast<size_t>(i)] - qL[static_cast<size_t>(i - 1)]));
+        }
+        // Now OFF for 50 ms (2400 samples) -> must reach exact bit-identical bypass after 30 ms!
+        t.process(qL.data() + 72960, qR.data() + 72960, qdL.data() + 72960, qdR.data() + 72960, 2400, LevelerStrength::Off);
+        double tailDiff = 0.0;
+        for (int i = 72960 + 1600; i < 72960 + 2400; ++i) {
+            tailDiff = std::max(tailDiff, std::abs(double(qL[static_cast<size_t>(i)]) - double(qdL[static_cast<size_t>(i)])));
+        }
+        CHECK(maxStep < 0.02f && tailDiff == 0.0 && t.lastGainDb() == 0.0f,
+              "Rapid ON->OFF->ON click-free (maxStep=%.4f < 0.02) & ON->OFF exact bypass in 33ms (tailDiff=%.3e)",
+              maxStep, tailDiff);
+
+        // Non-multiple-of-32 block-size invariance (17 vs 256 samples -> exact bit-identical!)
+        VolumeLeveler a, b;
+        a.prepare(kFs); b.prepare(kFs);
+        constexpr int kLen = 4096;
+        std::vector<float> aL(kLen), aR(kLen), bL(kLen), bR(kLen), refL(kLen), refR(kLen);
+        for (int i = 0; i < kLen; ++i) {
+            const float x = 0.04f * std::sin(2.0f * kPi * 1000.0f * float(i) / float(kFs));
+            aL[static_cast<size_t>(i)] = bL[static_cast<size_t>(i)] = refL[static_cast<size_t>(i)] = x;
+            aR[static_cast<size_t>(i)] = bR[static_cast<size_t>(i)] = refR[static_cast<size_t>(i)] = x * 0.7f;
+        }
+        for (int p = 0; p < kLen; p += 256) {
+            a.process(aL.data() + p, aR.data() + p, refL.data() + p, refR.data() + p, std::min(256, kLen - p), LevelerStrength::Medium);
+        }
+        for (int p = 0; p < kLen; p += 17) {
+            b.process(bL.data() + p, bR.data() + p, refL.data() + p, refR.data() + p, std::min(17, kLen - p), LevelerStrength::Medium);
+        }
+        double blkDiff = 0.0;
+        for (int i = 0; i < kLen; ++i) {
+            blkDiff = std::max(blkDiff, std::abs(double(aL[static_cast<size_t>(i)]) - double(bL[static_cast<size_t>(i)])));
+            blkDiff = std::max(blkDiff, std::abs(double(aR[static_cast<size_t>(i)]) - double(bR[static_cast<size_t>(i)])));
+        }
+        CHECK(blkDiff == 0.0, "Block-size invariance (17 vs 256 samples) is bit-exact (maxDiff=%.3e)", blkDiff);
+    }
 }
 
 // -----------------------------------------------------------------------------
@@ -1493,6 +1615,156 @@ static void testVocalDirectMixAndEqStrengthFixes() {
           lo0, hi0, pre0, lo5, hi5, pre5, lo1, hi1, pre1);
 }
 
+static void testFullEngineOffInvarianceAndLevelerRtSafety() {
+    std::printf("\n=== Test 17: Full-Engine Leveler OFF Invariance, RT Alloc Safety, Silence Freeze & 96kHz Parity ===\n");
+    SpatialEngine engA, engB;
+    engA.prepare(48000);
+    engB.prepare(48000);
+
+    // 1. Full SpatialEngine OFF bit-exact invariance across Music / Movie / Game / Native 7.1
+    //    engA stays Leveler=Off throughout; engB toggles Medium->Off and settles -> tail MUST be bit-exact 0.000e+00!
+    struct SceneCase {
+        const char* name;
+        RoomProfile room;
+        LatencyMode lat;
+        float maxDeg;
+        bool native71;
+    };
+    const SceneCase cases[4] = {
+        { "Music 3OA Ambient 135",    RoomProfile::Ambient, LatencyMode::MusicBalanced,   135.0f, false },
+        { "Movie 3OA Ambient 90 LL",  RoomProfile::Ambient, LatencyMode::VideoLowLatency,  90.0f, false },
+        { "Game 3OA Direct 90 LL",    RoomProfile::Direct,  LatencyMode::VideoLowLatency,  90.0f, false },
+        { "Native 7.1 Green Direct",  RoomProfile::Direct,  LatencyMode::MusicBalanced,    90.0f, true  },
+    };
+
+    for (const auto& c : cases) {
+        engA.reset();
+        engB.reset();
+        SpatialParams pOff{};
+        pOff.spatialEnabled = true;
+        pOff.engineMode = EngineMode::WideStage3OA;
+        pOff.roomProfile = c.room;
+        pOff.latencyMode = c.lat;
+        pOff.stretchMaxDeg = c.maxDeg;
+        pOff.inputOverride = c.native71 ? InputOverride::ForceNativeSurround : InputOverride::Auto;
+        pOff.levelerStrength = LevelerStrength::Off;
+
+        SpatialParams pOn = pOff;
+        pOn.levelerStrength = LevelerStrength::Medium;
+
+        engA.publishParams(pOff);
+        engB.publishParams(pOn);
+
+        std::array<std::array<float, 256>, 8> inBuf{};
+        std::array<const float*, 8> inPtrs{};
+        for (int ch = 0; ch < 8; ++ch) inPtrs[ch] = inBuf[ch].data();
+        std::array<float, 256> aL{}, aR{}, bL{}, bR{};
+        float* aPtrs[2] = { aL.data(), aR.data() };
+        float* bPtrs[2] = { bL.data(), bR.data() };
+
+        double tailDiff = 0.0;
+        for (int blk = 0; blk < 90; ++blk) {
+            if (blk == 30) engB.publishParams(pOff); // Toggle Medium -> Off at block 30 (~160 ms)
+            for (int ch = 0; ch < 8; ++ch) inBuf[ch].fill(0.0f);
+            for (int i = 0; i < 256; ++i) {
+                const float t = static_cast<float>(blk * 256 + i) / 48000.0f;
+                const float sL = 0.08f * std::sin(2.0f * kPi * 440.0f * t) + 0.05f * std::sin(2.0f * kPi * 1320.0f * t);
+                const float sR = 0.06f * std::sin(2.0f * kPi * 660.0f * t) + 0.04f * std::sin(2.0f * kPi * 1320.0f * t);
+                inBuf[0][static_cast<size_t>(i)] = sL;
+                inBuf[1][static_cast<size_t>(i)] = sR;
+                if (c.native71) {
+                    inBuf[2][static_cast<size_t>(i)] = 0.05f * std::sin(2.0f * kPi * 880.0f * t);
+                    inBuf[6][static_cast<size_t>(i)] = 0.04f * std::sin(2.0f * kPi * 520.0f * t);
+                }
+            }
+            const int nIn = c.native71 ? 8 : 2;
+            engA.processBlock(inPtrs.data(), nIn, aPtrs, 2);
+            engB.processBlock(inPtrs.data(), nIn, bPtrs, 2);
+            if (blk >= 60) {
+                for (int i = 0; i < 256; ++i) {
+                    tailDiff = std::max(tailDiff, std::abs(double(aL[static_cast<size_t>(i)]) - double(bL[static_cast<size_t>(i)])));
+                    tailDiff = std::max(tailDiff, std::abs(double(aR[static_cast<size_t>(i)]) - double(bR[static_cast<size_t>(i)])));
+                }
+            }
+        }
+        CHECK(tailDiff == 0.0 && engA.meters().levelerGainDb.load() == 0.0f &&
+              engB.meters().levelerGainDb.load() == 0.0f &&
+              engA.currentAlgoLatencySamples() == engB.currentAlgoLatencySamples(),
+              "%-24s OFF invariance + Medium->Off exact recovery: diff=%.3e, lvDb=%.2f, lat=%d",
+              c.name, tailDiff, engB.meters().levelerGainDb.load(), engA.currentAlgoLatencySamples());
+    }
+
+    // 2. Zero RT heap allocations during live Off -> Medium -> Off -> Medium -> Off toggling
+    {
+        engA.reset();
+        SpatialParams p{};
+        p.spatialEnabled = true;
+        p.levelerStrength = LevelerStrength::Off;
+        engA.publishParams(p);
+        std::vector<float> iL(256, 0.05f), iR(256, 0.05f), oL(256), oR(256);
+        g_rtAllocCount = 0;
+        g_forbidRtAlloc = true;
+        for (int b = 0; b < 120; ++b) {
+            if (b == 10 || b == 50) { p.levelerStrength = LevelerStrength::Medium; engA.publishParams(p); }
+            if (b == 30 || b == 80) { p.levelerStrength = LevelerStrength::Off;    engA.publishParams(p); }
+            engA.processStereoBlock(iL.data(), iR.data(), oL.data(), oR.data());
+        }
+        g_forbidRtAlloc = false;
+        CHECK(g_rtAllocCount == 0, "Live Leveler Off<->Medium toggling allocates 0 RT heap bytes (allocs=%d)", g_rtAllocCount);
+    }
+
+    // 3. Pre-OBR dry sidechain silence freeze (wet reverb tail decays while dry is silent -> gain MUST stay frozen!)
+    {
+        VolumeLeveler lv;
+        lv.prepare(48000.0);
+        constexpr int kAct = 72000;  // 1.5 s quiet active signal (-26 LUFS)
+        constexpr int kTail = 48000; // 1.0 s silent dry + faint decaying wet tail (-36..-50 LUFS)
+        std::vector<float> wL(kAct + kTail), wR(kAct + kTail), dL(kAct + kTail, 0.0f), dR(kAct + kTail, 0.0f);
+        for (int i = 0; i < kAct; ++i) {
+            const float x = 0.05f * std::sin(2.0f * kPi * 1000.0f * float(i) / 48000.0f);
+            wL[static_cast<size_t>(i)] = dL[static_cast<size_t>(i)] = x;
+            wR[static_cast<size_t>(i)] = dR[static_cast<size_t>(i)] = x;
+        }
+        for (int i = 0; i < kTail; ++i) {
+            const float decay = 0.015f * std::exp(-3.0f * float(i) / float(kTail));
+            const float x = decay * std::sin(2.0f * kPi * 1000.0f * float(kAct + i) / 48000.0f);
+            wL[static_cast<size_t>(kAct + i)] = wR[static_cast<size_t>(kAct + i)] = x;
+        }
+        lv.process(wL.data(), wR.data(), dL.data(), dR.data(), kAct, LevelerStrength::Medium);
+        const float gBeforeTail = lv.lastGainDb();
+        lv.process(wL.data() + kAct, wR.data() + kAct, dL.data() + kAct, dR.data() + kAct, kTail, LevelerStrength::Medium);
+        const float gAfterTail = lv.lastGainDb();
+        CHECK(std::abs(gAfterTail - gBeforeTail) < 0.25f,
+              "Dry-sidechain silence freeze stops reverb-tail pumping: before=%+.2f dB, after 1s tail=%+.2f dB",
+              gBeforeTail, gAfterTail);
+    }
+
+    // 4. 96 kHz sample-rate parity vs 48 kHz
+    {
+        auto runAtFs = [](double fs, float amp) {
+            VolumeLeveler lv;
+            lv.prepare(fs);
+            const int n = static_cast<int>(std::lround(fs * 2.0));
+            std::vector<float> wL(static_cast<size_t>(n)), wR(static_cast<size_t>(n));
+            std::vector<float> dL(static_cast<size_t>(n)), dR(static_cast<size_t>(n));
+            for (int i = 0; i < n; ++i) {
+                const float x = amp * std::sin(2.0f * kPi * 1000.0f * float(i) / float(fs));
+                wL[static_cast<size_t>(i)] = dL[static_cast<size_t>(i)] = x;
+                wR[static_cast<size_t>(i)] = dR[static_cast<size_t>(i)] = x;
+            }
+            lv.process(wL.data(), wR.data(), dL.data(), dR.data(), n, LevelerStrength::Medium);
+            return lv.lastGainDb();
+        };
+        const float g48Stream = runAtFs(48000.0, 0.18f);
+        const float g96Stream = runAtFs(96000.0, 0.18f);
+        const float g48Quiet  = runAtFs(48000.0, 0.05f);
+        const float g96Quiet  = runAtFs(96000.0, 0.05f);
+        CHECK(g48Stream == 0.0f && g96Stream == 0.0f && std::abs(g96Quiet - g48Quiet) < 0.25f,
+              "96 kHz parity vs 48 kHz: -14.9 LUFS=(%.2f/%.2f dB), -26 LUFS=(%+.2f/%+.2f dB)",
+              g48Stream, g96Stream, g48Quiet, g96Quiet);
+    }
+}
+
 int main() {
     testShAccuracy();
     testStftLatencyAndCola();
@@ -1510,6 +1782,7 @@ int main() {
     testDolbyVolumeLeveler();
     testZeroOvershootLookaheadLimiter();
     testVocalDirectMixAndEqStrengthFixes();
+    testFullEngineOffInvarianceAndLevelerRtSafety();
 
     std::printf("\n============================================\n");
     std::printf("Phase 1+P0 DSP Objective Tests: %s (failures=%d)\n",
