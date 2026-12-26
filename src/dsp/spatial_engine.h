@@ -108,16 +108,14 @@ private:
 #endif
 
     // Static mode calibration table [EngineMode][RoomProfile] in dB
-    // Empirically calibrated across multi-genre music spectrum + real pop A/B parity:
-    //   - VirtualStereo20 (±30 deg): exact real-music Dry + 0.00 dB (ZERO volume jump vs bypass!)
-    //   - 360-deg surround modes (WideStage3OA, WideStage71OBR, EaryRef, Native 7.1): Dry + 1.2 dB
-    //     binaural externalization match so switching surround ON/OFF or between engines stays level-matched.
+    // Empirically calibrated across 7 real stereo music masters to exact 0.00 dB equal-LUFS vs Dry
+    // (3-room parity locked so switching rooms or A/B Bypass produces ZERO loudness jump):
     float modeTrimDb_[4][3] = {
         // Ambient, Direct, Reverberant (locked to 0.00 dB mean vs Dry across 7 real stereo masters + exact 3-room match!)
-        {  0.73f,  0.72f, -0.88f }, // 0: WideStage3OA FP11.4 Phase C (Pw+u^1.50 + SN3D norm + <80Hz c=0.15 stereo bypass)
+        {  1.19f,  1.13f,  0.02f }, // 0: WideStage3OA FP12 (Gram-Schmidt/Wiener unilateral + quadratic peel + 58/90/135 + <80Hz c=0.15)
         {  0.00f,  0.02f, -2.08f }, // 1: VirtualStereo20 (exact real-music Dry 0.0 dB match!)
         { -3.27f, -3.17f, -4.76f }, // 2: EaryRef (100% faithful Eary 7.1 -> OBR, exact 0.0 dB real-music match!)
-        {  0.86f,  0.85f, -0.76f }, // 3: WideStage71OBR FP11.4 Phase C (Pw+u^1.50 + SN3D norm + <80Hz c=0.15 stereo bypass)
+        {  1.27f,  1.22f,  0.09f }, // 3: WideStage71OBR FP12 (7.1 VBAP + Gram-Schmidt/Wiener unilateral + <80Hz c=0.15)
     };
     float nativeRoomCalDb_[3] = { 1.62f, 1.64f, -0.46f };
 

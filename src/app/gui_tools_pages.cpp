@@ -695,7 +695,7 @@ void SpatialStageApp::renderPageAdvanced(float width, float height) {
         advSlider("房间混响融合度", nullptr, &config_.params.diffuseAmbientSend, 0.0f, 1.0f, 1.00f, "%.0f%%", true);
         advSlider("3D 垂直高度感", nullptr, &config_.params.heightAmount, 0.0f, 1.0f, 0.20f, "%.0f%%", true);
         advSlider("高频空气感（>3.5kHz）", nullptr, &config_.params.rearAirDb, 0.0f, 1.5f, 0.00f, "+%.2f dB", false);
-        advSlider("声场展开曲线 γ", "声像向侧后方展开的曲率（0.50 = 恒功率标准）", &config_.params.stretchCurve, 0.40f, 1.50f, 0.50f, "%.2f", false);
+        advSlider("声场展开曲线 γ", "调节 0..+6 dB 前场中置向侧方剥离的紧致度（0.50 = 零魔数二次标准）", &config_.params.stretchCurve, 0.40f, 1.50f, 0.50f, "%.2f", false);
 
         ImGui::Dummy(ImVec2(0, dp(4)));
         ImGui::PushFont(fonts_.regular, 18.5f);

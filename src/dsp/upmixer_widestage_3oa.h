@@ -11,25 +11,29 @@ namespace spatial {
 
 class Obr3OAPool;
 
-// Pure-FP11.4 First-Principles Unified 3-Zone Spherical Arc Stereo Upmixer (7-Stream Stationary Basis).
+// FP12 First-Principles Phase-Intact 3OA / 7.1 Stereo Upmixer (7-Stream Stationary Basis).
 //
-// Three strictly orthogonal layers (Zero Magic Constants, Zero Inner-Loop Renderer Branching):
-//   Layer 1 (Renderer-Agnostic Signal Decomposition):
-//     1. Zero-padded symmetric Hann x Hann WOLA (16x OLA Music 20ms / 8x OLA Video 9.3ms):
-//        exact linear convolution with -100 dB Music / -73 dB Video modulation floor.
-//     2. Asymmetric 24ms/65ms temporal + O(N) Glasberg-Moore 0.45-ERB triangular covariance smoothing.
-//     3. Pure unbiased MVDR center (no redundant gammaC clamp) + Cauchy-Schwarz excess-coherence
-//        guard (panEx) + constant-power pan inversion u_pw=(4/pi)*atan(p_tot) & front-slope-invariant
-//        convex arc theta(u) = 30*u + (max-30)*u^(1+gamma) (default gamma = 0.50 -> u^1.50).
-//     4. Citardauq Löwdin symmetric orthogonalization (eta*) + C^1 CSR>2 center core + SN3D
-//        acoustic-power inner product 1/(2n+1) + decoupled symmetric uMax diffuse ambience control.
-//   Layer 2 (Unified 3-Zone Spherical Arc Projection — identical for 3OA, 7.1->OBR, Home Theater 5.1/7.1):
-//     - Cached ArcGeometry over {FL(30), SL(theta_S), RL(theta_R)}, zero-parameter sin(theta) diffuse
-//       arc density, unified 3-zone constant-power VBAP v(theta_pt), and single w_L^2 unilateral blend.
-//   Layer 3 (Renderer-Coupled Physical Boundary — ONLY place Headphones vs Home Theater differ):
-//     - Headphones: auto-derived KU100 HRIR anchors (autoSideDeg ~58-61 deg, autoRearDeg ~120-122 deg),
-//       per-room diffuse-field EQ W_DF(f), and 135-deg-referenced 16x16 pink binaural Gram stretch eq.
-//     - Home Theater: exact physical ITU 7.1 speaker angles (90 deg SL, 135 deg RL), W_DF = 1, comp = 1.
+// Ultra-clean 3-layer separation (zero Löwdin cross-bleed, zero ERB blur, zero W_DF treble darkening):
+//   Layer 1 (Phase-Intact & Gram-Schmidt Orthogonal Decomposition):
+//     1. 2x zero-padded symmetric Hann x Hann WOLA (16x OLA Music 20ms / 8x OLA Video 9.3ms / HighRes 40ms).
+//     2. Per-bin 50 ms temporal covariance EMA -> positive coherence MSC_+, balance uBar, and
+//        Wiener/Gram-Schmidt orthogonal projection beta_L = clamp(S_LR / S_RR, 0, 1) (zero ERB smearing).
+//     3. Anti-phase-guarded center extraction C_0 = min(|L|,|R|)*(1-(1-cosPhi)^2)*unit(L+R);
+//        symmetric diffuse keeps pure L/R, while unilateral excess uses L_perp = L - beta_L*R
+//        (bit-exact to pure L/R on every single panned source, cancels centered vocal/dialogue from
+//        lateral/rear streams during simultaneous dual-source overlap!).
+//     4. Rear-arc-gated zero-magic-number quadratic center peeling:
+//        strip = c0 * min(1, delta/c0)^(1+2*gamma) * tRear (default gamma=0.50 -> exact delta^2/c0 at 135 deg).
+//   Layer 2 (Continuous 3-Anchor Spherical Projection + Exact 7x7 SN3D Gram Conservation):
+//     - Continuous 30..90..135 deg anchor geometry:
+//         Headphones   : (30,30,30) -> (30, autoSide, autoSide) -> (autoSide, 90, 135)
+//         Home Theater : (30, min(st,90), max(st,side))
+//     - Exact Pythagorean 3-anchor unilateral sweep (Mid->Side at 90 deg, Side->Rear at 135 deg) +
+//       50/50 constant-power dual-anchor diffuse fill (eliminates 1333 Hz single-angle dip) +
+//       exact full-3D 7x7 SN3D Gram conservation with anti-phase guard max(0, reLR) + 3 ms real-gain EMA.
+//   Layer 3 (Renderer Physical Boundary):
+//     - Headphones: KU100 autoSideDeg (~58 deg), directional-only +2 dB separation lift, 3D rear elevation.
+//     - Home Theater: physical ITU 5.1/7.1 angles (30/90/135 deg), dirLift = 1.0, elevation = 0 deg.
 class WideStage3OAUpmixer {
 public:
     static constexpr int kNumSH = 16;
@@ -64,7 +68,7 @@ public:
     static void computeFullSH3(float azimuthRad, float elevationRad, float outSH[kNumSH]) noexcept;
 
     // Exact SN3D acoustic-power normalized (sum_q Y_q^2/(2n_q+1) == 176/105) frontal vocal bloom
-    // weights (C + +-30 deg) and optional 3OA SH vector. Shared across upmixer & SpatialEngine LR4 sub-bass.
+    // weights (C + +-30 deg) and optional 3OA SH vector. Shared across upmixer & SpatialEngine.
     static void computeCenterBloomWeights(float bloomK, float& outCG, float& outSG,
                                           float outSH[kNumSH] = nullptr) noexcept;
 
@@ -79,42 +83,38 @@ public:
                                             bool hasDir, int numSamples,
                                             float outRms[kRadarSectors]) noexcept;
 
-    // Magnitude response |w_maxrE(theta_s)^T * y_h| of a stationary 3OA SH vector (for smooth sub-bass radar blend).
+    // Magnitude response |w_maxrE(theta_s)^T * y_h| of a stationary 3OA SH vector.
     static void computeSH3MaxRELobe(const float sh[kNumSH], float outLobe[kRadarSectors]) noexcept;
 
 private:
-    static constexpr int kNumStreams = 7; // 0=C, 1=FL, 2=FR, 3=SL(L), 4=SR(R), 5=RL, 6=RR
+    static constexpr int kNumStreams = 7; // 0=C, 1=ML(+midSide), 2=MR(-midSide), 3=SL(+side), 4=SR(-side), 5=RL(+rear), 6=RR(-rear)
 
-    struct BinMat7 {
-        float L[kNumStreams];
-        float R[kNumStreams];
+    struct Gain7 {
+        float g[kNumStreams] = {};
+        // Exact center-subtraction cross terms for unilateral residuals on all 3 stereo pairs:
+        //   Stream 1 (Mid-L)  = g[1]*L + gCross[0]*R,  Stream 2 (Mid-R)  = gCross[1]*L + g[2]*R
+        //   Stream 3 (Side-L) = g[3]*L + gCross[2]*R,  Stream 4 (Side-R) = gCross[3]*L + g[4]*R
+        //   Stream 5 (Rear-L) = g[5]*L + gCross[4]*R,  Stream 6 (Rear-R) = gCross[5]*L + g[6]*R
+        // Strictly 0 on mono, pure diffuse, and anti-phase; cancels centered vocal/dialogue from
+        // unilateral streams during dual-source overlap while bit-exact on single panned sources!
+        float gCross[6] = {};
     };
 
-    // Cached per-parameter 3-zone arc geometry (avoids 5x redundant recomputation per 256-sample block)
     struct ArcGeometry {
         bool valid = false;
         float keyStretch = -1.0f;
-        float keyCurve = -1.0f;
         float keyHeight = -1.0f;
         float keyLeak = -1.0f;
         int keyRoom = -1;
         bool keyApplyObrEq = true;
         bool keyIs71Mode = false;
 
-        static constexpr int kResLutSize = 129;
-        float slDeg = 58.0f;
-        float rlDeg = 120.0f;
-        float invSlSpan = 0.0f;
-        float invRlSpan = 0.0f;
-        float dFL = 0.42f, dSL = 0.79f, dRL = 0.44f;
-        float dFS = 0.886f, dSR = 0.632f, dFR = 0.537f;
-        float dCF = 0.871f, dCS = 0.657f, dCR = 0.520f;
-        float sideStretchComp = 1.0f;
-        int streamSec[kNumStreams] = { 0, 3, 29, 8, 24, 12, 20 };
-        float resThetaLut[kResLutSize] = {};
-        float resVbapFL[kResLutSize] = {};
-        float resVbapSL[kResLutSize] = {};
-        float resVbapRL[kResLutSize] = {};
+        float tFront = 1.0f;
+        float tRear = 1.0f;
+        float midSideDeg = 58.0f;
+        float sideDeg = 90.0f;
+        float rearDeg = 135.0f;
+        float sn3dGram[kNumStreams][kNumStreams] = {};
         float sh[kNumStreams][kNumSH] = {};
         float spk7[kNumStreams][7] = {};
     };
@@ -150,7 +150,7 @@ private:
     std::vector<float> inRingR_;
     int inFill_ = 0;
 
-    // 7 stationary streams OLA & FIFO buffers
+    // 7 stationary phase-intact streams OLA & FIFO buffers
     std::array<std::vector<float>, kNumStreams> ola_;
     std::array<std::vector<float>, kNumStreams> fifo_;
     std::array<std::vector<float>, kNumStreams> specStream_;
@@ -162,37 +162,27 @@ private:
     std::vector<float> specL_;
     std::vector<float> specR_;
 
-    // ERB critical-band O(N) two-pass triangular smoothing + covariance buffers (length = fftSize_/2 + 1)
-    std::vector<int> erbHalfRad_;
+    // Minimal per-bin state (length = fftSize_/2 + 1):
+    //   - 25 ms temporal covariance EMA (zero ERB smearing) -> MSC_+ & uBar
+    //   - 3 ms real-gain EMA (active bins only -> unity cold-start impulse!)
     std::vector<float> covLL_;
     std::vector<float> covRR_;
     std::vector<float> covLRRe_;
-    std::vector<float> smLL_;
-    std::vector<float> smRR_;
-    std::vector<float> smLRRe_;
-    std::vector<float> smPrefix_;
-    std::vector<float> smTmp_;
-
-    // AoS 7x2 applied matrix EMA + per-bin cold-start guard
-    std::vector<BinMat7> matSm_;
-    std::vector<uint8_t> matInited_;
-
-    // Precomputed Layer-3 per-room HRIR calibration (auto-derived in Obr3OAPool) + rear air shelf
-    std::array<std::vector<float>, 3> roomWDf_;
-    float roomAutoSideDeg_[3] = { 58.0f, 58.0f, 61.0f };
-    float roomAutoRearDeg_[3] = { 120.0f, 122.0f, 120.0f };
-    float roomBinauralGram_[3][kNumSH][kNumSH] = {};
+    std::vector<Gain7> gainSm_;
+    std::vector<uint8_t> binInited_;
     std::vector<float> rearAirShape_;
 
-    // Cached 3-zone arc geometry
-    ArcGeometry arcGeom_;
+    // Layer-3 KU100 HRIR auto-derived peak lateral angle per room (from Obr3OAPool)
+    float roomAutoSideDeg_[3] = { 58.0f, 58.0f, 61.0f };
 
-    // Physical-ms EMA coefficients
-    float covAtkAlpha_ = 0.05f;
-    float covRelAlpha_ = 0.02f;
-    float matAlpha_ = 0.04f;
-    float radarAlpha_ = 0.08f;
-    float tdWeightAlpha_ = 0.001f;
+    // Cached 3-anchor geometry & exact 7x7 SN3D Gram matrix
+    ArcGeometry arcGeom_;
+    bool lastUseRear_ = false;
+
+    // Physical-ms EMA coefficients (sample-rate & hop invariant)
+    float covAlpha_ = 0.05f;      // 25 ms
+    float gainAlpha_ = 0.36f;     // 3 ms
+    float tdWeightAlpha_ = 0.001f;// 20 ms per-sample projection smoothing
 
     // Time-domain smoothed spatial projection weights (clickless slider & room changes)
     int lastRenderMode_ = -1; // 0 = 3OA, 1 = 7.1
@@ -202,7 +192,7 @@ private:
     float curVocDirMix_ = 0.0f;
     float curDiffAmbSend_ = 1.0f;
 
-    // Smoothed 16-sector radar display energy
+    // Smoothed 32-sector radar display energy
     float radarSmooth_[kRadarSectors] = {};
 };
 
