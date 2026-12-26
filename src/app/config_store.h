@@ -102,6 +102,19 @@ struct AppConfig {
     std::string workshopUserPrompt;
     std::array<float, 8> workshopSavedParams{};
     bool workshopHasSavedParams = false;
+
+    // Global Headphone Optimization (AutoEq) preferences (bound to physical headphone, NOT per-scene!)
+    int hpCalTargetMode = 0;          // 0 = 自然均衡 (OBR Neutral), 1 = 丰满低音 (Harman)
+    bool hpCalProtectSpatialHf = true;// Default ON: protect >4.5 kHz pinna spatial localization
+    bool hpCalKeepSubBass = true;     // Default ON: preserve flat headphone sub-bass below 90 Hz
+    std::string hpCalSelectedKey;     // Canonical key: "source|rigFolder|leafFolder"
+    std::string hpCalSelectedName;    // Sanitized model display name
+    std::string hpCalSelectedSource;  // Source attribution label (e.g. "oratory1990")
+    bool hpCalCustomMode = false;     // True when loaded via manual .txt import or clipboard paste
+    std::string hpCalCustomLabel;     // Filename or "剪贴板配置"
+    std::array<PeqBandSpec, kMaxCustomPeqBands> hpCalCustomRawPeq{};
+    int hpCalCustomRawCount = 0;
+    float hpCalCustomRawPreampDb = 0.0f;
 };
 
 class ConfigStore {

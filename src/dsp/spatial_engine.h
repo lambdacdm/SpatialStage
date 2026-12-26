@@ -109,7 +109,7 @@ private:
     WideStage3OAUpmixer upmixers_[3]; // 0=VideoLowLatency, 1=MusicBalanced, 2=MusicHighRes
     LR4Crossover lr4_;
     EqBank eq_;
-    EqBank hpCalEq_;                  // Dedicated post-binaural 2ch Headphone Calibration EQ (AutoEq)
+    EqBank hpCalEq_[2];               // Dual-bank post-binaural 2ch Headphone Calibration EQ (10 ms clickless swap!)
     VolumeLeveler leveler_;
     TruePeakSafetyLimiter limiter_;
     BiquadLpf lfeLpf_;                // Zero-alloc 2nd-order Butterworth 120 Hz LPF for native dry LFE
@@ -148,7 +148,11 @@ private:
     OutputTarget lastOutputTarget_ = OutputTarget::Headphones;
     bool lastNativeSurround_ = false;
     bool lastNativeLfeDryBypass_ = true;
-    bool lastHpCalEqEnabled_ = false;
+    bool lastHpCalEffectiveOn_ = false;
+    int hpCalActiveBank_ = 0;
+    float hpCalWetMix_ = 0.0f;         // Smoothly ramps 0 <-> 1 over 10 ms (0.0 = bit-exact zero-cost bypass)
+    int hpCalSwapFade_ = 0;            // 10 ms bank A -> bank B crossfade on live headphone/guardrail switch
+    uint32_t lastHpCalProfileEpoch_ = 0;
     bool lastWorkshopActive_ = false;
     RoomProfile lastWorkshopRoom_ = RoomProfile::Ambient;
     int directDrainBlocks_ = 0;
@@ -181,6 +185,10 @@ private:
     std::array<float, kBlockSize> loDelR_{};
     std::array<float, kBlockSize> wetL_{};
     std::array<float, kBlockSize> wetR_{};
+    std::array<float, kBlockSize> hpCalWorkL_{};
+    std::array<float, kBlockSize> hpCalWorkR_{};
+    std::array<float, kBlockSize> hpCalAltL_{};
+    std::array<float, kBlockSize> hpCalAltR_{};
 
     std::array<std::array<float, kBlockSize>, 16> shAmb_{};
     std::array<std::array<float, kBlockSize>, 16> shDir_{};

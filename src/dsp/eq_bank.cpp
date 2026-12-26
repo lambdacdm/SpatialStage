@@ -37,6 +37,13 @@ void EqBank::reset() noexcept {
 }
 
 void EqBank::makeSvf(SvfCoeffs& c, int type, float freqHz, float gainDb, float q) const noexcept {
+    // Defensive NaN/Inf/domain guard (C++ std::clamp(NaN, lo, hi) returns NaN and would permanently latch SVF!)
+    if (!std::isfinite(freqHz) || !std::isfinite(gainDb) || !std::isfinite(q) || freqHz <= 0.0f || q <= 0.0f) {
+        c.active = false;
+        c.a1 = c.a2 = c.a3 = 0.0;
+        c.m0 = 1.0; c.m1 = 0.0; c.m2 = 0.0;
+        return;
+    }
     c.type = type;
     c.freqHz = std::clamp(freqHz, 15.0f, static_cast<float>(sampleRate_ * 0.45));
     c.gainDb = std::clamp(gainDb, -18.0f, 18.0f);
@@ -87,9 +94,11 @@ void EqBank::makeSvf(SvfCoeffs& c, int type, float freqHz, float gainDb, float q
 }
 
 float EqBank::evalMagnitudeDb(float freqHz) const noexcept {
-    if (!enabled_ || numActive_ == 0) return 0.0f;
+    if (!enabled_ || numActive_ == 0 || !std::isfinite(freqHz) || freqHz <= 0.0f) return 0.0f;
+    // Clamp below Nyquist to prevent tan(w/2) blowup at low sample rates
+    const double fClamped = std::clamp(static_cast<double>(freqHz), 1.0, sampleRate_ * 0.495);
     // Evaluate exact bilinear-mapped transfer function H(e^{jw}) = m0 + m1*BP + m2*LP
-    const double w = 2.0 * kPi * static_cast<double>(freqHz) / sampleRate_;
+    const double w = 2.0 * kPi * fClamped / sampleRate_;
     const double cosW = std::cos(w);
     const double sinW = std::sin(w);
     // Digital integrator s = (1 - z^-1)/(1 + z^-1) = j * tan(w/2)
@@ -232,8 +241,12 @@ float EqBank::updateFromParams(const SpatialParams& params) noexcept {
 }
 
 float EqBank::updateFromHpCalParams(const SpatialParams& params) noexcept {
+    return updateFromHpCalParams(params, params.hpCalEqEnabled, false);
+}
+
+float EqBank::updateFromHpCalParams(const SpatialParams& params, bool effectiveEnabled, bool snapPreamp) noexcept {
     const int nClamped = std::clamp(params.hpCalPeqCount, 0, kMaxCustomPeqBands);
-    uint64_t h = fnv1aHash(&params.hpCalEqEnabled, sizeof(params.hpCalEqEnabled));
+    uint64_t h = fnv1aHash(&effectiveEnabled, sizeof(effectiveEnabled));
     h = fnv1aHash(&params.hpCalEqStrength, sizeof(params.hpCalEqStrength), h);
     h = fnv1aHash(&params.hpCalPeqPreampDb, sizeof(params.hpCalPeqPreampDb), h);
     h = fnv1aHash(&nClamped, sizeof(nClamped), h);
@@ -246,23 +259,31 @@ float EqBank::updateFromHpCalParams(const SpatialParams& params) noexcept {
         h = fnv1aHash(&b.q, sizeof(b.q), h);
     }
 
-    if (hashValid_ && h == lastParamHash_) return autoPreampDb_;
+    if (hashValid_ && h == lastParamHash_) {
+        if (snapPreamp) smoothPreamp_ = enabled_ ? autoPreampGain_ : 1.0f;
+        return autoPreampDb_;
+    }
     const bool wasEnabled = enabled_;
     const int prevNumActive = numActive_;
+    bool prevSecActive[kMaxSections] = {};
+    for (int s = 0; s < prevNumActive && s < kMaxSections; ++s) {
+        prevSecActive[s] = sections_[static_cast<size_t>(s)].active;
+    }
     lastParamHash_ = h;
     hashValid_ = true;
 
-    enabled_ = params.hpCalEqEnabled;
+    enabled_ = effectiveEnabled;
     numActive_ = 0;
     anyActive_ = false;
     if (!enabled_ || nClamped == 0) {
         enabled_ = false;
         autoPreampDb_ = 0.0f;
         autoPreampGain_ = 1.0f;
+        if (snapPreamp) smoothPreamp_ = 1.0f;
         return 0.0f;
     }
 
-    const float strength = std::clamp(params.hpCalEqStrength, 0.0f, 1.0f);
+    const float strength = std::isfinite(params.hpCalEqStrength) ? std::clamp(params.hpCalEqStrength, 0.0f, 1.0f) : 0.65f;
     int idx = 0;
     for (int i = 0; i < nClamped && idx < kMaxSections; ++i) {
         const auto& b = params.hpCalPeq[i];
@@ -279,14 +300,23 @@ float EqBank::updateFromHpCalParams(const SpatialParams& params) noexcept {
         for (auto& ch : state_) {
             for (auto& s : ch) s.reset();
         }
+    } else {
+        for (int s = 0; s < numActive_; ++s) {
+            if (!prevSecActive[s] && sections_[static_cast<size_t>(s)].active) {
+                for (auto& ch : state_) ch[static_cast<size_t>(s)].reset();
+            }
+        }
     }
     computeAutoPreamp();
-    if (params.hpCalPeqPreampDb < -0.01f) {
-        const float explicitPreDb = std::min(0.0f, params.hpCalPeqPreampDb * strength);
+    if (std::isfinite(params.hpCalPeqPreampDb) && params.hpCalPeqPreampDb < -0.01f) {
+        const float explicitPreDb = std::clamp(params.hpCalPeqPreampDb * strength, -24.0f, 0.0f);
         if (explicitPreDb < autoPreampDb_) {
             autoPreampDb_ = explicitPreDb;
             autoPreampGain_ = std::pow(10.0f, autoPreampDb_ / 20.0f);
         }
+    }
+    if (snapPreamp) {
+        smoothPreamp_ = autoPreampGain_;
     }
     return autoPreampDb_;
 }

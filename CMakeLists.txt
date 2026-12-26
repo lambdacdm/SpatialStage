@@ -36,6 +36,7 @@ set(SPATIAL_DSP_SOURCES
     src/dsp/upmixer_widestage_3oa_avx2.cpp
     src/dsp/obr_pool.cpp
     src/dsp/eq_bank.cpp
+    src/dsp/autoeq_calibrator.cpp
     src/dsp/workshop_sandbox.cpp
     src/dsp/workshop_engine.cpp
     src/dsp/spatial_engine.cpp
@@ -96,13 +97,15 @@ add_executable(spatial_watchdog WIN32 tools/spatial_watchdog.cpp)
 target_include_directories(spatial_watchdog PRIVATE src)
 target_link_libraries(spatial_watchdog PRIVATE ole32 runtimeobject shell32)
 
-# Phase 2/4 Automated drift resampler, Home Theater 7.1, SessionSentinel, AppRouter SEH & UpdateChecker test suite
+# Phase 2/4 Automated drift resampler, Home Theater 7.1, SessionSentinel, AppRouter SEH, UpdateChecker & AutoEqStore test suite
 add_executable(audio_bridge_tests
     tests/audio_bridge_tests.cpp
     src/app/update_checker.cpp
+    src/app/autoeq_store.cpp
     src/app/config_store.cpp
+    assets/autoeq_db.rc
 )
-target_link_libraries(audio_bridge_tests PRIVATE spatial_audio winhttp)
+target_link_libraries(audio_bridge_tests PRIVATE spatial_audio winhttp bcrypt)
 
 # Dear ImGui v1.93.2 (Win32 + DX11 backends, dynamic CJK font atlas)
 add_library(imgui_dx11 STATIC
@@ -118,6 +121,7 @@ target_link_libraries(imgui_dx11 PUBLIC d3d11 dxgi dwmapi)
 
 # Phase 2/3/4 Main GUI Application: SpatialStage.exe
 add_executable(SpatialStage WIN32
+    src/app/autoeq_store.cpp
     src/app/config_store.cpp
     src/app/osd_window.cpp
     src/app/tray_and_hotkey.cpp
@@ -126,13 +130,15 @@ add_executable(SpatialStage WIN32
     src/app/workshop_presets.cpp
     src/app/gui_radar.cpp
     src/app/gui_soundstage_pages.cpp
+    src/app/gui_autoeq_page.cpp
     src/app/gui_workshop_page.cpp
     src/app/gui_tools_pages.cpp
     src/app/gui_app.cpp
     src/app/main.cpp
+    assets/autoeq_db.rc
 )
 target_compile_definitions(SpatialStage PRIVATE
     SPATIALSTAGE_VERSION_STR="${PROJECT_VERSION}"
 )
-target_link_libraries(SpatialStage PRIVATE spatial_audio imgui_dx11 gdiplus comdlg32 winhttp)
+target_link_libraries(SpatialStage PRIVATE spatial_audio imgui_dx11 gdiplus comdlg32 winhttp bcrypt)
 add_dependencies(SpatialStage spatial_watchdog)

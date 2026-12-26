@@ -16,7 +16,9 @@
 #include <cmath>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <string>
+#include <vector>
 
 #include "app/gui_app.h"
 #include "imgui.h"
@@ -205,10 +207,32 @@ LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
     const bool cliMinimized = (lpCmdLine && wcsstr(lpCmdLine, L"--minimized") != nullptr);
     const bool cliSmokeTest = (lpCmdLine && wcsstr(lpCmdLine, L"--smoke-test") != nullptr);
+    const bool cliMinSize   = cliSmokeTest && (lpCmdLine && wcsstr(lpCmdLine, L"--min-size") != nullptr);
     int cliStartPage = 0;
+    int cliEqTab = 0;
+    std::wstring cliSmokeShot;
+    std::string cliSmokeHp;
     if (lpCmdLine) {
         if (const wchar_t* p = wcsstr(lpCmdLine, L"--page=")) {
             cliStartPage = std::clamp(_wtoi(p + 7), 0, static_cast<int>(spatial::AppPage::Count) - 1);
+        }
+        if (const wchar_t* p = wcsstr(lpCmdLine, L"--eq-tab=")) {
+            cliEqTab = std::clamp(_wtoi(p + 9), 0, 1);
+        }
+        if (cliSmokeTest) {
+            if (const wchar_t* p = wcsstr(lpCmdLine, L"--smoke-shot=")) {
+                const wchar_t* s = p + 13;
+                const wchar_t* e = s;
+                while (*e && *e != L' ') ++e;
+                cliSmokeShot.assign(s, e);
+            }
+            if (const wchar_t* p = wcsstr(lpCmdLine, L"--smoke-hp=")) {
+                const wchar_t* s = p + 11;
+                const wchar_t* e = s;
+                while (*e && *e != L' ') ++e;
+                cliSmokeHp = spatial::AudioDeviceManager::wideToUtf8(std::wstring(s, e));
+                for (char& ch : cliSmokeHp) if (ch == '_') ch = ' ';
+            }
         }
     }
 
@@ -247,8 +271,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
     const int waW = std::max(800, static_cast<int>(wa.right - wa.left));
     const int waH = std::max(600, static_cast<int>(wa.bottom - wa.top));
-    const int initW = std::min(static_cast<int>(std::round(1320.0f * g_currentDpiScale)), waW - 24);
-    const int initH = std::min(static_cast<int>(std::round(840.0f * g_currentDpiScale)), waH - 24);
+    const int initW = cliMinSize ? static_cast<int>(std::round(1020.0f * g_currentDpiScale))
+                                 : std::min(static_cast<int>(std::round(1320.0f * g_currentDpiScale)), waW - 24);
+    const int initH = cliMinSize ? static_cast<int>(std::round(670.0f * g_currentDpiScale))
+                                 : std::min(static_cast<int>(std::round(840.0f * g_currentDpiScale)), waH - 24);
 
     HWND hwnd = CreateWindowExW(0, kMainWindowClass, L"SpatialStage — 实时空间环绕声",
                                 WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT,
@@ -320,6 +346,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
     g_app = &app;
     app.initialize(hwnd, hInstance, g_currentDpiScale, fonts, cliSmokeTest);
     if (cliStartPage > 0) app.setActivePage(static_cast<spatial::AppPage>(cliStartPage));
+    if (cliEqTab > 0) app.setEqSubTab(cliEqTab);
+    if (cliSmokeTest && !cliSmokeHp.empty()) app.smokeSelectHeadphoneByQuery(cliSmokeHp);
 
     if (cliMinimized || app.startMinimized()) {
         ShowWindow(hwnd, SW_HIDE);
@@ -332,6 +360,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
 
     SetTimer(hwnd, 1, 200, nullptr);
     const ULONGLONG startTick = GetTickCount64();
+    int smokeFrameCount = 0;
+    bool smokeShotTaken = false;
 
     bool done = false;
     while (!done) {
@@ -414,6 +444,60 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
         g_pd3dDeviceContext->OMSetRenderTargets(1, &g_mainRenderTargetView, nullptr);
         g_pd3dDeviceContext->ClearRenderTargetView(g_mainRenderTargetView, clearCol);
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+
+        if (cliSmokeTest && !cliSmokeShot.empty() && !smokeShotTaken && ++smokeFrameCount >= 5) {
+            smokeShotTaken = true;
+            ID3D11Texture2D* backBuf = nullptr;
+            if (SUCCEEDED(g_pSwapChain->GetBuffer(0, IID_PPV_ARGS(&backBuf))) && backBuf) {
+                D3D11_TEXTURE2D_DESC desc{};
+                backBuf->GetDesc(&desc);
+                D3D11_TEXTURE2D_DESC stDesc = desc;
+                stDesc.Usage = D3D11_USAGE_STAGING;
+                stDesc.BindFlags = 0;
+                stDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+                stDesc.MiscFlags = 0;
+                ID3D11Texture2D* staging = nullptr;
+                if (SUCCEEDED(g_pd3dDevice->CreateTexture2D(&stDesc, nullptr, &staging)) && staging) {
+                    g_pd3dDeviceContext->CopyResource(staging, backBuf);
+                    D3D11_MAPPED_SUBRESOURCE mapped{};
+                    if (SUCCEEDED(g_pd3dDeviceContext->Map(staging, 0, D3D11_MAP_READ, 0, &mapped))) {
+                        const uint32_t w = desc.Width, h = desc.Height;
+                        const uint32_t rowBytes = (w * 3u + 3u) & ~3u;
+                        const uint32_t imgBytes = rowBytes * h;
+                        BITMAPFILEHEADER bfh{};
+                        bfh.bfType = 0x4D42;
+                        bfh.bfOffBits = sizeof(BITMAPFILEHEADER) + sizeof(BITMAPINFOHEADER);
+                        bfh.bfSize = bfh.bfOffBits + imgBytes;
+                        BITMAPINFOHEADER bih{};
+                        bih.biSize = sizeof(BITMAPINFOHEADER);
+                        bih.biWidth = static_cast<LONG>(w);
+                        bih.biHeight = -static_cast<LONG>(h); // top-down
+                        bih.biPlanes = 1;
+                        bih.biBitCount = 24;
+                        std::ofstream ofs(cliSmokeShot, std::ios::binary | std::ios::trunc);
+                        if (ofs) {
+                            ofs.write(reinterpret_cast<const char*>(&bfh), sizeof(bfh));
+                            ofs.write(reinterpret_cast<const char*>(&bih), sizeof(bih));
+                            std::vector<uint8_t> row(rowBytes, 0);
+                            for (uint32_t y = 0; y < h; ++y) {
+                                const auto* src = static_cast<const uint8_t*>(mapped.pData) + y * mapped.RowPitch;
+                                for (uint32_t x = 0; x < w; ++x) {
+                                    row[x * 3 + 0] = src[x * 4 + 2]; // B
+                                    row[x * 3 + 1] = src[x * 4 + 1]; // G
+                                    row[x * 3 + 2] = src[x * 4 + 0]; // R
+                                }
+                                ofs.write(reinterpret_cast<const char*>(row.data()), static_cast<std::streamsize>(rowBytes));
+                            }
+                        }
+                        g_pd3dDeviceContext->Unmap(staging, 0);
+                    }
+                    staging->Release();
+                }
+                backBuf->Release();
+            }
+            app.requestExit();
+            PostMessageW(hwnd, WM_CLOSE, 0, 0);
+        }
 
         const bool isFocused = (GetForegroundWindow() == hwnd);
         g_pSwapChain->Present(1, 0);

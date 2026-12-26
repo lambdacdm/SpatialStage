@@ -783,6 +783,151 @@ void SpatialStageApp::drawCombinedEqPlot(float width, float height) {
         }
     }
     dl->AddPolyline(pts, N, p.eqEnabled ? kColCyan : IM_COL32(120, 134, 158, 130), dp(2.2f), 0);
+
+    // Compact in-plot top-right status pill (saves header width & gives 10-band sliders extra height!)
+    ImGui::PushFont(fonts_.regular, 14.5f);
+    if (p.eqEnabled) {
+        float pre = engine_.meters().eqAutoPreampDb.load(std::memory_order_relaxed);
+        if (std::abs(pre) < 0.05f) pre = 0.0f;
+        char pBuf[40];
+        std::snprintf(pBuf, sizeof(pBuf), "防破音衰减 %+.1f dB", pre);
+        const float pw = ImGui::CalcTextSize(pBuf).x + dp(20.0f);
+        DrawStatusPill(dl, ImVec2(p1.x - pw - dp(8.0f), p0.y + dp(6.0f)), pBuf, kColCyan, dpiScale_);
+    } else {
+        const char* offLbl = "默认关闭 · 保留原声";
+        const float pw = ImGui::CalcTextSize(offLbl).x + dp(20.0f);
+        DrawStatusPill(dl, ImVec2(p1.x - pw - dp(8.0f), p0.y + dp(6.0f)), offLbl, kColTextMuted, dpiScale_);
+    }
+    ImGui::PopFont();
+}
+
+void SpatialStageApp::drawHpCalEqPlot(float width, float height) {
+    const ImVec2 p0 = ImGui::GetCursorScreenPos();
+    ImGui::InvisibleButton("##hp_cal_plot", ImVec2(width, height));
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 p1(p0.x + width, p0.y + height);
+
+    dl->AddRectFilled(p0, p1, IM_COL32(12, 16, 26, 182), dp(8.0f));
+    dl->AddRect(p0, p1, kColHairline, dp(8.0f));
+
+    const float logMin = std::log10(20.0f);
+    const float logMax = std::log10(20000.0f);
+    auto freqToX = [&](float fHz) {
+        const float t = std::clamp((std::log10(std::max(fHz, 20.0f)) - logMin) / (logMax - logMin), 0.0f, 1.0f);
+        return p0.x + t * width;
+    };
+
+    const auto& p = config_.params;
+    const bool isHt = (p.outputTarget != OutputTarget::Headphones);
+    const bool pausedBySpatial = p.hpCalEqEnabled && p.hpCalOnlyWhenSpatialOn && !p.spatialEnabled;
+    const bool activelyRunning = p.hpCalEqEnabled && (p.hpCalPeqCount > 0) && !isHt && !pausedBySpatial;
+
+    // Subtle visual protection zones (so normal users immediately SEE what each toggle protects!)
+    if (!config_.hpCalCustomMode && config_.hpCalProtectSpatialHf) {
+        const float x45 = freqToX(4500.0f);
+        dl->AddRectFilled(ImVec2(x45, p0.y + dp(1.5f)), ImVec2(p1.x - dp(1.5f), p1.y - dp(1.5f)),
+                          IM_COL32(56, 189, 248, 16), dp(6.0f), ImDrawFlags_RoundCornersRight);
+        dl->AddLine(ImVec2(x45, p0.y + dp(6.0f)), ImVec2(x45, p1.y - dp(6.0f)),
+                    IM_COL32(56, 189, 248, 70), 1.0f);
+    }
+    if (!config_.hpCalCustomMode && config_.hpCalKeepSubBass && config_.hpCalTargetMode == 0) {
+        const float x90 = freqToX(90.0f);
+        dl->AddRectFilled(ImVec2(p0.x + dp(1.5f), p0.y + dp(1.5f)), ImVec2(x90, p1.y - dp(1.5f)),
+                          IM_COL32(52, 211, 153, 14), dp(6.0f), ImDrawFlags_RoundCornersLeft);
+        dl->AddLine(ImVec2(x90, p0.y + dp(6.0f)), ImVec2(x90, p1.y - dp(6.0f)),
+                    IM_COL32(52, 211, 153, 60), 1.0f);
+    }
+
+    const float midY = p0.y + height * 0.5f;
+    dl->AddLine(ImVec2(p0.x + dp(6), midY), ImVec2(p1.x - dp(6), midY), IM_COL32(255, 255, 255, 36), 1.0f);
+    dl->AddLine(ImVec2(p0.x + dp(6), p0.y + height * 0.25f), ImVec2(p1.x - dp(6), p0.y + height * 0.25f), kColHairline, 1.0f);
+    dl->AddLine(ImVec2(p0.x + dp(6), p0.y + height * 0.75f), ImVec2(p1.x - dp(6), p0.y + height * 0.75f), kColHairline, 1.0f);
+
+    for (float gf : { 100.0f, 1000.0f, 10000.0f }) {
+        const float x = freqToX(gf);
+        dl->AddLine(ImVec2(x, p0.y + dp(6)), ImVec2(x, p1.y - dp(6)), kColHairline, 1.0f);
+    }
+
+    // Subtle axis micro-labels
+    ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, 12.5f);
+    dl->AddText(ImVec2(p0.x + dp(8), p0.y + dp(4)), IM_COL32(126, 140, 166, 155), "+12 dB");
+    dl->AddText(ImVec2(p0.x + dp(8), p1.y - dp(17)), IM_COL32(126, 140, 166, 155), "-12 dB");
+    const std::pair<float, const char*> fTicks[3] = { {100.0f, "100 Hz"}, {1000.0f, "1 kHz"}, {10000.0f, "10 kHz"} };
+    for (const auto& ft : fTicks) {
+        const float x = freqToX(ft.first);
+        dl->AddText(ImVec2(x + dp(4), p1.y - dp(17)), IM_COL32(126, 140, 166, 150), ft.second);
+    }
+    ImGui::PopFont();
+
+    // High-resolution N=180 Cytomic TPT SVF curve (matches RT EqBank bit-for-bit!)
+    constexpr int N = 180;
+    ImVec2 pts[N];
+    const float str = std::clamp(p.hpCalEqStrength, 0.0f, 1.0f);
+    const double fs = static_cast<double>(std::max(engine_.sampleRate(), 44100));
+    const bool drawCurve = (p.hpCalPeqCount > 0) && (p.hpCalEqEnabled || !config_.hpCalSelectedKey.empty() || config_.hpCalCustomMode);
+    float maxCurvePeakDb = 0.0f;
+    for (int i = 0; i < N; ++i) {
+        const float t = static_cast<float>(i) / static_cast<float>(N - 1);
+        const float fHz = std::pow(10.0f, logMin + t * (logMax - logMin));
+        float db = 0.0f;
+        if (drawCurve) {
+            db = static_cast<float>(AutoEqCalibrator::evalBankMagDb(p.hpCalPeq, p.hpCalPeqCount, str, fHz, fs));
+            if (db > maxCurvePeakDb) maxCurvePeakDb = db;
+        }
+        const float clamped = std::clamp(db, -12.0f, 12.0f);
+        pts[i] = ImVec2(p0.x + t * width, midY - (clamped / 12.0f) * (height * 0.43f));
+    }
+    if (drawCurve) {
+        for (int b = 0; b < std::min(p.hpCalPeqCount, kMaxCustomPeqBands); ++b) {
+            if (!p.hpCalPeq[b].enabled) continue;
+            const float db = static_cast<float>(
+                AutoEqCalibrator::evalBankMagDb(p.hpCalPeq, p.hpCalPeqCount, str, p.hpCalPeq[b].freqHz, fs));
+            if (db > maxCurvePeakDb) maxCurvePeakDb = db;
+        }
+    }
+
+    if (activelyRunning) {
+        for (int i = 0; i < N - 1; ++i) {
+            dl->AddQuadFilled(pts[i], pts[i + 1], ImVec2(pts[i + 1].x, midY), ImVec2(pts[i].x, midY),
+                              IM_COL32(38, 216, 246, 32));
+        }
+        dl->AddPolyline(pts, N, kColCyan, dp(2.2f), 0);
+    } else if (drawCurve && (isHt || pausedBySpatial)) {
+        dl->AddPolyline(pts, N, IM_COL32(251, 191, 36, 150), dp(1.9f), 0);
+    } else {
+        dl->AddPolyline(pts, N, IM_COL32(120, 134, 158, 120), dp(1.8f), 0);
+    }
+
+    // Top-right in-plot status badge (never collides with header controls!)
+    ImGui::PushFont(fonts_.regular, 14.5f);
+    if (isHt && p.hpCalEqEnabled) {
+        const char* htMsg = "家庭影院模式 · 已自动旁路";
+        const float pw = ImGui::CalcTextSize(htMsg).x + dp(20.0f);
+        DrawStatusPill(dl, ImVec2(p1.x - pw - dp(8.0f), p0.y + dp(6.0f)), htMsg, kColAmber, dpiScale_);
+    } else if (pausedBySpatial) {
+        const char* pMsg = "原声模式 · 耳机优化已暂停";
+        const float pw = ImGui::CalcTextSize(pMsg).x + dp(20.0f);
+        DrawStatusPill(dl, ImVec2(p1.x - pw - dp(8.0f), p0.y + dp(6.0f)), pMsg, kColAmber, dpiScale_);
+    } else if (activelyRunning) {
+        float pre = engine_.meters().hpCalAutoPreampDb.load(std::memory_order_relaxed);
+        const float computedPre = std::min(-maxCurvePeakDb,
+                                           (p.hpCalPeqPreampDb < -0.01f) ? (p.hpCalPeqPreampDb * str) : 0.0f);
+        if (std::abs(pre) < 0.01f && computedPre < -0.05f) pre = computedPre;
+        if (std::abs(pre) < 0.05f) pre = 0.0f;
+        char pBuf[40];
+        std::snprintf(pBuf, sizeof(pBuf), "防破音衰减 %+.1f dB", pre);
+        const float pw = ImGui::CalcTextSize(pBuf).x + dp(20.0f);
+        DrawStatusPill(dl, ImVec2(p1.x - pw - dp(8.0f), p0.y + dp(6.0f)), pBuf, kColCyan, dpiScale_);
+    } else if (!config_.hpCalSelectedKey.empty() || config_.hpCalCustomMode) {
+        const char* offMsg = "优化已关闭（预览曲线）";
+        const float pw = ImGui::CalcTextSize(offMsg).x + dp(20.0f);
+        DrawStatusPill(dl, ImVec2(p1.x - pw - dp(8.0f), p0.y + dp(6.0f)), offMsg, kColTextMuted, dpiScale_);
+    } else {
+        const char* noneMsg = "未选择耳机 · 保留出厂原声";
+        const float pw = ImGui::CalcTextSize(noneMsg).x + dp(20.0f);
+        DrawStatusPill(dl, ImVec2(p1.x - pw - dp(8.0f), p0.y + dp(6.0f)), noneMsg, kColTextMuted, dpiScale_);
+    }
+    ImGui::PopFont();
 }
 
 // =============================================================================

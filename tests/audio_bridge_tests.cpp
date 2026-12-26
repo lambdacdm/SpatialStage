@@ -8,12 +8,14 @@
 
 #include <windows.h>
 #include <roapi.h>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <vector>
 
+#include "app/autoeq_store.h"
 #include "app/config_store.h"
 #include "app/update_checker.h"
 #include "audio/app_router.h"
@@ -397,6 +399,114 @@ static void testAppRouterRegistryScrub() {
     RegDeleteKeyW(HKEY_CURRENT_USER, kOtherSub);
 }
 
+static void testAutoEqStoreSecurityAndConfigPersistence() {
+    std::printf("\n=== AutoEqStore Embedded LZ4 DB, Chinese Search, URL Security & ConfigStore Tests ===\n");
+
+    // 1. Embedded Win32 RCDATA database load (<15 ms, >=8000 entries, exact same-rig HD 650!)
+    AutoEqStore store;
+    store.setSmokeTestMode(true); // Guarantees ZERO disk cache writes or WinHTTP calls!
+    const auto t0 = std::chrono::steady_clock::now();
+    const bool loaded = store.ensureLoaded();
+    const double loadMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    CHECK(loaded && store.totalCount() >= 8000 && store.embeddedCommitSha().size() == 40,
+          "Embedded AutoEq LZ4 RCDATA loaded: ok=%d, count=%d, sha=%.12s, %.2f ms",
+          loaded ? 1 : 0, store.totalCount(), store.embeddedCommitSha().c_str(), loadMs);
+
+    // 2. Corrupt LZ4 / CRC32 rejection
+    {
+        uint8_t bad[80] = {};
+        std::memcpy(bad, "SSAEQDB1", 8);
+        bad[8] = 1; bad[12] = 1; bad[16] = 100; bad[20] = 8;
+        AutoEqStore badStore;
+        badStore.setSmokeTestMode(true);
+        CHECK(!badStore.loadFromMemory(bad, sizeof(bad)), "Corrupted AutoEq binary blob rejected cleanly");
+    }
+
+    // 3. Chinese brand alias + diacritic + space-insensitive search & authority ranking
+    {
+        const auto s0 = std::chrono::steady_clock::now();
+        const auto rHd = store.search("森海塞尔 650", 1, true, 10);
+        const double searchMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - s0).count();
+        RawAutoEqProfile hdRef{};
+        const bool hasRef = !rHd.empty() && store.findSameRigHd650(rHd[0], hdRef);
+        CHECK(!rHd.empty() && rHd[0].name == "Sennheiser HD 650" && rHd[0].source == "oratory1990" && hasRef,
+              "Chinese alias '森海塞尔 650' -> top='%s' (%s), sameRigHD650=%d, %.2f ms",
+              rHd.empty() ? "" : rHd[0].name.c_str(), rHd.empty() ? "" : rHd[0].source.c_str(),
+              hasRef ? 1 : 0, searchMs);
+
+        const auto rSony = store.search("索尼 xm5", 0, true, 10);
+        const auto rMdrp = store.search("水月雨 blessing", 2, true, 10);
+        const auto rDia  = store.search("focal celestee", 1, true, 10);
+        const auto rAll  = store.search("Sennheiser HD 650", 1, false, 20);
+        CHECK(!rSony.empty() && !rMdrp.empty() && !rDia.empty() && rAll.size() >= 5,
+              "Aliases & diacritics: sony=%zu, moondrop=%zu, celestee=%zu, multi-source HD650=%zu",
+              rSony.size(), rMdrp.size(), rDia.size(), rAll.size());
+    }
+
+    // 4. Security: nested parentheses INDEX.md parser, RFC 3986 encoding, & path-traversal rejection!
+    {
+        const char* sampleMd =
+            "- [1MORE Aero (ANC Off)](./HypetheSonics/GRAS%20RA0045%20in-ear/1MORE%20Aero%20(ANC%20Off)) by HypetheSonics\n"
+            "- [Focal Célestee](./oratory1990/over-ear/Focal%20C%C3%A9lestee) by oratory1990\n"
+            "- [B&W P7 #1?%20test](./Rtings/Bruel%20&%20Kjaer%205128%20over-ear/B&W%20P7%20#1?%20test) by Rtings\n"
+            "- [Evil Traversal 1](./../etc/passwd) by evil\n"
+            "- [Evil Traversal 2](./a/%2e%2e/b/c) by evil\n"
+            "- [Evil Backslash](./a\\b/c/d) by evil\n"
+            "- [Evil NUL](./a/b/c%00d) by evil\n"
+            "- [Evil Absolute](https://evil.com/a/b/c) by evil\n";
+        const auto parsed = AutoEqStore::parseRemoteIndexMd(sampleMd);
+        CHECK(parsed.size() == 3 &&
+              parsed[0].leafFolder == "1MORE Aero (ANC Off)" &&
+              parsed[0].encodedPeqRelUrl.find("%28ANC%20Off%29%20ParametricEQ.txt") != std::string::npos &&
+              parsed[1].encodedPeqRelUrl.find("C%C3%A9lestee") != std::string::npos &&
+              parsed[2].encodedPeqRelUrl.find("Bruel%20%26%20Kjaer") != std::string::npos &&
+              parsed[2].encodedPeqRelUrl.find("%231%3F") != std::string::npos,
+              "INDEX.md parser handles nested (), Unicode, &/#/? and blocks all 5 traversal attacks (valid=%zu)",
+              parsed.size());
+    }
+
+    // 5. ConfigStore non-destructive hpCal* persistence + CRLF/newline sanitization + empty invariant
+    {
+        wchar_t tmpDir[MAX_PATH] = {};
+        GetTempPathW(MAX_PATH, tmpDir);
+        const std::wstring cfgPath = std::wstring(tmpDir) + L"spatialstage_autoeq_cfg_test.ini";
+
+        AppConfig outCfg{};
+        ConfigStore::initDefaultScenes(outCfg);
+        outCfg.params.hpCalEqEnabled = true;
+        outCfg.params.hpCalOnlyWhenSpatialOn = true;
+        outCfg.params.hpCalEqStrength = 0.72f;
+        outCfg.params.hpCalPeqCount = 2;
+        outCfg.params.hpCalPeq[0] = { true, 1, 105.0f, 3.25f, 0.70f };
+        outCfg.params.hpCalPeq[1] = { true, 0, 2400.0f, -1.80f, 1.35f };
+        outCfg.hpCalTargetMode = 1;
+        outCfg.hpCalProtectSpatialHf = false;
+        outCfg.hpCalKeepSubBass = true;
+        outCfg.hpCalSelectedKey = "oratory1990|over-ear|Sennheiser HD 600\r\ninjected=1";
+        outCfg.hpCalSelectedName = "Sennheiser HD 600";
+        outCfg.hpCalSelectedSource = "oratory1990";
+        outCfg.hpCalCustomRawCount = 1;
+        outCfg.hpCalCustomRawPeq[0] = { true, 0, 3000.0f, 2.5f, 1.5f };
+
+        CHECK(ConfigStore::saveToPath(cfgPath, outCfg), "Saved AutoEq AppConfig to temp path");
+
+        AppConfig inCfg{};
+        CHECK(ConfigStore::loadFromPath(cfgPath, inCfg, false) &&
+              inCfg.params.hpCalEqEnabled &&
+              inCfg.params.hpCalOnlyWhenSpatialOn &&
+              std::abs(inCfg.params.hpCalEqStrength - 0.72f) < 0.005f &&
+              inCfg.params.hpCalPeqCount == 2 &&
+              std::abs(inCfg.params.hpCalPeq[1].gainDb - (-1.80f)) < 0.01f &&
+              inCfg.hpCalTargetMode == 1 &&
+              !inCfg.hpCalProtectSpatialHf &&
+              inCfg.hpCalSelectedKey.find('\n') == std::string::npos &&
+              inCfg.hpCalSelectedKey.find('\r') == std::string::npos &&
+              inCfg.hpCalCustomRawCount == 1,
+              "ConfigStore AutoEq round-trip & newline sanitization verified");
+        DeleteFileW(cfgPath.c_str());
+    }
+}
+
 int main() {
     testDriftResamplerSoak(+200.0);
     testDriftResamplerSoak(-200.0);
@@ -406,9 +516,10 @@ int main() {
     testUpdateCheckerParsingAndSemVer();
     testConfigStoreBlueGreenDefaults();
     testAppRouterSehSelfProbe();
+    testAutoEqStoreSecurityAndConfigPersistence();
 
     std::printf("\n============================================\n");
-    std::printf("Phase 2/4 Audio Bridge Tests: %s (failures=%d)\n",
+    std::printf("Phase 2/4+AutoEq Audio Bridge Tests: %s (failures=%d)\n",
                 g_failures == 0 ? "ALL PASSED" : "FAILED", g_failures);
     return g_failures == 0 ? 0 : 1;
 }

@@ -156,6 +156,29 @@ void DrawVectorIcon(ImDrawList* dl, VectorIcon icon, ImVec2 c, float r, ImU32 co
                         ImVec2(c.x - r * 0.30f, c.y + r * 0.56f), col, th);
             break;
 
+        case VectorIcon::ChevronDown:
+            dl->AddLine(ImVec2(c.x - r * 0.52f, c.y - r * 0.24f),
+                        ImVec2(c.x, c.y + r * 0.34f), col, th);
+            dl->AddLine(ImVec2(c.x, c.y + r * 0.34f),
+                        ImVec2(c.x + r * 0.52f, c.y - r * 0.24f), col, th);
+            break;
+
+        case VectorIcon::Cloud: {
+            // Crisp minimal vector cloud outline (zero emoji tofu!)
+            const float yBase = c.y + r * 0.44f;
+            dl->AddLine(ImVec2(c.x - r * 0.58f, yBase), ImVec2(c.x + r * 0.60f, yBase), col, th * 0.95f);
+            dl->PathClear();
+            dl->PathArcTo(ImVec2(c.x - r * 0.52f, yBase - r * 0.28f), r * 0.28f, kPi * 0.5f, kPi * 1.55f, 10);
+            dl->PathStroke(col, th * 0.95f, 0);
+            dl->PathClear();
+            dl->PathArcTo(ImVec2(c.x - r * 0.04f, yBase - r * 0.50f), r * 0.44f, kPi * 1.05f, kPi * 1.92f, 12);
+            dl->PathStroke(col, th * 0.95f, 0);
+            dl->PathClear();
+            dl->PathArcTo(ImVec2(c.x + r * 0.54f, yBase - r * 0.26f), r * 0.26f, -kPi * 0.48f, kPi * 0.5f, 10);
+            dl->PathStroke(col, th * 0.95f, 0);
+            break;
+        }
+
         case VectorIcon::Shield:
             dl->AddTriangle(ImVec2(c.x - r * 0.68f, c.y - r * 0.45f),
                             ImVec2(c.x + r * 0.68f, c.y - r * 0.45f),
@@ -849,6 +872,89 @@ bool DolbyOutlineButton(const char* label, ImVec2 size, float s, bool highlighte
     dl->AddText(ImVec2(p0.x + (w - dispTs.x) * 0.5f, p0.y + (h - dispTs.y) * 0.5f),
                 ApplyStyleAlpha((highlighted && !dis) ? kColCyanBright : kColTextPrimary),
                 label, hashPos ? hashPos : nullptr);
+    return clicked;
+}
+
+bool DolbyIconButton(const char* id, VectorIcon icon, ImVec2 size, float s, bool highlighted) {
+    const float w = (size.x > 0.0f) ? size.x : std::round(34.0f * s);
+    const float h = (size.y > 0.0f) ? size.y : std::round(34.0f * s);
+    const ImVec2 p0 = ImGui::GetCursorScreenPos();
+    const bool clicked = ImGui::InvisibleButton(id, ImVec2(w, h));
+    const bool dis = IsDisabledStyle();
+    const bool hov = !dis && ImGui::IsItemHovered();
+    const bool act = !dis && ImGui::IsItemActive();
+
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 p1(p0.x + w, p0.y + h);
+    const float r = std::round(7.0f * s);
+    const ImU32 bg = act ? IM_COL32(38, 216, 246, 55)
+                         : ((highlighted && !dis) ? IM_COL32(38, 216, 246, hov ? 48 : 30)
+                                                  : (hov ? IM_COL32(255, 255, 255, 22) : IM_COL32(255, 255, 255, 10)));
+    const ImU32 bd = (highlighted && !dis) ? IM_COL32(38, 216, 246, 195)
+                                           : (hov ? IM_COL32(200, 214, 236, 155) : IM_COL32(130, 146, 174, 115));
+    dl->AddRectFilled(p0, p1, ApplyStyleAlpha(bg), r);
+    dl->AddRect(p0, p1, ApplyStyleAlpha(bd), r, 0, 1.15f);
+
+    const ImU32 ic = (highlighted && !dis) ? kColCyanBright : (hov ? kColTextPrimary : kColTextSecondary);
+    DrawVectorIcon(dl, icon, ImVec2(p0.x + w * 0.5f, p0.y + h * 0.5f), std::round(7.5f * s), ApplyStyleAlpha(ic), s);
+    return clicked;
+}
+
+bool DolbyHeadphonePill(const char* id, const char* text, int state, float maxWidth, float height, float s,
+                        float* outActualWidth) {
+    ImGui::PushID(id);
+    const float padL = std::round(11.0f * s);
+    const float padR = std::round(10.0f * s);
+    const float iconR = std::round(6.8f * s);
+    const float gapL = std::round(7.5f * s);
+    const float gapR = std::round(7.0f * s);
+    const float chevR = std::round(4.6f * s);
+    const float chromeW = padL + iconR * 2.0f + gapL + gapR + chevR * 2.0f + padR;
+    const float maxTextW = std::max(std::round(42.0f * s), maxWidth - chromeW);
+    const std::string disp = TruncateUtf8ToWidth(text ? text : "", maxTextW);
+    const ImVec2 ts = ImGui::CalcTextSize(disp.c_str());
+    const float w = std::min(maxWidth, chromeW + ts.x);
+    const float h = (height > 0.0f) ? height : std::round(34.0f * s);
+    if (outActualWidth) *outActualWidth = w;
+
+    const ImVec2 p0 = ImGui::GetCursorScreenPos();
+    const bool clicked = ImGui::InvisibleButton("##hp_pill", ImVec2(w, h));
+    const bool dis = IsDisabledStyle();
+    const bool hov = !dis && ImGui::IsItemHovered();
+    const bool act = !dis && ImGui::IsItemActive();
+
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 p1(p0.x + w, p0.y + h);
+    const float r = std::round(7.5f * s);
+
+    ImU32 bg = hov ? IM_COL32(255, 255, 255, 22) : IM_COL32(255, 255, 255, 10);
+    ImU32 bd = hov ? IM_COL32(200, 214, 236, 155) : IM_COL32(130, 146, 174, 115);
+    ImU32 icCol = hov ? kColTextPrimary : kColTextSecondary;
+    ImU32 txtCol = kColTextSecondary;
+    if (!dis && state == 1) {
+        bg = act ? IM_COL32(38, 216, 246, 56) : IM_COL32(38, 216, 246, hov ? 46 : 28);
+        bd = IM_COL32(38, 216, 246, hov ? 220 : 180);
+        icCol = kColCyanBright;
+        txtCol = kColTextPrimary;
+    } else if (!dis && state == 2) {
+        bg = IM_COL32(251, 191, 36, hov ? 34 : 20);
+        bd = IM_COL32(251, 191, 36, hov ? 175 : 130);
+        icCol = kColAmber;
+        txtCol = IM_COL32(226, 214, 186, 235);
+    } else if (hov && !dis) {
+        txtCol = kColTextPrimary;
+    }
+
+    dl->AddRectFilled(p0, p1, ApplyStyleAlpha(bg), r);
+    dl->AddRect(p0, p1, ApplyStyleAlpha(bd), r, 0, 1.15f);
+
+    const float cy = p0.y + h * 0.5f;
+    DrawVectorIcon(dl, VectorIcon::Headphones, ImVec2(p0.x + padL + iconR, cy), iconR, ApplyStyleAlpha(icCol), s);
+    dl->AddText(ImVec2(p0.x + padL + iconR * 2.0f + gapL, cy - ts.y * 0.5f), ApplyStyleAlpha(txtCol), disp.c_str());
+    DrawVectorIcon(dl, VectorIcon::ChevronDown, ImVec2(p1.x - padR - chevR, cy + std::round(0.5f * s)),
+                   chevR, ApplyStyleAlpha(hov ? kColTextPrimary : kColTextSecondary), s);
+
+    ImGui::PopID();
     return clicked;
 }
 

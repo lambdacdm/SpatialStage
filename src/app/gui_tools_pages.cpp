@@ -16,67 +16,75 @@ using namespace ui;
 
 
 // =============================================================================
-// VIEW 2: 均衡器 (FULL-HEIGHT TALL 10-BAND SLIDERS + LARGE READABLE LABELS)
+// VIEW 2: 均衡器 (SUB-TABS: 自定义均衡 | 耳机优化 — PIXEL-SAFE AT 1020x670!)
 // =============================================================================
 void SpatialStageApp::renderPageEqualizer(float width, float height) {
     ImGui::BeginChild("##page_eq", ImVec2(width, height), ImGuiChildFlags_None,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     bool changed = false;
 
-    const float padX = dp(40.0f);
+    const float padX = (width < dp(900.0f)) ? dp(28.0f) : dp(38.0f);
     const float contentW = width - padX * 2.0f;
-    const float topY = dp(20.0f);
+    const float topY = dp(14.0f);
 
-    // Measure right-side action buttons dynamically
+    // Top-left Dolby Segmented Sub-Tabs (replaces redundant 32pt "均衡器" title -> +14 dp extra height!)
+    const float subTabW = dp(248.0f);
+    const float subTabH = dp(36.0f);
+    ImGui::SetCursorPos(ImVec2(padX, topY));
+    const ImVec2 segScrP0 = ImGui::GetCursorScreenPos();
+    const char* eqSubLbls[2] = { "自定义均衡", "耳机优化" };
     ImGui::PushFont(fonts_.regular, 18.0f);
-    const float bImpW = ImGui::CalcTextSize("导入配置 (.txt)").x + dp(26.0f);
-    const float bSwW  = config_.params.useCustomPeq ? (ImGui::CalcTextSize("切回 10 段").x + dp(26.0f)) : 0.0f;
-    const float bDefW = std::max(dp(82.0f), ImGui::CalcTextSize("默认").x + dp(34.0f));
-    const float bGap  = dp(8.0f);
-    const float bH    = dp(36.0f);
+    if (DolbySegmented("##eq_subtabs", eqSubLbls, 2, &eqSubTab_, subTabW, subTabH, dpiScale_)) {
+        if (eqSubTab_ == 1) autoEqStore_.ensureLoaded();
+    }
+    ImGui::PopFont();
+
+    // Subtle live cyan indicator dot on the inactive sub-tab whenever its EQ is active!
+    {
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const float halfSeg = subTabW * 0.5f;
+        if (eqSubTab_ == 1 && config_.params.eqEnabled) {
+            const ImVec2 dotC(segScrP0.x + halfSeg - dp(12.0f), segScrP0.y + dp(10.0f));
+            dl->AddCircleFilled(dotC, dp(3.0f), kColCyan, 10);
+        } else if (eqSubTab_ == 0 && config_.params.hpCalEqEnabled && config_.params.hpCalPeqCount > 0) {
+            const ImVec2 dotC(segScrP0.x + subTabW - dp(12.0f), segScrP0.y + dp(10.0f));
+            const bool hpPaused = (config_.params.outputTarget != OutputTarget::Headphones) ||
+                                  (config_.params.hpCalOnlyWhenSpatialOn && !config_.params.spatialEnabled);
+            dl->AddCircleFilled(dotC, dp(3.0f), hpPaused ? kColAmber : kColCyan, 10);
+        }
+    }
+
+    const float subTabRightX = padX + subTabW;
+    if (eqSubTab_ == 1) {
+        renderEqualizerHeadphoneSubPage(width, height, padX, contentW, topY, subTabRightX);
+        ImGui::EndChild();
+        return;
+    }
+
+    // ---- SUB-TAB 0: 自定义均衡 (10-BAND GRAPHIC EQ + PERSONAL TONE) ----
+    ImGui::PushFont(fonts_.regular, 17.5f);
+    const float bImpW = ImGui::CalcTextSize("导入 .txt").x + dp(22.0f);
+    const float bSwW  = config_.params.useCustomPeq ? (ImGui::CalcTextSize("切回 10 段").x + dp(22.0f)) : 0.0f;
+    const float bDefW = std::max(dp(74.0f), ImGui::CalcTextSize("默认").x + dp(28.0f));
+    const float bGap  = dp(7.0f);
+    const float bH    = dp(34.0f);
     const float rightBtnsW = bImpW + bGap + (bSwW > 0.0f ? (bSwW + bGap) : 0.0f) + bDefW;
     ImGui::PopFont();
 
-    ImGui::SetCursorPos(ImVec2(padX, topY));
-    ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, 32.0f);
-    ImGui::Text("均衡器");
-    ImGui::PopFont();
-    ImGui::SameLine(0, dp(18));
-    ImGui::SetCursorPosY(topY + dp(6));
-    ImGui::PushFont(fonts_.regular, 19.5f);
+    ImGui::SetCursorPos(ImVec2(subTabRightX + dp(16.0f), topY + dp(4.0f)));
+    ImGui::PushFont(fonts_.regular, 18.5f);
     if (DolbyToggle("##eq_page_on", &config_.params.eqEnabled, "已开启", "已关闭", dpiScale_)) {
         changed = true;
     }
     ImGui::PopFont();
 
-    const float afterTogX = ImGui::GetItemRectMax().x - ImGui::GetWindowPos().x;
-    const float availMidW = (padX + contentW - rightBtnsW - dp(14.0f)) - (afterTogX + dp(16.0f));
     ImGui::PushFont(fonts_.regular, 17.5f);
-    if (config_.params.eqEnabled) {
-        const float pre = engine_.meters().eqAutoPreampDb.load(std::memory_order_relaxed);
-        char pBuf[40];
-        std::snprintf(pBuf, sizeof(pBuf), "防破音衰减 %+.1f dB", pre);
-        if (ImGui::CalcTextSize(pBuf).x + dp(24.0f) <= availMidW) {
-            ImGui::SameLine(0, dp(16));
-            DrawStatusPill(ImGui::GetWindowDrawList(),
-                           ImVec2(ImGui::GetCursorScreenPos().x, ImGui::GetCursorScreenPos().y + dp(1)),
-                           pBuf, kColCyan, dpiScale_);
-        }
-    } else if (availMidW >= dp(180.0f)) {
-        ImGui::SameLine(0, dp(16));
-        ImGui::SetCursorPosY(topY + dp(9));
-        const std::string subTxt = TruncateUtf8ToWidth("默认关闭，保留耳机原始听感", availMidW);
-        ImGui::TextDisabled("%s", subTxt.c_str());
-    }
-    ImGui::PopFont();
-
-    ImGui::PushFont(fonts_.regular, 18.0f);
-    ImGui::SetCursorPos(ImVec2(padX + contentW - rightBtnsW, topY + dp(2)));
-    if (DolbyOutlineButton("导入配置 (.txt)", ImVec2(bImpW, bH), dpiScale_)) {
+    ImGui::SetCursorPos(ImVec2(padX + contentW - rightBtnsW, topY + dp(1.0f)));
+    if (DolbyOutlineButton("导入 .txt##eq_imp", ImVec2(bImpW, bH), dpiScale_)) {
         openPeqFileDialog();
     }
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-        DolbyTooltip("导入 AutoEq / APO 配置", dpiScale_);
+        DolbyTooltip("导入个人听感 PEQ 配置（Equalizer APO 格式）；\n耳机型号校准请切换到「耳机优化」页", dpiScale_);
     }
     ImGui::SameLine(0, bGap);
     if (config_.params.useCustomPeq) {
@@ -109,15 +117,15 @@ void SpatialStageApp::renderPageEqualizer(float width, float height) {
     }
     if (eqAtDefault) ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
-        DolbyTooltip(eqAtDefault ? "当前均衡器参数已是默认设置"
+        DolbyTooltip(eqAtDefault ? "当前自定义均衡参数已是默认设置"
                                  : (config_.params.useCustomPeq ? "恢复低音/高音与 EQ 强度为默认设置"
                                                                 : "恢复 10 段均衡器与音调调节为默认设置"),
                      dpiScale_);
     }
     ImGui::PopFont();
 
-    const float plotY = dp(74.0f);
-    const float plotH = std::clamp(height * 0.145f, dp(84.0f), dp(108.0f));
+    const float plotY = topY + dp(44.0f);
+    const float plotH = std::clamp(height * 0.17f, dp(76.0f), dp(104.0f));
     ImGui::SetCursorPos(ImVec2(padX, plotY));
     drawCombinedEqPlot(contentW, plotH);
 
@@ -126,9 +134,9 @@ void SpatialStageApp::renderPageEqualizer(float width, float height) {
     const float toneLblH = ImGui::GetTextLineHeight();
     ImGui::PopFont();
     const float toneBlockH = toneLblH + dp(6.0f) + dp(28.0f);
-    const float toneY = height - toneBlockH - dp(18.0f);
-    const float sliderTopY = plotY + plotH + dp(32.0f);
-    const float sliderH = std::max(dp(150.0f), toneY - sliderTopY - dp(44.0f));
+    const float toneY = height - toneBlockH - dp(16.0f);
+    const float sliderTopY = plotY + plotH + dp(28.0f);
+    const float sliderH = std::max(dp(120.0f), toneY - sliderTopY - dp(38.0f));
 
     if (!config_.params.useCustomPeq) {
         ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, 16.5f);

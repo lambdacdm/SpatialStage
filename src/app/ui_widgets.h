@@ -36,6 +36,8 @@ enum class VectorIcon {
     Gear,
     Check,
     ChevronRight,
+    ChevronDown,
+    Cloud,
     Shield,
     GlobalGlobe,
     CloseX,
@@ -89,6 +91,14 @@ bool DolbyNumberCapsule(const char* id, const char* label, const char* unit,
 
 // Clean minimalist outline button (matches Dolby Access "默认" button)
 bool DolbyOutlineButton(const char* label, ImVec2 size, float s, bool highlighted = false);
+
+// Compact vector-icon outline button (e.g. 34x34 dp "详细调节" next to Soundstage headphone pill)
+bool DolbyIconButton(const char* id, VectorIcon icon, ImVec2 size, float s, bool highlighted = false);
+
+// Soundstage quick headphone selector pill (vector Headphones + truncated model + ChevronDown; ZERO emoji tofu!)
+// state: 0 = Off/Unselected, 1 = Active (cyan glow), 2 = Paused/Bypassed (dimmed amber dot)
+bool DolbyHeadphonePill(const char* id, const char* text, int state, float maxWidth, float height, float s,
+                        float* outActualWidth = nullptr);
 
 // Clickable status pill button (e.g. lightweight Global Mode toggle on main page)
 bool DolbyPillButton(const char* id, const char* text, bool active, ImU32 accentCol, float s);

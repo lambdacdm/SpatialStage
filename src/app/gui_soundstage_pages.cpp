@@ -243,33 +243,17 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
     const bool isEaryMode = !isNative && !isHt && (config_.params.engineMode == EngineMode::EaryRef);
     const SceneSlot curSlot = activeSceneSlot();
 
-    // 1. Page Header: Left Scene Title + Status Pill | Right Dolby-style [ 默认 ] Button
+    // 1. Page Header: Left Scene Title + Status Pill | Right [ Headphone Quick Pill ] | [ 默认 ]
     const float topY = compact ? dp(12.0f) : dp(16.0f);
+    const char* titleStr = missingVirtualSink ? "首次配置" : ConfigStore::sceneDisplayName(curSlot);
     ImGui::SetCursorPos(ImVec2(padX, topY));
     ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, compact ? 29.0f : 32.0f);
-    ImGui::Text("%s", missingVirtualSink ? "首次配置" : ConfigStore::sceneDisplayName(curSlot));
+    const float titleW = ImGui::CalcTextSize(titleStr).x;
+    ImGui::Text("%s", titleStr);
     ImGui::PopFont();
 
-    ImGui::SameLine(0, dp(14));
-    ImGui::PushFont(fonts_.regular, 17.5f);
-    const ImVec2 pillPos = ImVec2(ImGui::GetCursorScreenPos().x, ImGui::GetCursorScreenPos().y + dp(6));
-    const float maxPillTextW = std::max(dp(120.0f), contentW - dp(260.0f));
-    const std::string wsPillText = TruncateUtf8ToWidth("创意工坊接管中 · " + activeWorkshopTitle(), maxPillTextW);
-    const char* modeTag = missingVirtualSink ? "未检测到虚拟声卡"
-                        : (!enabled ? "原声立体声直通"
-                        : (wsTakeover ? wsPillText.c_str()
-                        : (isNative ? "原生多声道直通"
-                        : (isHt ? "家庭影院多声道"
-                        : (config_.params.engineMode == EngineMode::WideStage71OBR ? "虚拟 7.1 环绕"
-                        : (config_.params.engineMode == EngineMode::EaryRef        ? "虚拟 7.1 · Eary's Spatial Expander"
-                        : (config_.params.engineMode == EngineMode::VirtualStereo20 ? "虚拟 2.0 音箱"
-                                                                                    : "全景空间声场")))))));
-    const ImU32 pillCol = missingVirtualSink ? kColAmber
-                        : (!enabled ? kColTextSecondary : (wsTakeover ? kColViolet : (isNative ? kColGreen : kColCyan)));
-    DrawStatusPill(dl, pillPos, modeTag, pillCol, dpiScale_);
-    ImGui::PopFont();
-
-    // Top-right Dolby-style [ 默认 ] button (hidden during missing-virtual-sink onboarding!)
+    // Measure & render right cluster FIRST so left status pill budgets its exact remaining width (ZERO collision!)
+    float rightClusterW = 0.0f;
     if (!missingVirtualSink) {
         SceneProfile liveScene{};
         ConfigStore::captureSceneProfile(liveScene, config_.params);
@@ -284,10 +268,35 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
         }
         if (atDefault) ImGui::EndDisabled();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
-            DolbyTooltip(atDefault ? "当前已是该场景推荐默认设置" : "恢复当前场景为推荐默认设置", dpiScale_);
+            DolbyTooltip(atDefault ? "当前已是该场景推荐默认设置" : "恢复当前场景为推荐默认设置（不影响已选耳机）", dpiScale_);
         }
         ImGui::PopFont();
+
+        // Global Headphone Optimization quick selector placed seamlessly to the left of [默认]
+        float hpBarW = 0.0f;
+        const float maxHpBarW = std::max(dp(140.0f), contentW - titleW - defW - dp(190.0f));
+        renderSoundstageHeadphoneQuickBar(padX + contentW - defW, topY + dp(4.0f), maxHpBarW, hpBarW);
+        rightClusterW = defW + hpBarW;
     }
+
+    ImGui::PushFont(fonts_.regular, 17.5f);
+    const ImVec2 winP0 = ImGui::GetWindowPos();
+    const ImVec2 pillPos(winP0.x + padX + titleW + dp(14.0f), winP0.y + topY + dp(6.0f));
+    const float maxPillTextW = std::max(dp(88.0f), contentW - titleW - rightClusterW - dp(56.0f));
+    const std::string rawModeTag = missingVirtualSink ? std::string("未检测到虚拟声卡")
+                        : (!enabled ? std::string("原声立体声直通")
+                        : (wsTakeover ? ("创意工坊接管中 · " + activeWorkshopTitle())
+                        : (isNative ? std::string("原生多声道直通")
+                        : (isHt ? std::string("家庭影院多声道")
+                        : (config_.params.engineMode == EngineMode::WideStage71OBR ? std::string("虚拟 7.1 环绕")
+                        : (config_.params.engineMode == EngineMode::EaryRef        ? std::string("虚拟 7.1 · Eary's Spatial Expander")
+                        : (config_.params.engineMode == EngineMode::VirtualStereo20 ? std::string("虚拟 2.0 音箱")
+                                                                                    : std::string("全景空间声场"))))))));
+    const std::string modeTag = TruncateUtf8ToWidth(rawModeTag, maxPillTextW);
+    const ImU32 pillCol = missingVirtualSink ? kColAmber
+                        : (!enabled ? kColTextSecondary : (wsTakeover ? kColViolet : (isNative ? kColGreen : kColCyan)));
+    DrawStatusPill(dl, pillPos, modeTag.c_str(), pillCol, dpiScale_);
+    ImGui::PopFont();
 
     // 2. Two-Column Balanced Body: Left 2.5D Interactive Dome (45%) | Right Scene Controls (55%)
     const float bodyY = compact ? dp(60.0f) : dp(72.0f);
@@ -903,7 +912,7 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
     }
     ImGui::SameLine();
     ImGui::SetCursorPosX(eqColX);
-    ImGui::TextColored(ImVec4(0.84f, 0.89f, 0.96f, 1.0f), "均衡器 (EQ)");
+    ImGui::TextColored(ImVec4(0.84f, 0.89f, 0.96f, 1.0f), "自定义均衡");
     ImGui::PopFont();
     ImGui::Dummy(ImVec2(0, dp(6)));
 
@@ -929,6 +938,7 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
     ImGui::SameLine(0, dp(12));
     ImGui::PushFont(fonts_.regular, 17.5f);
     if (DolbyOutlineButton("调整均衡器##go_eq", ImVec2(0, dp(34)), dpiScale_)) {
+        eqSubTab_ = 0;
         activePage_ = AppPage::Equalizer;
     }
     ImGui::PopFont();

@@ -24,8 +24,10 @@ public:
     float updateFromParams(const SpatialParams& params) noexcept;
 
     // Update coefficients from dedicated post-binaural 2ch Headphone Calibration EQ params.
-    // Preserves narrow high-Q AutoEq filters (>5 kHz) and resets SVF state on enable/count changes.
+    // Preserves authentic AutoEq Q without clamping HF driver-dip fills; supports explicit effectiveEnabled
+    // and snapPreamp (eliminates transient overshoot when crossfading an incoming calibration bank!).
     float updateFromHpCalParams(const SpatialParams& params) noexcept;
+    float updateFromHpCalParams(const SpatialParams& params, bool effectiveEnabled, bool snapPreamp = false) noexcept;
 
     // Process stereo or multichannel buffers in-place (zero RT allocations).
     void process(float* const* chBufs, int numCh, int numSamples) noexcept;

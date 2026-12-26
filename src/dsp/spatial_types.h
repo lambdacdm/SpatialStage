@@ -162,9 +162,11 @@ struct SpatialParams {
 
     // Dedicated post-binaural 2ch Headphone Hardware Calibration EQ (for AutoEq, default OFF; bypassed in Home Theater)
     bool hpCalEqEnabled = false;
-    float hpCalEqStrength = 1.0f;     // [0.0, 1.0] linear dB scaling
+    bool hpCalOnlyWhenSpatialOn = false; // Optional: pause headphone calibration when Spatial Surround is OFF
+    float hpCalEqStrength = 0.65f;       // [0.0, 1.0] linear dB scaling (default 65% natural tolerance)
     int hpCalPeqCount = 0;
     float hpCalPeqPreampDb = 0.0f;
+    uint32_t hpCalProfileEpoch = 0;      // Incremented on headphone/guardrail switch -> 10 ms clickless bank crossfade
     PeqBandSpec hpCalPeq[kMaxCustomPeqBands] = {};
 
     // Spatial Workshop (independent opt-in programmable 3D stage; default OFF -> 0.000e+00 bit-exact v1.1.0!)

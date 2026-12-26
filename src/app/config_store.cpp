@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -374,6 +375,41 @@ bool ConfigStore::saveToPath(const std::wstring& path, const AppConfig& cfg) {
         f << "wsParam" << i << "=" << p.workshopParams[static_cast<size_t>(i)] << "\n";
     }
 
+    // Global Headphone Optimization (AutoEq) preferences & validated active/raw PEQ bands
+    auto sanitizeLine = [](std::string s) {
+        for (char& ch : s) {
+            if (ch == '\r' || ch == '\n') ch = ' ';
+        }
+        return s;
+    };
+    f << "hpCalEqEnabled=" << (p.hpCalEqEnabled ? 1 : 0) << "\n";
+    f << "hpCalOnlyWhenSpatialOn=" << (p.hpCalOnlyWhenSpatialOn ? 1 : 0) << "\n";
+    f << "hpCalEqStrength=" << std::clamp(p.hpCalEqStrength, 0.0f, 1.0f) << "\n";
+    f << "hpCalTargetMode=" << std::clamp(cfg.hpCalTargetMode, 0, 1) << "\n";
+    f << "hpCalProtectSpatialHf=" << (cfg.hpCalProtectSpatialHf ? 1 : 0) << "\n";
+    f << "hpCalKeepSubBass=" << (cfg.hpCalKeepSubBass ? 1 : 0) << "\n";
+    f << "hpCalSelectedKey=" << sanitizeLine(cfg.hpCalSelectedKey) << "\n";
+    f << "hpCalSelectedName=" << sanitizeLine(cfg.hpCalSelectedName) << "\n";
+    f << "hpCalSelectedSource=" << sanitizeLine(cfg.hpCalSelectedSource) << "\n";
+    f << "hpCalCustomMode=" << (cfg.hpCalCustomMode ? 1 : 0) << "\n";
+    f << "hpCalCustomLabel=" << sanitizeLine(cfg.hpCalCustomLabel) << "\n";
+    f << "hpCalPeqPreampDb=" << (std::isfinite(p.hpCalPeqPreampDb) ? p.hpCalPeqPreampDb : 0.0f) << "\n";
+    const int nHp = std::clamp(p.hpCalPeqCount, 0, kMaxCustomPeqBands);
+    f << "hpCalPeqCount=" << nHp << "\n";
+    for (int i = 0; i < nHp; ++i) {
+        const auto& b = p.hpCalPeq[i];
+        f << "hpCalBand" << i << "=" << (b.enabled ? 1 : 0) << "," << b.type << ","
+          << b.freqHz << "," << b.gainDb << "," << b.q << "\n";
+    }
+    const int nRaw = std::clamp(cfg.hpCalCustomRawCount, 0, kMaxCustomPeqBands);
+    f << "hpCalCustomRawPreampDb=" << (std::isfinite(cfg.hpCalCustomRawPreampDb) ? cfg.hpCalCustomRawPreampDb : 0.0f) << "\n";
+    f << "hpCalCustomRawCount=" << nRaw << "\n";
+    for (int i = 0; i < nRaw; ++i) {
+        const auto& b = cfg.hpCalCustomRawPeq[static_cast<size_t>(i)];
+        f << "hpCalRawBand" << i << "=" << (b.enabled ? 1 : 0) << "," << b.type << ","
+          << b.freqHz << "," << b.gainDb << "," << b.q << "\n";
+    }
+
     // 8 Parallel Scene Slots (4 Blue 2.0 + 4 Green 5.1/7.1)
     for (int i = 0; i < static_cast<int>(SceneSlot::Count); ++i) {
         writeSceneProfile(f, "b" + std::to_string(i) + "_", cfg.blueScenes[static_cast<size_t>(i)]);
@@ -409,12 +445,27 @@ bool ConfigStore::loadFromPath(const std::wstring& path, AppConfig& cfg, bool pe
     bool legacyHasCustom = false;
 
     while (std::getline(f, line)) {
+        // Strip trailing CR so Notepad-edited CRLF config.ini files never corrupt string values
+        while (!line.empty() && line.back() == '\r') line.pop_back();
         const size_t eq = line.find('=');
         if (eq == std::string::npos) continue;
         const std::string k = line.substr(0, eq);
         const std::string v = line.substr(eq + 1);
         auto asInt = [&]() { return std::atoi(v.c_str()); };
         auto asFlt = [&]() { return static_cast<float>(std::atof(v.c_str())); };
+        auto parseBandCsv = [](const std::string& csv, PeqBandSpec& dst) -> bool {
+            int en = 0, ty = 0;
+            float fc = 0.0f, gn = 0.0f, qv = 0.0f;
+            if (std::sscanf(csv.c_str(), "%d,%d,%f,%f,%f", &en, &ty, &fc, &gn, &qv) != 5) return false;
+            if (!std::isfinite(fc) || !std::isfinite(gn) || !std::isfinite(qv)) return false;
+            if (fc < 10.0f || fc > 24000.0f || qv < 0.1f || qv > 25.0f || gn < -30.0f || gn > 30.0f) return false;
+            dst.enabled = (en != 0);
+            dst.type = std::clamp(ty, 0, 2);
+            dst.freqHz = fc;
+            dst.gainDb = gn;
+            dst.q = qv;
+            return true;
+        };
 
         if (k == "dspTuningVersion") dspTuningVersion = asInt();
         else if (k == "activeBlueScene") cfg.activeBlueScene = static_cast<SceneSlot>(std::clamp(asInt(), 0, 3));
@@ -459,6 +510,38 @@ bool ConfigStore::loadFromPath(const std::wstring& path, AppConfig& cfg, bool pe
                 p.workshopParams[idx] = val;
                 cfg.workshopSavedParams[idx] = val;
             }
+        }
+        else if (k == "hpCalEqEnabled") p.hpCalEqEnabled = (asInt() != 0);
+        else if (k == "hpCalOnlyWhenSpatialOn") p.hpCalOnlyWhenSpatialOn = (asInt() != 0);
+        else if (k == "hpCalEqStrength") {
+            const float s = asFlt();
+            if (std::isfinite(s)) p.hpCalEqStrength = std::clamp(s, 0.0f, 1.0f);
+        }
+        else if (k == "hpCalTargetMode") cfg.hpCalTargetMode = std::clamp(asInt(), 0, 1);
+        else if (k == "hpCalProtectSpatialHf") cfg.hpCalProtectSpatialHf = (asInt() != 0);
+        else if (k == "hpCalKeepSubBass") cfg.hpCalKeepSubBass = (asInt() != 0);
+        else if (k == "hpCalSelectedKey") cfg.hpCalSelectedKey = v;
+        else if (k == "hpCalSelectedName") cfg.hpCalSelectedName = v;
+        else if (k == "hpCalSelectedSource") cfg.hpCalSelectedSource = v;
+        else if (k == "hpCalCustomMode") cfg.hpCalCustomMode = (asInt() != 0);
+        else if (k == "hpCalCustomLabel") cfg.hpCalCustomLabel = v;
+        else if (k == "hpCalPeqPreampDb") {
+            const float pre = asFlt();
+            if (std::isfinite(pre)) p.hpCalPeqPreampDb = std::clamp(pre, -24.0f, 0.0f);
+        }
+        else if (k == "hpCalPeqCount") p.hpCalPeqCount = std::clamp(asInt(), 0, kMaxCustomPeqBands);
+        else if (k.rfind("hpCalBand", 0) == 0) {
+            const int idx = std::atoi(k.c_str() + 9);
+            if (idx >= 0 && idx < kMaxCustomPeqBands) parseBandCsv(v, p.hpCalPeq[idx]);
+        }
+        else if (k == "hpCalCustomRawPreampDb") {
+            const float pre = asFlt();
+            if (std::isfinite(pre)) cfg.hpCalCustomRawPreampDb = std::clamp(pre, -24.0f, 0.0f);
+        }
+        else if (k == "hpCalCustomRawCount") cfg.hpCalCustomRawCount = std::clamp(asInt(), 0, kMaxCustomPeqBands);
+        else if (k.rfind("hpCalRawBand", 0) == 0) {
+            const int idx = std::atoi(k.c_str() + 12);
+            if (idx >= 0 && idx < kMaxCustomPeqBands) parseBandCsv(v, cfg.hpCalCustomRawPeq[static_cast<size_t>(idx)]);
         }
         else if (k.size() > 3 && (k[0] == 'b' || k[0] == 'g') && k[1] >= '0' && k[1] <= '3' && k[2] == '_') {
             const size_t slotIdx = static_cast<size_t>(k[1] - '0');
@@ -564,14 +647,31 @@ bool ConfigStore::loadFromPath(const std::wstring& path, AppConfig& cfg, bool pe
     // to greenScenes within ~150ms if a 5.1/7.1 source is live!).
     applySceneProfile(cfg.params, cfg.blueScenes[static_cast<size_t>(cfg.activeBlueScene)]);
 
-    // Reload saved custom PEQ file if present
-    if (!cfg.customPeqPath.empty() && std::filesystem::exists(cfg.customPeqPath)) {
-        std::ifstream pf(cfg.customPeqPath);
-        if (pf) {
-            std::stringstream ss;
-            ss << pf.rdbuf();
-            EqBank::parseAutoEqText(ss.str(), p);
+    // Reload saved custom PEQ file if present (bounded <= 256 KB to prevent GUI startup freeze!)
+    if (!cfg.customPeqPath.empty()) {
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(cfg.customPeqPath, ec) &&
+            std::filesystem::file_size(cfg.customPeqPath, ec) <= 262144u && !ec) {
+            std::ifstream pf(cfg.customPeqPath);
+            if (pf) {
+                std::stringstream ss;
+                ss << pf.rdbuf();
+                EqBank::parseAutoEqText(ss.str(), p);
+            }
         }
+    }
+
+    // Enforce safe invariant: never show an active empty headphone calibration pill on boot
+    int validHpBands = 0;
+    for (int i = 0; i < std::clamp(p.hpCalPeqCount, 0, kMaxCustomPeqBands); ++i) {
+        const auto& b = p.hpCalPeq[i];
+        if (b.enabled && std::isfinite(b.freqHz) && b.freqHz >= 10.0f && std::isfinite(b.q) && b.q >= 0.1f) {
+            ++validHpBands;
+        }
+    }
+    if (validHpBands == 0 && cfg.hpCalSelectedKey.empty() && !cfg.hpCalCustomMode) {
+        p.hpCalEqEnabled = false;
+        p.hpCalPeqCount = 0;
     }
     cfg.launchAtLogin = isLaunchAtLoginEnabled();
     return true;

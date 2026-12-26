@@ -136,6 +136,7 @@ bool SpatialStageApp::initialize(HWND hwnd, HINSTANCE hInst, float dpiScale,
 #endif
     engine_.prepare(48000);
     initWorkshopUi();
+    initAutoEqUi();
     engine_.publishParams(config_.params);
 
     // Seed worker config mirrors before spawning controlThread_
@@ -161,8 +162,11 @@ bool SpatialStageApp::initialize(HWND hwnd, HINSTANCE hInst, float dpiScale,
         postControlTask([this]() { workerInitializeAudio(); });
     } else {
         // Pure UI smoke-test: never touch live WASAPI/AudioPolicyConfig/tray/config!
+        // Mark virtual sink present so smoke-test renders the real Soundstage & Equalizer pages!
         uiSnap_.audioInitialized = true;
         uiSnap_.probingDevices = false;
+        uiSnap_.preflight.hasVirtualSink = true;
+        uiSnap_.preflight.virtualSinkPassesAudio = true;
     }
 
     lastSessionPoll_ = std::chrono::steady_clock::now();
@@ -183,6 +187,7 @@ void SpatialStageApp::shutdown() {
     shutdownDone_ = true;
     detachShellUi();
     updateChecker_.shutdown();
+    autoEqStore_.shutdown();
 
     syncActiveParamsToCurrentScene();
     if (!smokeTestMode_ && configDirty_) {
@@ -700,7 +705,13 @@ void SpatialStageApp::toggleSpatialEnabled(bool showOsd) {
             }
             osd_.showToast(L"空间环绕声已启用", sub, true);
         } else {
-            osd_.showToast(L"空间环绕声已关闭", L"已切换为等响度原声立体声", false);
+            const bool hpStillOn = config_.params.hpCalEqEnabled &&
+                                   config_.params.hpCalPeqCount > 0 &&
+                                   config_.params.outputTarget == OutputTarget::Headphones &&
+                                   !config_.params.hpCalOnlyWhenSpatialOn;
+            osd_.showToast(L"空间环绕声已关闭",
+                           hpStillOn ? L"已切换为原声立体声 · 耳机优化仍开启" : L"已切换为等响度原声立体声",
+                           false);
         }
     }
 }
@@ -954,6 +965,7 @@ void SpatialStageApp::tickPeriodic(bool windowVisible) {
 
     // Run Blue <-> Green parallel state machine here so fullscreen 7.1 games auto-switch even when minimized to tray!
     updateBlueGreenStateMachine();
+    tickAutoEqOnlineStatus();
 
     // Drain worker-requested OSD toasts safely on the STA GUI thread that owns OsdWindow!
     {
@@ -1003,22 +1015,32 @@ void SpatialStageApp::tickPeriodic(bool windowVisible) {
 }
 
 bool SpatialStageApp::openPeqFileDialog() {
-    wchar_t fileBuf[MAX_PATH] = {};
+    std::wstring fileBuf(4096, L'\0');
     OPENFILENAMEW ofn{};
     ofn.lStructSize = sizeof(ofn);
     ofn.hwndOwner = hwnd_;
-    ofn.lpstrFilter = L"AutoEq / EqualizerAPO PEQ (*.txt)\0*.txt\0All Files (*.*)\0*.*\0";
-    ofn.lpstrFile = fileBuf;
-    ofn.nMaxFile = MAX_PATH;
-    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+    ofn.lpstrFilter = L"Equalizer APO / PEQ 配置 (*.txt)\0*.txt\0All Files (*.*)\0*.*\0";
+    ofn.lpstrFile = fileBuf.data();
+    ofn.nMaxFile = static_cast<DWORD>(fileBuf.size());
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
     if (!GetOpenFileNameW(&ofn)) return false;
 
-    std::ifstream pf(fileBuf);
+    const std::filesystem::path fpath(fileBuf.c_str());
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(fpath, ec)) return false;
+    const auto fsize = std::filesystem::file_size(fpath, ec);
+    if (ec || fsize == 0 || fsize > 262144u) return false;
+
+    std::ifstream pf(fpath, std::ios::binary);
     if (!pf) return false;
-    std::stringstream ss;
-    ss << pf.rdbuf();
-    if (EqBank::parseAutoEqText(ss.str(), config_.params) > 0) {
-        config_.customPeqPath = fileBuf;
+    std::string content(static_cast<size_t>(fsize), '\0');
+    pf.read(content.data(), static_cast<std::streamsize>(content.size()));
+    const auto got = pf.gcount();
+    if (got <= 0) return false;
+    content.resize(static_cast<size_t>(got));
+
+    if (EqBank::parseAutoEqText(content, config_.params) > 0) {
+        config_.customPeqPath = fileBuf.c_str();
         config_.params.useCustomPeq = true;
         config_.params.eqEnabled = true;
         pushParamsAndSave(true);

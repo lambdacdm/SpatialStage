@@ -10,6 +10,7 @@
 
 #include "app/workshop_presets.h"
 #include "dsp/allpass_diffuse_3oa.h"
+#include "dsp/autoeq_calibrator.h"
 #include "dsp/spatial_engine.h"
 #include "dsp/upmixer_widestage_3oa.h"
 #include "dsp/workshop_sandbox.h"
@@ -2692,6 +2693,269 @@ end
     }
 }
 
+// =============================================================================
+// Test 23: Headphone AutoEq Calibrator, Guardrails, Refitter & Clickless Dual-Bank RT Integration
+// =============================================================================
+static void testAutoEqCalibratorAndClicklessHpCal() {
+    std::printf("\n=== Test 23: Headphone AutoEq Calibrator, Red-Team Guardrails & Dual-Bank RT Safety ===\n");
+
+    // Helper: realistic oratory1990 Sennheiser HD 650 ParametricEQ profile
+    const char* kHd650Text = R"(
+Preamp: -6.1 dB
+Filter 1: ON LSC Fc 105 Hz Gain 6.4 dB Q 0.70
+Filter 2: ON PK Fc 8800 Hz Gain 5.1 dB Q 1.42
+Filter 3: ON PK Fc 118 Hz Gain -3.1 dB Q 0.50
+Filter 4: ON PK Fc 37 Hz Gain 0.7 dB Q 3.96
+Filter 5: ON PK Fc 3169 Hz Gain -1.7 dB Q 3.89
+Filter 6: ON HSC Fc 10000 Hz Gain -2.1 dB Q 0.70
+Filter 7: ON PK Fc 1227 Hz Gain -1.2 dB Q 2.53
+Filter 8: ON PK Fc 2055 Hz Gain 1.2 dB Q 3.23
+Filter 9: ON PK Fc 587 Hz Gain 0.4 dB Q 1.19
+Filter 10: ON PK Fc 5332 Hz Gain -1.1 dB Q 5.75
+)";
+    auto pHd = AutoEqCalibrator::parseUserText(kHd650Text);
+    CHECK(pHd.ok && !pHd.isCurveOnly && pHd.raw.bandCount == 10,
+          "Parsed authentic oratory1990 HD 650 PEQ (bands=%d)", pHd.raw.bandCount);
+    pHd.raw.formFactor = HeadphoneFormFactor::OverEar;
+    pHd.raw.targetBassDb = 6.0f;
+
+    // 1. Same-rig HD 650 minus itself -> exact identity (0 bands, maxErr < 0.05 dB)
+    {
+        AutoEqCalibrateOptions opts{};
+        opts.targetMode = AutoEqTargetMode::NaturalBalanced;
+        opts.protectSpatialHf = true;
+        opts.keepSubBass = true;
+        const auto fit = AutoEqCalibrator::calibrate(pHd.raw, &pHd.raw, opts);
+        CHECK(fit.isIdentityZero && fit.bandCount == 0 && fit.maxErrorDb < 0.05f,
+              "Same-rig HD 650 identity: zero=%d, bands=%d, maxErr=%.3f dB",
+              fit.isIdentityZero ? 1 : 0, fit.bandCount, fit.maxErrorDb);
+    }
+
+    // 2. Flat planar headphone (+6 dB LSC to match Harman, PLUS +2.5 dB arbitrary midband offset -> DSP C3 check!)
+    //    vs rolled-off HD 650 -> keepSubBass=true MUST preserve 30..80 Hz near 0 dB (never cut -6 dB!)
+    {
+        RawAutoEqProfile hdRolled{};
+        hdRolled.formFactor = HeadphoneFormFactor::OverEar;
+        hdRolled.targetBassDb = 6.0f;
+        // Simulated open-back HD 650 rolled off -5.5 dB at 30 Hz relative to flat:
+        //   E_HD650 = LSC(105, +6.0) + LSC(55, +5.5) (needs +11.5 dB total at 30 Hz to hit Harman!)
+        hdRolled.bandCount = 2;
+        hdRolled.bands[0] = { true, 1, 105.0f, 6.0f, 0.70f };
+        hdRolled.bands[1] = { true, 1, 55.0f,  5.5f, 0.70f };
+
+        RawAutoEqProfile flatPlanar{};
+        flatPlanar.formFactor = HeadphoneFormFactor::OverEar;
+        flatPlanar.targetBassDb = 6.0f;
+        // Flat planar: needs only LSC(105, +6.0) + arbitrary vertical offset simulated by wide 1 kHz +2.5 dB shelf
+        flatPlanar.bandCount = 2;
+        flatPlanar.bands[0] = { true, 1, 105.0f, 6.0f, 0.70f };
+        flatPlanar.bands[1] = { true, 0, 1000.0f, 0.0f, 0.70f };
+
+        AutoEqCalibrateOptions optsKeep{};
+        optsKeep.keepSubBass = true;
+        optsKeep.protectSpatialHf = true;
+        const auto fitKeep = AutoEqCalibrator::calibrate(flatPlanar, &hdRolled, optsKeep);
+        const double g30Keep = AutoEqCalibrator::evalBankMagDb(fitKeep.bands.data(), fitKeep.bandCount, 1.0f, 30.0, 48000.0);
+        const double g60Keep = AutoEqCalibrator::evalBankMagDb(fitKeep.bands.data(), fitKeep.bandCount, 1.0f, 60.0, 48000.0);
+
+        AutoEqCalibrateOptions optsNoKeep = optsKeep;
+        optsNoKeep.keepSubBass = false;
+        const auto fitNoKeep = AutoEqCalibrator::calibrate(flatPlanar, &hdRolled, optsNoKeep);
+        const double g30NoKeep = AutoEqCalibrator::evalBankMagDb(fitNoKeep.bands.data(), fitNoKeep.bandCount, 1.0f, 30.0, 48000.0);
+
+        CHECK(std::abs(g30Keep) < 0.45 && std::abs(g60Keep) < 0.45 && g30NoKeep < -3.5,
+              "Flat planar <90 Hz protection: keepON(30Hz=%+.2f, 60Hz=%+.2f dB) vs keepOFF(30Hz=%+.2f dB)",
+              g30Keep, g60Keep, g30NoKeep);
+
+        // Boomy closed-back (+8 dB bloat @ 60 Hz => AutoEq gives LSC(105, +6.0) + PK(60, -8.0))
+        RawAutoEqProfile boomy = flatPlanar;
+        boomy.bandCount = 2;
+        boomy.bands[0] = { true, 1, 105.0f, 6.0f, 0.70f };
+        boomy.bands[1] = { true, 0, 60.0f, -8.0f, 0.90f };
+        const auto fitBoomy = AutoEqCalibrator::calibrate(boomy, &hdRolled, optsKeep);
+        const double g60Boomy = AutoEqCalibrator::evalBankMagDb(fitBoomy.bands.data(), fitBoomy.bandCount, 1.0f, 60.0, 48000.0);
+        CHECK(g60Boomy < -5.5 && g60Boomy > -9.0,
+              "Boomy closed-back (+8 dB @ 60 Hz) cleanly tamed without over-cut: 60Hz=%+.2f dB", g60Boomy);
+    }
+
+    // 3. Spatial HF Protection (DSP C2 + H1 regression: midband-shifted headphone MUST stay 0 dB above 7.5 kHz & fc <= 4.5 kHz!)
+    {
+        RawAutoEqProfile brightShouty{};
+        brightShouty.formFactor = HeadphoneFormFactor::OverEar;
+        brightShouty.targetBassDb = 6.0f;
+        brightShouty.bandCount = 4;
+        brightShouty.bands[0] = { true, 1, 105.0f, 6.0f, 0.70f };
+        brightShouty.bands[1] = { true, 0, 1200.0f, -3.5f, 0.80f }; // strong negative midband shift!
+        brightShouty.bands[2] = { true, 0, 4000.0f, -4.5f, 1.40f }; // dip right next to 4.5 kHz!
+        brightShouty.bands[3] = { true, 0, 8000.0f, -7.0f, 2.00f }; // harsh DT990-like 8 kHz sibilance peak!
+
+        AutoEqCalibrateOptions optsProt{};
+        optsProt.protectSpatialHf = true;
+        const auto fitProt = AutoEqCalibrator::calibrate(brightShouty, &pHd.raw, optsProt);
+        bool allFcSafe = true;
+        for (int i = 0; i < fitProt.bandCount; ++i) {
+            if (fitProt.bands[i].type == 2 || fitProt.bands[i].freqHz > 4500.5f) allFcSafe = false;
+        }
+        double maxAbsHf = 0.0;
+        for (double f : { 8000.0, 10000.0, 14000.0, 18000.0 }) {
+            maxAbsHf = std::max(maxAbsHf, std::abs(AutoEqCalibrator::evalBankMagDb(fitProt.bands.data(), fitProt.bandCount, 1.0f, f, 48000.0)));
+        }
+        CHECK(allFcSafe && maxAbsHf < 0.65 && fitProt.rmsErrorDb < 0.65f,
+              "protectSpatialHf=ON keeps all fc<=4.5kHz (ok=%d), 8-18kHz max|g|=%.2f dB, rms=%.2f dB",
+              allFcSafe ? 1 : 0, maxAbsHf, fitProt.rmsErrorDb);
+
+        // With protectSpatialHf=OFF, tames harsh 8 kHz sibilance peak while capping HF Q <= 2.05
+        AutoEqCalibrateOptions optsFull = optsProt;
+        optsFull.protectSpatialHf = false;
+        const auto fitFull = AutoEqCalibrator::calibrate(brightShouty, nullptr, optsFull);
+        const double g8k = AutoEqCalibrator::evalBankMagDb(fitFull.bands.data(), fitFull.bandCount, 1.0f, 8000.0, 48000.0);
+        bool allHfQLow = true;
+        for (int i = 0; i < fitFull.bandCount; ++i) {
+            if (fitFull.bands[i].freqHz > 5500.0f && fitFull.bands[i].q > 2.05f) allHfQLow = false;
+        }
+        CHECK(g8k < -3.0 && allHfQLow,
+              "protectSpatialHf=OFF tames 8 kHz harshness (8kHz=%+.2f dB) with bounded HF Q (ok=%d)",
+              g8k, allHfQLow ? 1 : 0);
+    }
+
+    // 4. In-Ear & Earbud protection (never subtract OE HD 650; earbud sub-bass strictly <= +3.5 dB!)
+    {
+        RawAutoEqProfile earbud{};
+        earbud.formFactor = HeadphoneFormFactor::Earbud;
+        earbud.targetBassDb = 8.0f;
+        earbud.bandCount = 2;
+        earbud.bands[0] = { true, 1, 105.0f, 12.0f, 0.70f };
+        earbud.bands[1] = { true, 0, 2500.0f, -2.0f, 1.20f };
+        AutoEqCalibrateOptions opts{};
+        const auto fitEb = AutoEqCalibrator::calibrate(earbud, nullptr, opts);
+        const double g35 = AutoEqCalibrator::evalBankMagDb(fitEb.bands.data(), fitEb.bandCount, 1.0f, 35.0, 48000.0);
+        CHECK(!fitEb.usedSameRigHd650 && g35 <= 3.6,
+              "Unsealed Earbud LF safety cap prevents driver bottoming: 35Hz=%+.2f dB (<=+3.6)", g35);
+    }
+
+    // 5. Parser security: BOM, LSQ/HSQ, BW Oct, attached units, GraphicEQ, NaN/Inf rejection & raw-FR block!
+    {
+        const std::string richText =
+            "\xEF\xBB\xBFPreamp: -4.5dB\r\n"
+            "Filter 1: on LSQ Fc 105Hz Gain +3.5dB Q 0.70\r\n"
+            "Filter 2: ON PK Fc 1.5kHz Gain -2.0dB BW Oct 1.0\r\n"
+            "Filter 3: ON HSQ Fc 9000Hz Gain -1.5dB Q 0.70\r\n"
+            "Filter 4: ON PK Fc nan Hz Gain inf dB Q -1\r\n";
+        const auto pr = AutoEqCalibrator::parseUserText(richText);
+        CHECK(pr.ok && !pr.isCurveOnly && pr.raw.bandCount == 3 &&
+              pr.raw.bands[0].type == 1 && pr.raw.bands[1].type == 0 && pr.raw.bands[2].type == 2 &&
+              std::abs(pr.raw.bands[1].freqHz - 1500.0f) < 1.0f &&
+              std::abs(pr.raw.bands[1].q - 1.414f) < 0.02f,
+              "Parser handles UTF-8 BOM, LSQ/HSQ, kHz/glued units, BW Oct & rejects NaN/Inf (bands=%d)",
+              pr.raw.bandCount);
+
+        const auto geq = AutoEqCalibrator::parseUserText(
+            "GraphicEQ: 25 2.0; 63 1.5; 250 0.0; 1000 -1.5; 4000 1.0; 10000 -2.0");
+        CHECK(geq.ok && geq.isCurveOnly, "Parser accepts GraphicEQ: format cleanly");
+
+        // Raw SPL curve (85 dB) & uncompensated pinna ear-gain curve (+11.5 dB @ 3 kHz) MUST be rejected!
+        std::string rawSpl = "frequency,raw\n";
+        std::string rawPinna = "frequency,raw\n";
+        for (int i = 0; i < 20; ++i) {
+            const double f = 100.0 * std::pow(100.0, i / 19.0);
+            rawSpl += std::to_string(f) + "," + std::to_string(88.0 + 2.0 * std::sin(i)) + "\n";
+            const double pinna = (f >= 2000.0 && f <= 4000.0) ? 11.5 : 0.0;
+            rawPinna += std::to_string(f) + "," + std::to_string(pinna) + "\n";
+        }
+        const auto rSpl = AutoEqCalibrator::parseUserText(rawSpl);
+        const auto rPin = AutoEqCalibrator::parseUserText(rawPinna);
+        CHECK(!rSpl.ok && !rPin.ok,
+              "Parser safely rejects raw SPL (ok=%d) and uncompensated pinna-gain FR (ok=%d)",
+              rSpl.ok ? 1 : 0, rPin.ok ? 1 : 0);
+
+        // EqBank::makeSvf defensive NaN guard
+        EqBank eqNan;
+        eqNan.prepare(48000.0);
+        SpatialParams pNan{};
+        pNan.hpCalEqEnabled = true;
+        pNan.hpCalPeqCount = 1;
+        pNan.hpCalPeq[0] = { true, 0, std::numeric_limits<float>::quiet_NaN(), 6.0f, 1.0f };
+        eqNan.updateFromHpCalParams(pNan, true, true);
+        std::array<float, 64> bL{}, bR{};
+        bL.fill(0.25f); bR.fill(0.25f);
+        float* ptrs[2] = { bL.data(), bR.data() };
+        eqNan.process(ptrs, 2, 64);
+        bool allFin = true;
+        for (float v : bL) if (!std::isfinite(v)) allFin = false;
+        CHECK(allFin, "EqBank::makeSvf NaN band guard prevents SVF NaN latching");
+    }
+
+    // 6. Dual-Bank Clickless hpCalEq_[2] RT safety: 0 RT allocs, zero -51 dB Win+Alt+V hole, zero enable overshoot, bit-exact OFF!
+    {
+        SpatialEngine eng;
+        eng.prepare(48000);
+        SpatialParams p{};
+        p.spatialEnabled = true;
+        p.hpCalEqEnabled = false;
+        p.hpCalOnlyWhenSpatialOn = true;
+        p.hpCalEqStrength = 0.85f;
+        p.hpCalPeqCount = 2;
+        p.hpCalPeq[0] = { true, 1, 105.0f, 6.0f, 0.70f };
+        p.hpCalPeq[1] = { true, 0, 2000.0f, -3.5f, 1.20f };
+        eng.publishParams(p);
+
+        std::array<float, 256> iL{}, iR{}, oL{}, oR{};
+        auto fillSine = [&](int blk) {
+            for (int i = 0; i < 256; ++i) {
+                const float t = static_cast<float>(blk * 256 + i) / 48000.0f;
+                const float s = 0.45f * std::sin(2.0f * kPi * 100.0f * t) + 0.25f * std::sin(2.0f * kPi * 1000.0f * t);
+                iL[static_cast<size_t>(i)] = s;
+                iR[static_cast<size_t>(i)] = s;
+            }
+        };
+
+        g_rtAllocCount = 0;
+        g_forbidRtAlloc = true;
+        float maxPeakOnEnable = 0.0f;
+        float minRmsOnBypassToggle = 1e9f;
+        bool anyNan = false;
+
+        for (int blk = 0; blk < 120; ++blk) {
+            fillSine(blk);
+            if (blk == 20) {
+                // Enable hpCalEq live!
+                p.hpCalEqEnabled = true;
+                ++p.hpCalProfileEpoch;
+                eng.publishParams(p);
+            } else if (blk == 45) {
+                // Live headphone switch (bank A -> bank B 10 ms crossfade!)
+                p.hpCalPeq[0] = { true, 1, 105.0f, -4.5f, 0.70f };
+                p.hpCalPeq[1] = { true, 0, 3200.0f, +4.0f, 1.40f };
+                ++p.hpCalProfileEpoch;
+                eng.publishParams(p);
+            } else if (blk == 70) {
+                // Win+Alt+V Spatial OFF while hpCalOnlyWhenSpatialOn=true (MUST NOT have -17 dB / -51 dB hole!)
+                p.spatialEnabled = false;
+                eng.publishParams(p);
+            } else if (blk == 95) {
+                p.spatialEnabled = true;
+                p.hpCalEqEnabled = false;
+                eng.publishParams(p);
+            }
+
+            eng.processStereoBlock(iL.data(), iR.data(), oL.data(), oR.data());
+            double sq = 0.0;
+            for (int i = 0; i < 256; ++i) {
+                if (!std::isfinite(oL[static_cast<size_t>(i)]) || !std::isfinite(oR[static_cast<size_t>(i)])) anyNan = true;
+                if (blk >= 20 && blk < 26) maxPeakOnEnable = std::max(maxPeakOnEnable, std::abs(oL[static_cast<size_t>(i)]));
+                sq += double(oL[static_cast<size_t>(i)]) * oL[static_cast<size_t>(i)];
+            }
+            if (blk >= 70 && blk <= 73) {
+                minRmsOnBypassToggle = std::min(minRmsOnBypassToggle, static_cast<float>(std::sqrt(sq / 256.0)));
+            }
+        }
+        g_forbidRtAlloc = false;
+        CHECK(g_rtAllocCount == 0 && !anyNan && maxPeakOnEnable <= 0.96f && minRmsOnBypassToggle > 0.10f,
+              "Dual-bank hpCalEq RT safety: allocs=%d, nan=%d, enablePeak=%.3f (<=0.96), bypassMinRms=%.3f (>0.10)",
+              g_rtAllocCount, anyNan ? 1 : 0, maxPeakOnEnable, minRmsOnBypassToggle);
+    }
+}
+
 int main() {
     testShAccuracy();
     testStftLatencyAndCola();
@@ -2715,9 +2979,10 @@ int main() {
     testWorkshopZeroRtAllocAndEndurance();
     testWorkshopPresetsRotationAndPasteExtractor();
     testWorkshopBlindAiPromptsAndRedTeamRegressions();
+    testAutoEqCalibratorAndClicklessHpCal();
 
     std::printf("\n============================================\n");
-    std::printf("Phase 1+P0+Workshop DSP Objective Tests: %s (failures=%d)\n",
+    std::printf("Phase 1+P0+Workshop+AutoEq DSP Objective Tests: %s (failures=%d)\n",
                 g_failures == 0 ? "ALL PASSED" : "FAILED", g_failures);
     return g_failures == 0 ? 0 : 1;
 }

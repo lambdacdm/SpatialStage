@@ -14,6 +14,7 @@
 #include <thread>
 #include <vector>
 
+#include "app/autoeq_store.h"
 #include "app/config_store.h"
 #include "app/osd_window.h"
 #include "app/tray_and_hotkey.h"
@@ -154,6 +155,8 @@ public:
     bool wantsExit() const noexcept { return wantsExit_; }
     void requestExit() noexcept { wantsExit_ = true; }
     void setActivePage(AppPage page) noexcept { activePage_ = page; }
+    void setEqSubTab(int tab) noexcept { eqSubTab_ = std::clamp(tab, 0, 1); }
+    void smokeSelectHeadphoneByQuery(std::string_view query);
 
 private:
     static std::wstring toLowerW(std::wstring s);
@@ -215,6 +218,19 @@ private:
     bool drawSpatialRadar(float width, float height);
     void drawWorkshopDome(float width, float height);
     void drawCombinedEqPlot(float width, float height);
+    void drawHpCalEqPlot(float width, float height);
+
+    // Headphone Optimization (AutoEq) UI helpers (implemented in gui_autoeq_page.cpp)
+    void initAutoEqUi();
+    void tickAutoEqOnlineStatus();
+    void setHpCalToast(const std::string& msg, ImU32 col);
+    void selectHeadphoneCatalogItem(const AutoEqCatalogItem& item, bool autoEnable);
+    void applySelectedHeadphoneCalibration(bool autoEnable, bool saveToDisk);
+    bool applyCustomHpCalText(std::string_view text, const std::string& label);
+    bool openHpCalFileDialog();
+    void renderSoundstageHeadphoneQuickBar(float rightEdgeX, float topY, float maxBarW, float& outUsedW);
+    void renderEqualizerHeadphoneSubPage(float width, float height, float padX, float contentW,
+                                         float topY, float subTabRightX);
 
     // Spatial Workshop UI helpers (implemented in gui_workshop_page.cpp)
     void initWorkshopUi();
@@ -244,7 +260,35 @@ private:
     char ambInputBuf_[16] = "100";
     int capsuleEpoch_ = 0;
     int appsSubTab_ = 0;
+    int eqSubTab_ = 0; // 0 = 自定义均衡, 1 = 耳机优化 (AutoEq)
     EngineMode preferred71Engine_ = EngineMode::WideStage71OBR;
+
+    // Headphone Optimization (AutoEq) UI state & offline/online store
+    AutoEqStore autoEqStore_;
+    struct AutoEqUiState {
+        std::array<char, 128> popupQueryBuf{};
+        std::array<char, 128> pageQueryBuf{};
+        int formFilter = 0; // 0 = 全部, 1 = 头戴, 2 = 入耳
+        bool popupSearchDirty = true;
+        bool pageSearchDirty = true;
+        bool resetPopupScroll = false;
+        bool resetPageScroll = false;
+        int popupClosedFrame = -10;
+        std::vector<AutoEqCatalogItem> popupResults;
+        std::vector<AutoEqCatalogItem> pageResults;
+
+        HeadphoneFormFactor activeFormFactor = HeadphoneFormFactor::OverEar;
+        bool activeHasSameRigHd650 = false;
+
+        bool cloudSyncedOnce = false;
+        uint64_t pendingCloudGen = 0;
+        uint64_t lastHandledProfileGen = 0;
+        AutoEqNetStatus lastNetStatus{};
+
+        std::string toastText;
+        ImU32 toastCol = 0;
+        float toastTimerSec = 0.0f;
+    } hpUi_{};
 
     // Spatial Workshop UI state (completely isolated from standard 4-scene controls)
     struct WorkshopUiState {
