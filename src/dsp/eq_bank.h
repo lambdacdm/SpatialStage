@@ -17,7 +17,7 @@ public:
     static constexpr int kMaxSections = 18; // 10 graphic (or 16 custom) + 2 macro shelves
     static constexpr int kLoudnessGridPoints = 128;
 
-    EqBank() noexcept { initLoudnessGrid(); }
+    EqBank() noexcept = default;
 
     void prepare(double sampleRate);
     void reset() noexcept;
@@ -42,11 +42,9 @@ public:
     // Evaluate combined magnitude response (dB) at `freqHz` for UI plotting.
     float evalMagnitudeDb(float freqHz) const noexcept;
 
-    // Pure-CPU deterministic helpers so UI plots report exact RT equal-loudness & user preamp even when idle!
+    // Pure-CPU deterministic helper so UI plots report exact RT equal-loudness & user preamp even when idle!
     static void computeHpCalPreampBreakdown(const SpatialParams& params, double sampleRate,
                                             float& outAutoLoudnessDb, float& outTotalPreampDb) noexcept;
-    static void computeCustomEqPreampBreakdown(const SpatialParams& params, double sampleRate,
-                                               float& outAutoPeakDb, float& outTotalPreampDb) noexcept;
 
     float lastAutoBasePreampDb() const noexcept { return autoBasePreampDb_; }
     float lastTotalPreampDb() const noexcept { return autoPreampDb_; }
@@ -81,9 +79,24 @@ private:
         void reset() noexcept { ic1eq = ic2eq = 0.0; }
     };
 
-    void initLoudnessGrid() noexcept;
+    struct LoudnessGrid {
+        std::array<double, kLoudnessGridPoints> tanHalf{};
+        std::array<double, kLoudnessGridPoints> weights{};
+    };
+
+    static LoudnessGrid buildLoudnessGrid(double sampleRate) noexcept;
+    static const LoudnessGrid* getLoudnessGrid(double sampleRate, LoudnessGrid& stackFallback) noexcept;
+    static void makeSvfStatic(SvfCoeffs& c, int type, float freqHz, float gainDb, float q,
+                              double sampleRate, bool snap) noexcept;
+    static double evalSectionsMagSqAtTanHalf(const SvfCoeffs* sections, int numSections,
+                                             double tanHalf) noexcept;
+    static void evalHpCalLoudnessPreamp(const SvfCoeffs* sections, int numSections, bool anyActive,
+                                        double sampleRate, float userPreampDb,
+                                        float& outBaseDb, float& outTotalDb) noexcept;
+
     void makeSvf(SvfCoeffs& c, int type, float freqHz, float gainDb, float q, bool snap) const noexcept;
     void makeSvfUnityTarget(SvfCoeffs& c, bool snap) const noexcept;
+    void rebuildActiveList() noexcept;
     double evalMagSqAtTanHalf(double tanHalf) const noexcept;
     void computeAutoPreamp(float userPreampDb) noexcept;
     void computeHpCalLoudnessPreamp(float userPreampDb) noexcept;
@@ -93,18 +106,19 @@ private:
     bool anyActive_ = false;
     bool anyRunning_ = false;
     bool allSettled_ = true;
+    bool preampSettled_ = true;
     int numActive_ = 0;
+    int activeCount_ = 0;
     float autoPreampGain_ = 1.0f;
     float autoPreampDb_ = 0.0f;      // Total net preamp (base auto + user manual Preamp)
     float autoBasePreampDb_ = 0.0f;  // Pure automatic component (peak headroom or equal-loudness)
     float smoothPreamp_ = 1.0f;
     float preampAlpha_ = 0.00208f;
-    double coeffAlpha_ = 0.00208;    // 10 ms coefficient glide for clickless Pro-Q drag
+    double coeffAlpha_ = 0.00208;    // 8 ms coefficient glide for clickless Pro-Q drag
     uint64_t lastParamHash_ = 0;
     bool hashValid_ = false;
 
-    std::array<double, kLoudnessGridPoints> loudnessTanHalf_{};
-    std::array<double, kLoudnessGridPoints> loudnessWeights_{};
+    std::array<int, kMaxSections> activeList_{};
     std::array<SvfCoeffs, kMaxSections> sections_{};
     std::array<std::array<SvfState, kMaxSections>, 8> state_{};
 };

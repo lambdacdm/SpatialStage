@@ -310,10 +310,19 @@ void SpatialEngine::applyUnifiedEq(float* const* chBufs, int numCh,
     lastHpCalEffectiveOn_ = effectiveHpCalOn;
     meters_.hpCalAutoPreampDb.store(effectiveHpCalOn ? hpCalPreampDb : 0.0f, std::memory_order_relaxed);
 
-    // Fast path: if active bank is flat 0 dB & 0 dB preamp (e.g. starter 10-band all zeros), skip memcpy round-trip!
-    if (effectiveHpCalOn && hpCalSwapFade_ == 0 && hpCalWetMix_ == 1.0f &&
-        hpCalEq_[hpCalActiveBank_].isBitExactBypassed()) {
-        return;
+    // Fast path: steady-state in-place processing directly on chBufs (0 memcpy round-trips!).
+    // Also skips cleanly on flat 0 dB EQ via EqBank::process early return.
+    if (effectiveHpCalOn && hpCalSwapFade_ == 0 && hpCalWetMix_ == 1.0f) {
+        bool aliased = false;
+        for (int a = 0; a < eqCh && !aliased; ++a) {
+            for (int b = a + 1; b < eqCh; ++b) {
+                if (chBufs[a] == chBufs[b]) { aliased = true; break; }
+            }
+        }
+        if (!aliased) {
+            hpCalEq_[hpCalActiveBank_].process(chBufs, eqCh, kBlockSize);
+            return;
+        }
     }
 
     for (int c = 0; c < eqCh; ++c) {
@@ -529,10 +538,12 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
         return;
     }
 
-    // 3. Graphic EQ / Custom PEQ (default OFF for HD 490 Pro)
-    const float eqPreampDb = eq_.updateFromParams(p);
-    meters_.eqAutoPreampDb.store(eqPreampDb, std::memory_order_relaxed);
-    eq_.process(workInPtrs_.data(), detectedNativeSurround_ ? nIn : 2, kBlockSize);
+    // 3. Graphic EQ / Custom PEQ (fast-skipped when OFF and settled to unity -> 0 FNV-1a hashing!)
+    if (p.eqEnabled || !eq_.isBitExactBypassed()) {
+        const float eqPreampDb = eq_.updateFromParams(p);
+        meters_.eqAutoPreampDb.store(eqPreampDb, std::memory_order_relaxed);
+        eq_.process(workInPtrs_.data(), detectedNativeSurround_ ? nIn : 2, kBlockSize);
+    }
 
     // Save pre-OBR dry stereo for (a) Volume Leveler silence sidechain gate and (b) delay-matched Win+Alt+V Bypass.
     // For native 5.1/7.1 inputs, perform ITU-R BS.775 downmix so C/SL/SR/RL/RR/LFE are NEVER dropped on Bypass!

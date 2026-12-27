@@ -1,6 +1,5 @@
 #include "app/gui_app.h"
 
-#include <commdlg.h>
 #include <roapi.h>
 #include <shellapi.h>
 
@@ -12,8 +11,8 @@
 #include <fstream>
 #include <sstream>
 
+#include "app/ui_typography.h"
 #include "app/ui_widgets.h"
-#include "dsp/eq_bank.h"
 #include "imgui.h"
 
 namespace spatial {
@@ -1031,42 +1030,8 @@ void SpatialStageApp::tickPeriodic(bool windowVisible) {
     }
 }
 
-bool SpatialStageApp::openPeqFileDialog() {
-    std::wstring fileBuf(4096, L'\0');
-    OPENFILENAMEW ofn{};
-    ofn.lStructSize = sizeof(ofn);
-    ofn.hwndOwner = hwnd_;
-    ofn.lpstrFilter = L"Equalizer APO / PEQ 配置 (*.txt)\0*.txt\0All Files (*.*)\0*.*\0";
-    ofn.lpstrFile = fileBuf.data();
-    ofn.nMaxFile = static_cast<DWORD>(fileBuf.size());
-    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
-    if (!GetOpenFileNameW(&ofn)) return false;
-
-    const std::filesystem::path fpath(fileBuf.c_str());
-    std::error_code ec;
-    if (!std::filesystem::is_regular_file(fpath, ec)) return false;
-    const auto fsize = std::filesystem::file_size(fpath, ec);
-    if (ec || fsize == 0 || fsize > 262144u) return false;
-
-    std::ifstream pf(fpath, std::ios::binary);
-    if (!pf) return false;
-    std::string content(static_cast<size_t>(fsize), '\0');
-    pf.read(content.data(), static_cast<std::streamsize>(content.size()));
-    const auto got = pf.gcount();
-    if (got <= 0) return false;
-    content.resize(static_cast<size_t>(got));
-
-    if (EqBank::parseAutoEqText(content, config_.params) > 0) {
-        config_.customPeqPath = fileBuf.c_str();
-        config_.params.useCustomPeq = true;
-        config_.params.eqEnabled = true;
-        pushParamsAndSave(true);
-        return true;
-    }
-    return false;
-}
-
-// TOP HEADER BAR (DOLBY-SYMMETRIC: LOGO + 5 CLEAN TABS, NO REDUNDANT GEAR!)
+// =============================================================================
+// TOP HEADER BAR (DOLBY-SYMMETRIC: LOGO + 6 CLEAN TABS, UNIFIED 22PT BOLD!)
 // =============================================================================
 void SpatialStageApp::renderTopHeader() {
     const float h = dp(56.0f);
@@ -1079,19 +1044,19 @@ void SpatialStageApp::renderTopHeader() {
 
     const float cy = winP0.y + h * 0.5f;
     DrawVectorIcon(dl, VectorIcon::Logo, ImVec2(winP0.x + dp(34), cy), dp(13.0f), kColCyan, dpiScale_);
-    ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, 23.0f);
+    ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, typo::kBrandTitle);
     const ImVec2 brandTs = ImGui::CalcTextSize("SpatialStage");
     dl->AddText(ImVec2(winP0.x + dp(56), cy - brandTs.y * 0.5f), kColTextPrimary, "SpatialStage");
     ImGui::PopFont();
 
-    const float rightClusterW = dp(24.0f);
+    const float rightClusterW = dp(20.0f);
     const char* tabLabels[6] = { "空间声场", "均衡器", "应用", "创意工坊", "高级调音", "设置" };
-    ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, 21.0f);
+    ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, typo::kNavPrimary);
     float pureTabsW = 0.0f;
-    for (int i = 0; i < 6; ++i) pureTabsW += ImGui::CalcTextSize(tabLabels[i]).x + dp(18.0f);
-    const float minTabStart = dp(220.0f);
+    for (int i = 0; i < 6; ++i) pureTabsW += ImGui::CalcTextSize(tabLabels[i]).x + dp(20.0f);
+    const float minTabStart = dp(216.0f);
     const float availForTabs = std::max(dp(420.0f), winW - minTabStart - rightClusterW - dp(12.0f));
-    const float tabGap = std::clamp((availForTabs - pureTabsW) / 5.0f, dp(8.0f), dp(18.0f));
+    const float tabGap = std::clamp((availForTabs - pureTabsW) / 5.0f, dp(6.0f), dp(18.0f));
     const float totalTabsW = pureTabsW + tabGap * 5.0f;
 
     const float maxTabEnd = std::max(minTabStart + totalTabsW, winW - rightClusterW - dp(12.0f));
@@ -1201,7 +1166,7 @@ void SpatialStageApp::renderOutputModeRibbon() {
         dl->AddRectFilled(leftP0, leftP1, IM_COL32(255, 255, 255, 16), r, ImDrawFlags_RoundCornersLeft);
     }
 
-    ImGui::PushFont(isHp && fonts_.bold ? fonts_.bold : fonts_.regular, isHp ? 20.5f : 19.5f);
+    ImGui::PushFont(isHp && fonts_.bold ? fonts_.bold : fonts_.regular, isHp ? typo::kSectionHeader : typo::kControl);
     const char* hpLbl = "耳机空间音效";
     const ImVec2 hpTs = ImGui::CalcTextSize(hpLbl);
     const float hpIconR = dp(9.5f);
@@ -1257,14 +1222,14 @@ void SpatialStageApp::renderOutputModeRibbon() {
 
     const char* htLbl = canHt ? "家庭影院（多声道音箱）" : "家庭影院";
     const char* htSub = canHt ? nullptr : "未接入多声道音箱";
-    ImGui::PushFont(htActive && fonts_.bold ? fonts_.bold : fonts_.regular, htActive ? 20.5f : 19.5f);
+    ImGui::PushFont(htActive && fonts_.bold ? fonts_.bold : fonts_.regular, htActive ? typo::kSectionHeader : typo::kControl);
     const ImVec2 htTs = ImGui::CalcTextSize(htLbl);
     ImGui::PopFont();
 
     float subPillW = 0.0f, subPillH = 0.0f;
     ImVec2 subTs(0, 0);
     if (htSub) {
-        ImGui::PushFont(fonts_.regular, 18.0f);
+        ImGui::PushFont(fonts_.regular, typo::kCaption);
         subTs = ImGui::CalcTextSize(htSub);
         subPillW = subTs.x + dp(16.0f);
         subPillH = subTs.y + dp(5.0f);
@@ -1285,14 +1250,14 @@ void SpatialStageApp::renderOutputModeRibbon() {
                                               : (htHov ? IM_COL32(184, 196, 218, 225) : IM_COL32(142, 156, 180, 188)));
     DrawVectorIcon(dl, VectorIcon::HomeTheater, ImVec2(htStartX + htIconR, cy), htIconR, htIconCol, dpiScale_);
 
-    ImGui::PushFont(htActive && fonts_.bold ? fonts_.bold : fonts_.regular, htActive ? 20.5f : 19.5f);
+    ImGui::PushFont(htActive && fonts_.bold ? fonts_.bold : fonts_.regular, htActive ? typo::kSectionHeader : typo::kControl);
     dl->AddText(ImVec2(htStartX + htIconR * 2.0f + htGap1, cy - htTs.y * 0.5f), htTxtCol, htLbl);
     ImGui::PopFont();
 
     if (htSub) {
         const ImVec2 sp0(htStartX + htIconR * 2.0f + htGap1 + htTs.x + htGap2, cy - subPillH * 0.5f);
         dl->AddRectFilled(sp0, ImVec2(sp0.x + subPillW, sp0.y + subPillH), IM_COL32(255, 255, 255, 13), subPillH * 0.5f);
-        ImGui::PushFont(fonts_.regular, 18.0f);
+        ImGui::PushFont(fonts_.regular, typo::kCaption);
         dl->AddText(ImVec2(sp0.x + dp(8.0f), cy - subTs.y * 0.5f),
                     htHov ? kColTextSecondary : IM_COL32(138, 152, 178, 190), htSub);
         ImGui::PopFont();
@@ -1311,7 +1276,7 @@ void SpatialStageApp::renderOutputModeRibbon() {
 void SpatialStageApp::renderSlimBanners() {
     auto drawBanner = [&](const char* id, ImU32 bgCol, ImU32 bdCol, ImVec4 txtCol,
                           const std::string& msg, const char* actLabel, auto onAct, bool* dismissFlag) {
-        ImGui::PushFont(fonts_.regular, 18.5f);
+        ImGui::PushFont(fonts_.regular, typo::kBody);
         const float banW = std::max(dp(300.0f), ImGui::GetContentRegionAvail().x - dp(32.0f));
         const float actW = (actLabel && *actLabel) ? (ImGui::CalcTextSize(actLabel).x + dp(26.0f)) : 0.0f;
         const float closeW = dismissFlag ? dp(30.0f) : 0.0f;
@@ -1431,7 +1396,7 @@ void SpatialStageApp::renderStatusFooter() {
     dl->AddRectFilled(p0, ImVec2(p0.x + w, p0.y + h), IM_COL32(10, 13, 22, 200));
     dl->AddLine(p0, ImVec2(p0.x + w, p0.y), kColHairline, 1.0f);
 
-    ImGui::PushFont(fonts_.regular, 18.5f);
+    ImGui::PushFont(fonts_.regular, typo::kBody);
     const float btn1W = ImGui::CalcTextSize("切换设备").x + dp(26.0f);
     const float btn2W = ImGui::CalcTextSize("声音面板").x + dp(26.0f);
     const float iconSpace = dp(32);
@@ -1448,7 +1413,7 @@ void SpatialStageApp::renderStatusFooter() {
     dl->AddCircleFilled(ImVec2(curX + dp(4.8f), cy), dp(4.8f), dotCol, 12);
     curX += dp(20);
 
-    ImGui::PushFont(fonts_.regular, 18.5f);
+    ImGui::PushFont(fonts_.regular, typo::kBody);
     const char* stTxt = !uiSnap_.audioInitialized
                             ? "初始化音频引擎..."
                             : (ok ? "运行中" : (!uiSnap_.preflight.virtualSinkPassesAudio ? "通道无信号" : "等待重连"));
@@ -1491,7 +1456,7 @@ void SpatialStageApp::renderStatusFooter() {
         ImGui::PopFont();
     }
 
-    ImGui::PushFont(fonts_.regular, 18.5f);
+    ImGui::PushFont(fonts_.regular, typo::kBody);
     ImGui::SetCursorPos(ImVec2(w - rightBlockW, (h - dp(36)) * 0.5f));
     if (DolbyOutlineButton("切换设备##ft_dev", ImVec2(btn1W, dp(36)), dpiScale_)) {
         openDeviceModal_ = true;
@@ -1528,18 +1493,18 @@ void SpatialStageApp::renderDevicePickerModal() {
         ImGui::BeginChild("##dev_scroll", ImVec2(innerW, std::min(listMaxH, dp(460.0f))), ImGuiChildFlags_None);
         const float rowW = ImGui::GetContentRegionAvail().x - dp(6.0f);
 
-        ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, 22.0f);
+        ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, typo::kModalSection);
         ImGui::Text("① 虚拟输入通道");
         ImGui::PopFont();
         if (uiSnap_.probingDevices) {
             ImGui::SameLine(0, dp(12));
-            ImGui::PushFont(fonts_.regular, 18.5f);
+            ImGui::PushFont(fonts_.regular, typo::kBody);
             ImGui::TextColored(ImVec4(0.38f, 0.85f, 1.0f, 1.0f), "正在后台检测回环信号...");
             ImGui::PopFont();
         }
         ImGui::Dummy(ImVec2(0, dp(8)));
 
-        ImGui::PushFont(fonts_.regular, 19.5f);
+        ImGui::PushFont(fonts_.regular, typo::kControl);
         int vIdx = 0;
         for (const auto& ep : uiSnap_.endpoints) {
             if (!ep.isVirtualSink) continue;
@@ -1568,12 +1533,12 @@ void SpatialStageApp::renderDevicePickerModal() {
         ImGui::Separator();
         ImGui::Dummy(ImVec2(0, dp(12)));
 
-        ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, 22.0f);
+        ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, typo::kModalSection);
         ImGui::Text("② 耳机 / 音箱输出设备");
         ImGui::PopFont();
         ImGui::Dummy(ImVec2(0, dp(8)));
 
-        ImGui::PushFont(fonts_.regular, 19.5f);
+        ImGui::PushFont(fonts_.regular, typo::kControl);
         int pIdx = 0;
         for (const auto& ep : uiSnap_.endpoints) {
             if (ep.isVirtualSink) continue;
@@ -1601,7 +1566,7 @@ void SpatialStageApp::renderDevicePickerModal() {
         ImGui::Dummy(ImVec2(0, dp(10)));
         ImGui::Separator();
         ImGui::Dummy(ImVec2(0, dp(10)));
-        ImGui::PushFont(fonts_.regular, 19.0f);
+        ImGui::PushFont(fonts_.regular, typo::kAction);
         ImGui::SetCursorPosX(innerW - dp(86.0f));
         if (DolbyOutlineButton("完成", ImVec2(dp(108), dp(38)), dpiScale_, true)) {
             ImGui::CloseCurrentPopup();

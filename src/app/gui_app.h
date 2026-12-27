@@ -16,6 +16,7 @@
 
 #include "app/autoeq_store.h"
 #include "app/config_store.h"
+#include "app/gui_eq_internal.h"
 #include "app/osd_window.h"
 #include "app/tray_and_hotkey.h"
 #include "app/update_checker.h"
@@ -183,7 +184,6 @@ private:
     void pushParamsAndSave(bool saveToDisk = false);
     void updateBlueGreenStateMachine();
     SceneSlot classifyGreenSceneFromSessions(std::wstring* outPrimaryExe = nullptr) const;
-    bool openPeqFileDialog();
 
     // Background MTA Control Worker Thread (ALL CoreAudio/WASAPI/WinRT COM lives strictly here!)
     void controlWorkerMain();
@@ -218,10 +218,9 @@ private:
 
     bool drawSpatialRadar(float width, float height);
     void drawWorkshopDome(float width, float height);
-    void drawCombinedEqPlot(float width, float height);
     void drawHpCalEqPlot(float width, float height);
 
-    // Headphone Optimization (AutoEq) UI helpers (implemented in gui_autoeq_page.cpp)
+    // Equalizer & Headphone Optimization helpers (split across gui_eq_state.cpp, gui_eq_proq.cpp, gui_eq_headphone.cpp)
     void initAutoEqUi();
     void tickAutoEqOnlineStatus();
     void setHpCalToast(const std::string& msg, ImU32 col);
@@ -231,6 +230,7 @@ private:
     void seedStarterTenBandEq(bool resetPreamp, bool saveToDisk);
     bool applyCustomHpCalText(std::string_view text, const std::string& label, bool asHeadphonePreset = true);
     bool openHpCalFileDialog(bool asHeadphonePreset = true);
+    void getCachedHpCalPreampBreakdown(double sampleRate, float& outAutoLoudDb, float& outTotalPreDb) noexcept;
     float calcSoundstageHeadphoneClusterWidth(float maxPillW, bool& outVisible, std::string& outLabel,
                                               int& outState, bool& outHasDetail) const;
     void renderSoundstageHeadphoneQuickBar(float clusterStartX, float topY, float maxPillW);
@@ -301,7 +301,30 @@ private:
         int activeField = -1; // -1=none, 0=freq, 1=gain, 2=Q
         int activeBand = -1;
         int inspectorEpoch = 0;
+
+        // Value-keyed UI curve caches (0 transcendental calls/frame when idle!)
+        static constexpr int kProQCurvePts = 220;
+        bool sumCacheValid = false;
+        eq_ui::EqBankCurveKey sumCacheKey{};
+        std::array<double, kProQCurvePts> sumCacheDb{};
+
+        bool focusCacheValid = false;
+        eq_ui::EqFocusCurveKey focusCacheKey{};
+        std::array<double, kProQCurvePts> focusCacheDb{};
     } proQ_{};
+
+    // Shared value-keyed Preamp Breakdown & Headphone Preview Plot caches
+    struct EqPlotCaches {
+        bool preampValid = false;
+        eq_ui::EqPreampCacheKey preampKey{};
+        float autoLoudDb = 0.0f;
+        float totalPreDb = 0.0f;
+
+        static constexpr int kHpPlotPts = 180;
+        bool hpPlotValid = false;
+        eq_ui::EqBankCurveKey hpPlotKey{};
+        std::array<double, kHpPlotPts> hpPlotDb{};
+    } eqCaches_{};
 
     // Headphone Optimization (AutoEq) UI state & offline/online store
     AutoEqStore autoEqStore_;
@@ -320,6 +343,11 @@ private:
 
         HeadphoneFormFactor activeFormFactor = HeadphoneFormFactor::OverEar;
         bool activeHasSameRigHd650 = false;
+
+        // 16-entry LRU calibration fit cache (keyed with AutoEqStore::catalogEpoch & hasSameRigHd650)
+        static constexpr int kCalLruCap = 16;
+        std::array<eq_ui::AutoEqCalCacheEntry, kCalLruCap> calLru{};
+        uint64_t calLruClock = 0;
 
         bool cloudSyncedOnce = false;
         uint64_t pendingCloudGen = 0;

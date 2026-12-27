@@ -3306,6 +3306,390 @@ static void testUnifiedProQAndThreeTargetSystem() {
     }
 }
 
+static void testEqOptimizationBitParityAndPerf() {
+    std::printf("\n=== Test 25: EqBank 0-ULP Bit-Parity, Edge Cases & Performance Benchmark ===\n");
+
+    // Independent scalar reference matching the exact original EqBank double-precision TPT SVF math
+    struct RefSvf {
+        bool active = false;
+        double a1 = 0.0, a2 = 0.0, a3 = 0.0;
+        double m0 = 1.0, m1 = 0.0, m2 = 0.0;
+        double ic1[8] = {}, ic2[8] = {};
+    };
+    auto buildRefSections = [](const SpatialParams& p, double fs, RefSvf out[16], float& outGain) {
+        constexpr double kPiD = 3.14159265358979323846;
+        const int n = std::clamp(p.hpCalPeqCount, 0, kMaxCustomPeqBands);
+        const float str = std::isfinite(p.hpCalEqStrength) ? std::clamp(p.hpCalEqStrength, 0.0f, 1.0f) : 1.0f;
+        for (int i = 0; i < 16; ++i) {
+            out[i] = RefSvf{};
+            if (i >= n || !p.hpCalPeq[i].enabled) continue;
+            const auto& b = p.hpCalPeq[i];
+            const float gIn = b.gainDb * str;
+            if (!std::isfinite(b.freqHz) || !std::isfinite(gIn) || !std::isfinite(b.q) || b.freqHz <= 0.0f || b.q <= 0.0f) continue;
+            const float fc = std::clamp(b.freqHz, 15.0f, static_cast<float>(fs * 0.45));
+            const float gdb = std::clamp(gIn, -18.0f, 18.0f);
+            const float q = std::clamp(b.q, 0.25f, 16.0f);
+            if (std::abs(gdb) < 0.02f) continue;
+            const double A = std::pow(10.0, static_cast<double>(gdb) / 40.0);
+            const double gBase = std::tan(kPiD * static_cast<double>(fc) / fs);
+            double g = gBase, k = 1.0, m0 = 1.0, m1 = 0.0, m2 = 0.0;
+            if (b.type == 0) {
+                k = 1.0 / (static_cast<double>(q) * A);
+                m1 = k * (A * A - 1.0);
+            } else if (b.type == 1) {
+                g = gBase / std::sqrt(A);
+                k = 1.0 / static_cast<double>(q);
+                m1 = k * (A - 1.0);
+                m2 = A * A - 1.0;
+            } else {
+                g = gBase * std::sqrt(A);
+                k = 1.0 / static_cast<double>(q);
+                m0 = A * A;
+                m1 = k * (1.0 - A) * A;
+                m2 = 1.0 - A * A;
+            }
+            out[i].active = true;
+            out[i].a1 = 1.0 / (1.0 + g * (g + k));
+            out[i].a2 = g * out[i].a1;
+            out[i].a3 = g * out[i].a2;
+            out[i].m0 = m0; out[i].m1 = m1; out[i].m2 = m2;
+        }
+        float autoL = 0.0f, totP = 0.0f;
+        EqBank::computeHpCalPreampBreakdown(p, fs, autoL, totP);
+        outGain = std::pow(10.0f, totP / 20.0f);
+    };
+
+    auto runRefScalar = [](RefSvf secs[16], float* const* bufs, int nCh, int nSamp,
+                           float& smoothPre, float targetPre, float preAlpha) {
+        for (int i = 0; i < nSamp; ++i) {
+            smoothPre += preAlpha * (targetPre - smoothPre);
+            for (int ch = 0; ch < nCh; ++ch) {
+                double v0 = static_cast<double>(bufs[ch][i]) * static_cast<double>(smoothPre);
+                for (int s = 0; s < 16; ++s) {
+                    auto& c = secs[s];
+                    if (!c.active) continue;
+                    const double v3 = v0 - c.ic2[ch];
+                    const double v1 = c.a1 * c.ic1[ch] + c.a2 * v3;
+                    const double v2 = c.ic2[ch] + c.a2 * c.ic1[ch] + c.a3 * v3;
+                    c.ic1[ch] = 2.0 * v1 - c.ic1[ch];
+                    c.ic2[ch] = 2.0 * v2 - c.ic2[ch];
+                    v0 = c.m0 * v0 + c.m1 * v1 + c.m2 * v2;
+                }
+                bufs[ch][i] = static_cast<float>(v0);
+            }
+        }
+    };
+
+    // Build rich 16-band mixed PK / LSC / HSC profile with disabled holes & high-Q
+    SpatialParams p16{};
+    p16.hpCalEqEnabled = true;
+    p16.hpCalEqStrength = 1.0f;
+    p16.hpCalUserPreampDb = -1.5f;
+    p16.hpCalPeqCount = 16;
+    const PeqBandSpec specs[16] = {
+        { false, 0,   28.0f,  +4.0f, 1.00f }, // disabled hole
+        { true,  1,   85.0f,  +3.8f, 0.71f }, // LSC
+        { true,  0,  140.0f,  -2.6f, 1.85f },
+        { false, 0,  260.0f,  +1.5f, 1.20f }, // disabled hole
+        { true,  0,  380.0f,  +2.2f, 2.40f },
+        { true,  0,  720.0f,  -1.9f, 1.35f },
+        { true,  0, 1250.0f,  +3.1f, 3.20f },
+        { false, 0, 1800.0f,  -4.0f, 2.00f }, // disabled hole
+        { true,  0, 2400.0f,  -2.8f, 2.10f },
+        { true,  0, 3500.0f,  +4.2f, 4.50f },
+        { true,  0, 5200.0f,  -3.5f, 5.10f },
+        { false, 0, 6500.0f,  +2.0f, 3.00f }, // disabled hole
+        { true,  0, 7400.0f,  +5.5f, 6.20f }, // high-Q >5kHz
+        { true,  0, 9800.0f,  -4.1f, 3.80f },
+        { true,  2, 11500.0f, +2.7f, 0.72f }, // HSC
+        { true,  0, 14500.0f, -2.0f, 2.50f },
+    };
+    for (int i = 0; i < 16; ++i) p16.hpCalPeq[i] = specs[i];
+
+    // 1. Steady-state + !preampSettled_ ramp across 1ch, 2ch, 6ch, 8ch and numSamples = 64, 256, 1024
+    const int chConfigs[4] = { 1, 2, 6, 8 };
+    const int blkSizes[3]  = { 64, 256, 1024 };
+    double maxParityDiff = 0.0;
+    for (int nCh : chConfigs) {
+        for (int nSamp : blkSizes) {
+            EqBank eq;
+            eq.prepare(48000.0);
+            eq.updateFromHpCalParams(p16, true, true);
+
+            RefSvf refSecs[16];
+            float refGain = 1.0f;
+            buildRefSections(p16, 48000.0, refSecs, refGain);
+            float refSmoothPre = refGain;
+            const float preAlpha = 1.0f - std::exp(-1.0f / static_cast<float>(48000.0 * 0.010));
+
+            std::mt19937 rng(static_cast<uint32_t>(nCh * 10000 + nSamp));
+            std::uniform_real_distribution<float> dist(-0.45f, 0.45f);
+
+            std::array<std::vector<float>, 8> bufA, bufB;
+            float* ptrA[8]{};
+            float* ptrB[8]{};
+            for (int c = 0; c < nCh; ++c) {
+                bufA[c].resize(static_cast<size_t>(nSamp));
+                bufB[c].resize(static_cast<size_t>(nSamp));
+                ptrA[c] = bufA[c].data();
+                ptrB[c] = bufB[c].data();
+            }
+
+            for (int blk = 0; blk < 12; ++blk) {
+                // Block 5: shift ONLY user preamp -> exercises !preampSettled_ while allSettled_ == true!
+                if (blk == 5) {
+                    SpatialParams pShift = p16;
+                    pShift.hpCalUserPreampDb = +2.25f;
+                    eq.updateFromHpCalParams(pShift, true, false);
+                    float aL = 0.0f, tP = 0.0f;
+                    EqBank::computeHpCalPreampBreakdown(pShift, 48000.0, aL, tP);
+                    refGain = std::pow(10.0f, tP / 20.0f);
+                }
+                for (int c = 0; c < nCh; ++c) {
+                    for (int i = 0; i < nSamp; ++i) {
+                        const float v = (blk == 0 && i == 0) ? (0.8f / float(c + 1))
+                                      : ((blk >= 10) ? 0.0f : dist(rng));
+                        bufA[c][i] = v;
+                        bufB[c][i] = v;
+                    }
+                }
+                eq.process(ptrA, nCh, nSamp);
+                runRefScalar(refSecs, ptrB, nCh, nSamp, refSmoothPre, refGain, preAlpha);
+                for (int c = 0; c < nCh; ++c) {
+                    for (int i = 0; i < nSamp; ++i) {
+                        maxParityDiff = std::max(maxParityDiff, std::abs(double(bufA[c][i]) - double(bufB[c][i])));
+                    }
+                }
+            }
+        }
+    }
+    CHECK(maxParityDiff == 0.0,
+          "EqBank SSE2/chunked 0-ULP parity across 1/2/6/8ch x 64/256/1024 + preamp ramp: maxDiff=%.3e",
+          maxParityDiff);
+
+    // 2. Aliased pointers (chBufs[0] == chBufs[1]) MUST remain bit-exact with scalar reference!
+    {
+        EqBank eqAlias;
+        eqAlias.prepare(48000.0);
+        eqAlias.updateFromHpCalParams(p16, true, true);
+        RefSvf refSecs[16];
+        float refGain = 1.0f;
+        buildRefSections(p16, 48000.0, refSecs, refGain);
+        float refSmooth = refGain;
+        const float preAlpha = 1.0f - std::exp(-1.0f / static_cast<float>(48000.0 * 0.010));
+
+        std::vector<float> a(256), b(256);
+        for (int i = 0; i < 256; ++i) a[i] = b[i] = 0.2f * std::sin(2.0f * kPi * 330.0f * i / 48000.0f);
+        float* pa[2] = { a.data(), a.data() };
+        float* pb[2] = { b.data(), b.data() };
+        eqAlias.process(pa, 2, 256);
+        runRefScalar(refSecs, pb, 2, 256, refSmooth, refGain, preAlpha);
+        double aliasDiff = 0.0;
+        for (int i = 0; i < 256; ++i) aliasDiff = std::max(aliasDiff, std::abs(double(a[i]) - double(b[i])));
+        CHECK(aliasDiff == 0.0, "EqBank aliased chBufs[0]==chBufs[1] bit-exact parity: maxDiff=%.3e", aliasDiff);
+    }
+
+    // 3. Band retirement (!allSettled_ -> fade to unity -> allSettled_) + hash-hit snapPreamp=true!
+    {
+        EqBank eqFade;
+        eqFade.prepare(48000.0);
+        eqFade.updateFromHpCalParams(p16, true, true);
+        std::array<float, 256> l{}, r{};
+        float* ptrs[2] = { l.data(), r.data() };
+
+        // Disable band 2 live -> fades to unity over ~8 ms then retires cleanly
+        SpatialParams pRetire = p16;
+        pRetire.hpCalPeq[2].enabled = false;
+        eqFade.updateFromHpCalParams(pRetire, true, false);
+        bool finiteOk = true;
+        for (int blk = 0; blk < 25; ++blk) {
+            for (int i = 0; i < 256; ++i) {
+                l[i] = 0.25f * std::sin(2.0f * kPi * 140.0f * (blk * 256 + i) / 48000.0f);
+                r[i] = 0.25f * std::cos(2.0f * kPi * 140.0f * (blk * 256 + i) / 48000.0f);
+            }
+            eqFade.process(ptrs, 2, 256);
+            for (int i = 0; i < 256; ++i) {
+                if (!std::isfinite(l[i]) || !std::isfinite(r[i])) finiteOk = false;
+            }
+        }
+        // Hash-hit snapPreamp=true immediately after toggling another band
+        SpatialParams pSnap = pRetire;
+        pSnap.hpCalPeq[4].enabled = false;
+        eqFade.updateFromHpCalParams(pSnap, true, false); // starts fade
+        eqFade.updateFromHpCalParams(pSnap, true, true);  // hash-hit with snapPreamp=true!
+        for (int i = 0; i < 256; ++i) { l[i] = 0.2f; r[i] = -0.2f; }
+        eqFade.process(ptrs, 2, 256);
+        for (int i = 0; i < 256; ++i) {
+            if (!std::isfinite(l[i]) || !std::isfinite(r[i])) finiteOk = false;
+        }
+        // Compare steady-state magnitude after retirement against fresh snapped EqBank
+        EqBank eqFresh;
+        eqFresh.prepare(48000.0);
+        eqFresh.updateFromHpCalParams(pSnap, true, true);
+        const float mFade = eqFade.evalMagnitudeDb(140.0f);
+        const float mFresh = eqFresh.evalMagnitudeDb(140.0f);
+        CHECK(finiteOk && std::abs(mFade - mFresh) < 1e-5f,
+              "EqBank unity-fade retirement + hash-hit snapPreamp: finite=%d, magDiff=%.2e",
+              finiteOk ? 1 : 0, std::abs(mFade - mFresh));
+    }
+
+    // 4. computeHpCalPreampBreakdown exact parity across sample rates & edge cases
+    {
+        const double rates[5] = { 44100.0, 48000.0, 96000.0, 192000.0, 44101.0 };
+        double maxPreDiff = 0.0;
+        for (double fs : rates) {
+            auto checkCase = [&](const SpatialParams& pc) {
+                EqBank ref;
+                ref.prepare(fs);
+                const bool hasAny = (pc.hpCalPeqCount > 0) || (std::abs(pc.hpCalUserPreampDb) > 0.01f);
+                ref.updateFromHpCalParams(pc, hasAny, true);
+                float aL = 0.0f, tP = 0.0f;
+                EqBank::computeHpCalPreampBreakdown(pc, fs, aL, tP);
+                maxPreDiff = std::max(maxPreDiff, std::abs(double(aL) - double(ref.lastAutoBasePreampDb())));
+                maxPreDiff = std::max(maxPreDiff, std::abs(double(tP) - double(ref.lastTotalPreampDb())));
+            };
+            checkCase(p16);
+
+            // 0-band deadzone (<=0.01 dB vs >0.01 dB)
+            SpatialParams pZero{};
+            pZero.hpCalPeqCount = 0;
+            pZero.hpCalUserPreampDb = 0.005f;
+            checkCase(pZero);
+            pZero.hpCalUserPreampDb = -2.5f;
+            checkCase(pZero);
+
+            // n>0 flat bands + tiny user preamp 0.005f (must NOT be zeroed!)
+            SpatialParams pFlatTiny{};
+            pFlatTiny.hpCalPeqCount = 1;
+            pFlatTiny.hpCalPeq[0] = { true, 0, 1000.0f, 0.0f, 1.41f };
+            pFlatTiny.hpCalUserPreampDb = 0.005f;
+            checkCase(pFlatTiny);
+
+            // NaN strength / invalid band domain (freqHz<=0, q<=0) + high-Q peak guard
+            SpatialParams pEdge{};
+            pEdge.hpCalPeqCount = 3;
+            pEdge.hpCalEqStrength = std::numeric_limits<float>::quiet_NaN();
+            pEdge.hpCalUserPreampDb = std::numeric_limits<float>::quiet_NaN();
+            pEdge.hpCalPeq[0] = { true, 0, -50.0f, +6.0f, 1.0f };
+            pEdge.hpCalPeq[1] = { true, 0, 500.0f, +6.0f, 0.0f };
+            pEdge.hpCalPeq[2] = { true, 0, 7000.0f, +6.0f, 6.0f };
+            checkCase(pEdge);
+        }
+        // NaN sampleRate guard
+        float aNan = -99.0f, tNan = -99.0f;
+        EqBank::computeHpCalPreampBreakdown(p16, std::numeric_limits<double>::quiet_NaN(), aNan, tNan);
+        CHECK(maxPreDiff == 0.0 && std::isfinite(aNan) && std::isfinite(tNan),
+              "computeHpCalPreampBreakdown 0-ULP parity (44.1..192kHz + edge/NaN): maxDiff=%.3e", maxPreDiff);
+    }
+
+    // 4b. evalBankMagDbBatch & evalBankMagDbOnLogGrid mathematical parity vs scalar evalBankMagDb
+    {
+        constexpr double kLogMin = 1.3010299956639813;
+        constexpr double kLogMax = 4.3010299956639813;
+        std::array<double, 220> f220{};
+        for (int i = 0; i < 220; ++i) {
+            f220[static_cast<size_t>(i)] = std::pow(10.0, kLogMin + (static_cast<double>(i) / 219.0) * (kLogMax - kLogMin));
+        }
+        std::array<double, 220> outBatch{}, outGrid{};
+        double maxBatchErr = 0.0;
+        for (double fs : { 44100.0, 48000.0, 96000.0, 44101.0 }) {
+            for (float str : { 0.65f, 1.0f }) {
+                AutoEqCalibrator::evalBankMagDbBatch(p16.hpCalPeq, 16, str, f220.data(), 220, fs, outBatch.data());
+                AutoEqCalibrator::evalBankMagDbOnLogGrid(p16.hpCalPeq, 16, str, 220, fs, outGrid.data());
+                for (int i = 0; i < 220; ++i) {
+                    const double ref = AutoEqCalibrator::evalBankMagDb(p16.hpCalPeq, 16, str, f220[static_cast<size_t>(i)], fs);
+                    maxBatchErr = std::max(maxBatchErr, std::abs(outBatch[static_cast<size_t>(i)] - ref));
+                    maxBatchErr = std::max(maxBatchErr, std::abs(outGrid[static_cast<size_t>(i)] - ref));
+                }
+            }
+        }
+        // Edge cases: scale-before-clamp (gainDb=24 * 0.5 = 12), empty count=0 zero-fill, NaN freq
+        PeqBandSpec edgeBand{ true, 0, 1000.0f, 24.0f, 1.5f };
+        double fEdge[2] = { 1000.0, std::numeric_limits<double>::quiet_NaN() };
+        double oEdge[2] = { 99.0, 99.0 };
+        AutoEqCalibrator::evalBankMagDbBatch(&edgeBand, 1, 0.5f, fEdge, 2, 48000.0, oEdge);
+        const double refEdge = AutoEqCalibrator::evalBankMagDb(&edgeBand, 1, 0.5f, 1000.0, 48000.0);
+        maxBatchErr = std::max(maxBatchErr, std::abs(oEdge[0] - refEdge));
+        double oZero[2] = { 7.0, 7.0 };
+        AutoEqCalibrator::evalBankMagDbOnLogGrid(nullptr, 0, 1.0f, 2, 48000.0, oZero);
+        CHECK(maxBatchErr < 1e-11 && oEdge[1] == 0.0 && oZero[0] == 0.0 && oZero[1] == 0.0,
+              "AutoEqCalibrator batch/logGrid exact parity (44.1..96kHz + edge/NaN): maxErr=%.3e dB", maxBatchErr);
+    }
+
+    // 5. Microbenchmarks (prints exact DSP + UI EQ timings for Before/After comparison!)
+    {
+        SpatialEngine::enableAudioThreadFtzDaz();
+        EqBank eqBench2, eqBench8;
+        eqBench2.prepare(48000.0);
+        eqBench8.prepare(48000.0);
+        // Enable all 16 bands for worst-case full-load timing
+        SpatialParams pFull = p16;
+        for (int i = 0; i < 16; ++i) pFull.hpCalPeq[i].enabled = true;
+        eqBench2.updateFromHpCalParams(pFull, true, true);
+        eqBench8.updateFromHpCalParams(pFull, true, true);
+
+        std::array<std::array<float, 256>, 8> bufs{};
+        float* ptrs[8]{};
+        for (int c = 0; c < 8; ++c) {
+            ptrs[c] = bufs[c].data();
+            for (int i = 0; i < 256; ++i) bufs[c][i] = 0.2f * std::sin(0.05f * (i + c * 13));
+        }
+
+        constexpr int kBlocks = 20000; // ~106.7 seconds of audio!
+        auto t0 = std::chrono::high_resolution_clock::now();
+        for (int b = 0; b < kBlocks; ++b) eqBench2.process(ptrs, 2, 256);
+        auto t1 = std::chrono::high_resolution_clock::now();
+        for (int b = 0; b < kBlocks; ++b) eqBench8.process(ptrs, 8, 256);
+        auto t2 = std::chrono::high_resolution_clock::now();
+
+        const double ns2ch = std::chrono::duration<double, std::nano>(t1 - t0).count() / kBlocks;
+        const double ns8ch = std::chrono::duration<double, std::nano>(t2 - t1).count() / kBlocks;
+        // 256 samples @ 48 kHz = 5,333,333 ns budget
+        const double pct2ch = (ns2ch / 5333333.33) * 100.0;
+        const double pct8ch = (ns8ch / 5333333.33) * 100.0;
+
+        // UI curve eval (220 pts x 16 bands: scalar vs optimized logGrid) & preamp breakdown benchmark
+        constexpr double kLogMin = 1.3010299956639813;
+        constexpr double kLogMax = 4.3010299956639813;
+        std::array<double, 220> uiFreqs{}, uiOut{};
+        for (int i = 0; i < 220; ++i) {
+            const double t = static_cast<double>(i) / 219.0;
+            uiFreqs[static_cast<size_t>(i)] = std::pow(10.0, kLogMin + t * (kLogMax - kLogMin));
+        }
+        volatile double sink = 0.0;
+        constexpr int kUiFrames = 300;
+        auto u0 = std::chrono::high_resolution_clock::now();
+        for (int f = 0; f < kUiFrames; ++f) {
+            double acc = 0.0;
+            for (int i = 0; i < 220; ++i) {
+                acc += AutoEqCalibrator::evalBankMagDb(pFull.hpCalPeq, 16, 1.0f, uiFreqs[static_cast<size_t>(i)], 48000.0);
+            }
+            sink = acc;
+        }
+        auto u1 = std::chrono::high_resolution_clock::now();
+        for (int f = 0; f < kUiFrames; ++f) {
+            AutoEqCalibrator::evalBankMagDbOnLogGrid(pFull.hpCalPeq, 16, 1.0f, 220, 48000.0, uiOut.data());
+            sink = uiOut[100];
+        }
+        auto u2 = std::chrono::high_resolution_clock::now();
+        for (int f = 0; f < kUiFrames; ++f) {
+            float aL = 0.0f, tP = 0.0f;
+            EqBank::computeHpCalPreampBreakdown(pFull, 48000.0, aL, tP);
+            sink = aL + tP;
+        }
+        auto u3 = std::chrono::high_resolution_clock::now();
+        (void)sink;
+
+        const double usCurveOld = std::chrono::duration<double, std::micro>(u1 - u0).count() / kUiFrames;
+        const double usCurveNew = std::chrono::duration<double, std::micro>(u2 - u1).count() / kUiFrames;
+        const double usPre      = std::chrono::duration<double, std::micro>(u3 - u2).count() / kUiFrames;
+        std::printf("  [BENCH] EqBank 2ch 16-band: %.0f ns/blk (%.3f%% RT) | 8ch 16-band: %.0f ns/blk (%.3f%% RT)\n",
+                    ns2ch, pct2ch, ns8ch, pct8ch);
+        std::printf("  [BENCH] UI 220ptx16 scalar: %.1f us -> logGrid: %.1f us | computeHpCalPreampBreakdown: %.1f us/call\n",
+                    usCurveOld, usCurveNew, usPre);
+    }
+}
+
 int main() {
     testShAccuracy();
     testStftLatencyAndCola();
@@ -3331,6 +3715,7 @@ int main() {
     testWorkshopBlindAiPromptsAndRedTeamRegressions();
     testAutoEqCalibratorAndClicklessHpCal();
     testUnifiedProQAndThreeTargetSystem();
+    testEqOptimizationBitParityAndPerf();
 
     std::printf("\n============================================\n");
     std::printf("Phase 1+P0+Workshop+AutoEq DSP Objective Tests: %s (failures=%d)\n",

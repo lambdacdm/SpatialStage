@@ -4,56 +4,13 @@
 #include <cmath>
 #include <cstdio>
 
+#include "app/ui_typography.h"
 #include "app/ui_widgets.h"
 #include "imgui.h"
 
 namespace spatial {
 
 using namespace ui;
-
-namespace {
-
-float biquadMagDb(int type, float fc, float gainDb, float q, float fHz, float fs = 48000.0f) {
-    if (std::abs(gainDb) < 0.01f) return 0.0f;
-    const double A = std::pow(10.0, static_cast<double>(gainDb) / 40.0);
-    const double w0 = 2.0 * 3.14159265358979323846 * static_cast<double>(fc) / fs;
-    const double cw = std::cos(w0);
-    const double sw = std::sin(w0);
-    const double alpha = sw / (2.0 * std::max<double>(q, 0.1));
-    double b0 = 1, b1 = 0, b2 = 0, a0 = 1, a1 = 0, a2 = 0;
-
-    if (type == 0) {
-        b0 = 1.0 + alpha * A; b1 = -2.0 * cw; b2 = 1.0 - alpha * A;
-        a0 = 1.0 + alpha / A; a1 = -2.0 * cw; a2 = 1.0 - alpha / A;
-    } else if (type == 1) {
-        const double sq = 2.0 * std::sqrt(A) * alpha;
-        b0 = A * ((A + 1.0) - (A - 1.0) * cw + sq);
-        b1 = 2.0 * A * ((A - 1.0) - (A + 1.0) * cw);
-        b2 = A * ((A + 1.0) - (A - 1.0) * cw - sq);
-        a0 = (A + 1.0) + (A - 1.0) * cw + sq;
-        a1 = -2.0 * ((A - 1.0) + (A + 1.0) * cw);
-        a2 = (A + 1.0) + (A - 1.0) * cw - sq;
-    } else {
-        const double sq = 2.0 * std::sqrt(A) * alpha;
-        b0 = A * ((A + 1.0) + (A - 1.0) * cw + sq);
-        b1 = -2.0 * A * ((A - 1.0) + (A + 1.0) * cw);
-        b2 = A * ((A + 1.0) + (A - 1.0) * cw - sq);
-        a0 = (A + 1.0) - (A - 1.0) * cw + sq;
-        a1 = 2.0 * ((A - 1.0) - (A + 1.0) * cw);
-        a2 = (A + 1.0) - (A - 1.0) * cw - sq;
-    }
-    const double w = 2.0 * 3.14159265358979323846 * static_cast<double>(fHz) / fs;
-    const double c1 = std::cos(w), s1 = std::sin(w);
-    const double c2 = std::cos(2.0 * w), s2 = std::sin(2.0 * w);
-    const double numRe = b0 + b1 * c1 + b2 * c2;
-    const double numIm = -b1 * s1 - b2 * s2;
-    const double denRe = a0 + a1 * c1 + a2 * c2;
-    const double denIm = -a1 * s1 - a2 * s2;
-    const double mag2 = (numRe * numRe + numIm * numIm) / std::max(denRe * denRe + denIm * denIm, 1e-18);
-    return static_cast<float>(10.0 * std::log10(std::max(mag2, 1e-12)));
-}
-
-}  // namespace
 
 // =============================================================================
 // 2.5D INTERACTIVE TRANSLUCENT ACOUSTIC DOME (DUAL-AXIS: WIDTH ARC + AMBIENCE HALO)
@@ -652,7 +609,7 @@ bool SpatialStageApp::drawSpatialRadar(float width, float height) {
 
         // Soft reference angle ticks when hovering/dragging width
         if (canDragWidth && hiWidth) {
-            ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, 16.5f);
+            ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, typo::kAxisTick);
             for (float tickDeg : { 30.0f, 90.0f, 135.0f }) {
                 for (float sgn : { 1.0f, -1.0f }) {
                     const float a = sgn * tickDeg * kDeg2Rad;
@@ -701,7 +658,7 @@ bool SpatialStageApp::drawSpatialRadar(float width, float height) {
     // =========================================================================
     // LAYER 10: Compass Labels (Guaranteed outside dome apex & 150% halo!)
     // =========================================================================
-    ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, 19.0f);
+    ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, typo::kAction);
     const ImVec2 sz0 = ImGui::CalcTextSize("0°");
     const ImVec2 szL = ImGui::CalcTextSize("L");
     const ImVec2 szR = ImGui::CalcTextSize("R");
@@ -725,87 +682,6 @@ bool SpatialStageApp::drawSpatialRadar(float width, float height) {
     }
 
     return changed;
-}
-
-void SpatialStageApp::drawCombinedEqPlot(float width, float height) {
-    const ImVec2 p0 = ImGui::GetCursorScreenPos();
-    ImGui::InvisibleButton("##eq_plot", ImVec2(width, height));
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    const ImVec2 p1(p0.x + width, p0.y + height);
-
-    dl->AddRectFilled(p0, p1, IM_COL32(12, 16, 26, 175), dp(8.0f));
-    dl->AddRect(p0, p1, kColHairline, dp(8.0f));
-
-    const float midY = p0.y + height * 0.5f;
-    dl->AddLine(ImVec2(p0.x + dp(6), midY), ImVec2(p1.x - dp(6), midY), IM_COL32(255, 255, 255, 36), 1.0f);
-    dl->AddLine(ImVec2(p0.x + dp(6), p0.y + height * 0.25f), ImVec2(p1.x - dp(6), p0.y + height * 0.25f), kColHairline, 1.0f);
-    dl->AddLine(ImVec2(p0.x + dp(6), p0.y + height * 0.75f), ImVec2(p1.x - dp(6), p0.y + height * 0.75f), kColHairline, 1.0f);
-
-    const float logMin = std::log10(20.0f), logMax = std::log10(20000.0f);
-    for (float gf : {100.0f, 1000.0f, 10000.0f}) {
-        const float tx = (std::log10(gf) - logMin) / (logMax - logMin);
-        const float x = p0.x + tx * width;
-        dl->AddLine(ImVec2(x, p0.y + dp(6)), ImVec2(x, p1.y - dp(6)), kColHairline, 1.0f);
-    }
-
-    const auto& p = config_.params;
-    const float str = std::clamp(p.eqStrength, 0.0f, 1.0f);
-    constexpr int N = 80;
-    ImVec2 pts[N];
-    for (int i = 0; i < N; ++i) {
-        const float t = static_cast<float>(i) / static_cast<float>(N - 1);
-        const float fHz = std::pow(10.0f, logMin + t * (logMax - logMin));
-        float totalDb = 0.0f;
-        if (p.eqEnabled) {
-            if (p.useCustomPeq) {
-                for (int b = 0; b < p.customPeqCount && b < kMaxCustomPeqBands; ++b) {
-                    if (p.customPeq[b].enabled) {
-                        totalDb += biquadMagDb(p.customPeq[b].type, p.customPeq[b].freqHz,
-                                               p.customPeq[b].gainDb * str, p.customPeq[b].q, fHz);
-                    }
-                }
-            } else {
-                for (int b = 0; b < kNumGraphicEqBands; ++b) {
-                    totalDb += biquadMagDb(0, kGraphicEqFreqs[b], p.graphicGainsDb[b] * str, 1.41f, fHz);
-                }
-            }
-            totalDb += biquadMagDb(1, 105.0f, p.bassShelfDb * str, 0.707f, fHz);
-            totalDb += biquadMagDb(2, 5000.0f, p.trebleShelfDb * str, 0.707f, fHz);
-        }
-        const float clamped = std::clamp(totalDb, -12.0f, 12.0f);
-        pts[i] = ImVec2(p0.x + t * width, midY - (clamped / 12.0f) * (height * 0.44f));
-    }
-
-    if (p.eqEnabled) {
-        for (int i = 0; i < N - 1; ++i) {
-            dl->AddQuadFilled(pts[i], pts[i + 1], ImVec2(pts[i + 1].x, midY), ImVec2(pts[i].x, midY),
-                              IM_COL32(38, 216, 246, 30));
-        }
-    }
-    dl->AddPolyline(pts, N, p.eqEnabled ? kColCyan : IM_COL32(120, 134, 158, 130), dp(2.2f), 0);
-
-    // Compact in-plot top-right status pill (matches RT auto-preamp + Option A user Preamp bit-for-bit!)
-    ImGui::PushFont(fonts_.regular, 16.5f);
-    if (p.eqEnabled) {
-        const double fs = static_cast<double>(std::max(engine_.sampleRate(), 44100));
-        float autoPeakDb = 0.0f, totalPreDb = 0.0f;
-        EqBank::computeCustomEqPreampBreakdown(p, fs, autoPeakDb, totalPreDb);
-        if (std::abs(autoPeakDb) < 0.05f) autoPeakDb = 0.0f;
-        const float userPre = std::isfinite(p.eqUserPreampDb) ? p.eqUserPreampDb : 0.0f;
-        char pBuf[64];
-        if (std::abs(userPre) >= 0.05f) {
-            std::snprintf(pBuf, sizeof(pBuf), "防破音 %+.1f · Preamp %+.1f dB", autoPeakDb, userPre);
-        } else {
-            std::snprintf(pBuf, sizeof(pBuf), "防破音衰减 %+.1f dB", autoPeakDb);
-        }
-        const float pw = ImGui::CalcTextSize(pBuf).x + dp(22.0f);
-        DrawStatusPill(dl, ImVec2(p1.x - pw - dp(8.0f), p0.y + dp(6.0f)), pBuf, kColCyan, dpiScale_);
-    } else {
-        const char* offLbl = "默认关闭 · 保留原声";
-        const float pw = ImGui::CalcTextSize(offLbl).x + dp(22.0f);
-        DrawStatusPill(dl, ImVec2(p1.x - pw - dp(8.0f), p0.y + dp(6.0f)), offLbl, kColTextMuted, dpiScale_);
-    }
-    ImGui::PopFont();
 }
 
 void SpatialStageApp::drawHpCalEqPlot(float width, float height) {
@@ -863,7 +739,7 @@ void SpatialStageApp::drawHpCalEqPlot(float width, float height) {
     }
 
     // Readable axis labels
-    ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, 16.5f);
+    ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, typo::kAxisTick);
     dl->AddText(ImVec2(p0.x + dp(8), p0.y + dp(3)), IM_COL32(150, 166, 192, 190), "+12 dB");
     dl->AddText(ImVec2(p0.x + dp(8), p1.y - dp(21)), IM_COL32(150, 166, 192, 190), "-12 dB");
     const std::pair<float, const char*> fTicks[3] = { {100.0f, "100 Hz"}, {1000.0f, "1 kHz"}, {10000.0f, "10 kHz"} };
@@ -873,19 +749,25 @@ void SpatialStageApp::drawHpCalEqPlot(float width, float height) {
     }
     ImGui::PopFont();
 
-    // High-resolution N=180 Cytomic TPT SVF curve (matches RT EqBank bit-for-bit!)
-    constexpr int N = 180;
-    ImVec2 pts[N];
+    // Cached high-resolution N=180 Cytomic TPT SVF curve (0 transcendentals/frame when idle!)
+    // Cache stores unconditional transfer function; drawCurve gates cleanly at draw time.
+    constexpr int N = EqPlotCaches::kHpPlotPts;
     const float str = std::clamp(p.hpCalEqStrength, 0.0f, 1.0f);
     const double fs = static_cast<double>(std::max(engine_.sampleRate(), 44100));
     const bool drawCurve = (p.hpCalPeqCount > 0) && (p.hpCalEqEnabled || !config_.hpCalSelectedKey.empty() || config_.hpCalCustomMode);
+    const eq_ui::EqBankCurveKey plotKey = eq_ui::EqBankCurveKey::make(p.hpCalPeq, p.hpCalPeqCount, str, fs);
+    if (!eqCaches_.hpPlotValid || !(eqCaches_.hpPlotKey == plotKey)) {
+        AutoEqCalibrator::evalBankMagDbOnLogGrid(p.hpCalPeq, p.hpCalPeqCount, str,
+                                                 N, fs, eqCaches_.hpPlotDb.data());
+        eqCaches_.hpPlotKey = plotKey;
+        eqCaches_.hpPlotValid = true;
+    }
+
+    ImVec2 pts[N];
+    constexpr float kInvN = 1.0f / static_cast<float>(N - 1);
     for (int i = 0; i < N; ++i) {
-        const float t = static_cast<float>(i) / static_cast<float>(N - 1);
-        const float fHz = std::pow(10.0f, logMin + t * (logMax - logMin));
-        float db = 0.0f;
-        if (drawCurve) {
-            db = static_cast<float>(AutoEqCalibrator::evalBankMagDb(p.hpCalPeq, p.hpCalPeqCount, str, fHz, fs));
-        }
+        const float t = static_cast<float>(i) * kInvN;
+        const float db = drawCurve ? static_cast<float>(eqCaches_.hpPlotDb[static_cast<size_t>(i)]) : 0.0f;
         const float clamped = std::clamp(db, -12.0f, 12.0f);
         pts[i] = ImVec2(p0.x + t * width, midY - (clamped / 12.0f) * (height * 0.43f));
     }
@@ -905,8 +787,8 @@ void SpatialStageApp::drawHpCalEqPlot(float width, float height) {
         dl->AddPolyline(pts, N, IM_COL32(120, 134, 158, 120), dp(1.8f), 0);
     }
 
-    // Top-right in-plot status badge (transparent equal-loudness + Option A user Preamp!)
-    ImGui::PushFont(fonts_.regular, 17.5f);
+    // Top-right in-plot status badge (cached transparent equal-loudness + Option A user Preamp!)
+    ImGui::PushFont(fonts_.regular, typo::kCaptionTight);
     if (isHt && p.hpCalEqEnabled) {
         const char* htMsg = "家庭影院模式 · 已自动旁路";
         const float pw = ImGui::CalcTextSize(htMsg).x + dp(22.0f);
@@ -917,7 +799,7 @@ void SpatialStageApp::drawHpCalEqPlot(float width, float height) {
         DrawStatusPill(dl, ImVec2(p1.x - pw - dp(8.0f), p0.y + dp(6.0f)), pMsg, kColAmber, dpiScale_);
     } else if (activelyRunning) {
         float autoLoudDb = 0.0f, totalPreDb = 0.0f;
-        EqBank::computeHpCalPreampBreakdown(p, fs, autoLoudDb, totalPreDb);
+        getCachedHpCalPreampBreakdown(fs, autoLoudDb, totalPreDb);
         if (std::abs(autoLoudDb) < 0.05f) autoLoudDb = 0.0f;
         const float userPre = std::isfinite(p.hpCalUserPreampDb) ? p.hpCalUserPreampDb : 0.0f;
         char pBuf[64];

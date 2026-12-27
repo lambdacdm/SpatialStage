@@ -376,6 +376,205 @@ double AutoEqCalibrator::evalBankMagDb(const PeqBandSpec* bands, int count, floa
     return total;
 }
 
+namespace {
+struct PreparedPlotSvf {
+    double g2 = 0.0;
+    double gk = 0.0;
+    double m0 = 1.0;
+    double m1g = 0.0;
+    double m2g2 = 0.0;
+};
+
+bool preparePlotSvf(const PeqBandSpec& b, float strength, double sampleRate, PreparedPlotSvf& out) noexcept {
+    if (!b.enabled) return false;
+    const float scaledGain = b.gainDb * strength; // Exact float32 scale-before-clamp order!
+    if (!std::isfinite(b.freqHz) || !std::isfinite(scaledGain) || !std::isfinite(b.q)) return false;
+
+    const double fc = std::clamp(static_cast<double>(b.freqHz), 15.0, sampleRate * 0.45);
+    const double gainDb = std::clamp(static_cast<double>(scaledGain), -18.0, 18.0);
+    const double q = std::clamp(static_cast<double>(b.q), 0.25, 16.0);
+    if (std::abs(gainDb) < 0.02) return false;
+
+    const double A = std::pow(10.0, gainDb / 40.0);
+    const double gBase = std::tan(kPi * fc / sampleRate);
+    double g = gBase;
+    double k = 1.0 / q;
+    double m0 = 1.0, m1 = 0.0, m2 = 0.0;
+
+    if (b.type == 0) {
+        k = 1.0 / (q * A);
+        m0 = 1.0;
+        m1 = k * (A * A - 1.0);
+        m2 = 0.0;
+    } else if (b.type == 1) {
+        g = gBase / std::sqrt(A);
+        m0 = 1.0;
+        m1 = k * (A - 1.0);
+        m2 = A * A - 1.0;
+    } else {
+        g = gBase * std::sqrt(A);
+        m0 = A * A;
+        m1 = k * (1.0 - A) * A;
+        m2 = 1.0 - A * A;
+    }
+
+    out.g2 = g * g;
+    out.gk = g * k;
+    out.m0 = m0;
+    out.m1g = m1 * g;
+    out.m2g2 = m2 * out.g2;
+    return true;
+}
+
+void evalPreparedAtTanHalfs(const PreparedPlotSvf* prepped, int numPrepped,
+                            const double* tanHalfs, int numFreqs, double* outDb) noexcept {
+    for (int j = 0; j < numFreqs; ++j) {
+        const double om = tanHalfs[j];
+        if (!std::isfinite(om)) {
+            outDb[j] = 0.0;
+            continue;
+        }
+        const double om2 = om * om;
+        double prodMag2 = 1.0;
+        for (int i = 0; i < numPrepped; ++i) {
+            const auto& p = prepped[i];
+            const double dRe = p.g2 - om2;
+            const double dIm = p.gk * om;
+            const double dMag2 = dRe * dRe + dIm * dIm;
+            if (dMag2 < 1e-24) continue;
+            const double nRe = p.m0 * dRe + p.m2g2;
+            const double nIm = p.m0 * dIm + p.m1g * om;
+            prodMag2 *= std::max((nRe * nRe + nIm * nIm) / dMag2, 1e-12);
+        }
+        outDb[j] = 10.0 * std::log10(prodMag2);
+    }
+}
+
+template <int N>
+std::array<double, N> buildUiLogTanHalfGrid(double sampleRate) noexcept {
+    std::array<double, N> out{};
+    constexpr double kLogMin = 1.3010299956639813; // log10(20)
+    constexpr double kLogMax = 4.3010299956639813; // log10(20000)
+    const double maxF = sampleRate * 0.495;
+    for (int i = 0; i < N; ++i) {
+        const double t = (N > 1) ? (static_cast<double>(i) / static_cast<double>(N - 1)) : 0.0;
+        const double f = std::clamp(std::pow(10.0, kLogMin + t * (kLogMax - kLogMin)), 1.0, maxF);
+        out[static_cast<size_t>(i)] = std::tan(kPi * f / sampleRate);
+    }
+    return out;
+}
+
+template <int N>
+const double* getCachedUiLogTanHalf(double sampleRate, std::array<double, N>& fallback) noexcept {
+    if (sampleRate == 48000.0)  { static const auto g = buildUiLogTanHalfGrid<N>(48000.0);  return g.data(); }
+    if (sampleRate == 44100.0)  { static const auto g = buildUiLogTanHalfGrid<N>(44100.0);  return g.data(); }
+    if (sampleRate == 96000.0)  { static const auto g = buildUiLogTanHalfGrid<N>(96000.0);  return g.data(); }
+    if (sampleRate == 192000.0) { static const auto g = buildUiLogTanHalfGrid<N>(192000.0); return g.data(); }
+    if (sampleRate == 88200.0)  { static const auto g = buildUiLogTanHalfGrid<N>(88200.0);  return g.data(); }
+    if (sampleRate == 176400.0) { static const auto g = buildUiLogTanHalfGrid<N>(176400.0); return g.data(); }
+    fallback = buildUiLogTanHalfGrid<N>(sampleRate);
+    return fallback.data();
+}
+}  // namespace
+
+void AutoEqCalibrator::evalBandMagDbBatch(const PeqBandSpec& b, const double* freqsHz, int numFreqs,
+                                          double sampleRate, double* outDb) noexcept {
+    evalBankMagDbBatch(&b, 1, 1.0f, freqsHz, numFreqs, sampleRate, outDb);
+}
+
+void AutoEqCalibrator::evalBankMagDbBatch(const PeqBandSpec* bands, int count, float strength,
+                                          const double* freqsHz, int numFreqs,
+                                          double sampleRate, double* outDb) noexcept {
+    if (!outDb || numFreqs <= 0) return;
+    if (!bands || !freqsHz || count <= 0 || !std::isfinite(sampleRate) || sampleRate < 8000.0) {
+        std::fill(outDb, outDb + numFreqs, 0.0);
+        return;
+    }
+
+    const float s = std::clamp(strength, 0.0f, 1.0f);
+    PreparedPlotSvf prepped[kMaxCustomPeqBands]{};
+    int numPrepped = 0;
+    const int n = std::min(count, kMaxCustomPeqBands);
+    for (int i = 0; i < n; ++i) {
+        if (preparePlotSvf(bands[i], s, sampleRate, prepped[numPrepped])) {
+            ++numPrepped;
+        }
+    }
+    if (numPrepped == 0) {
+        std::fill(outDb, outDb + numFreqs, 0.0);
+        return;
+    }
+
+    const double maxF = sampleRate * 0.495;
+    for (int j = 0; j < numFreqs; ++j) {
+        const double fHz = freqsHz[j];
+        if (!std::isfinite(fHz)) {
+            outDb[j] = 0.0;
+            continue;
+        }
+        const double om = std::tan(kPi * std::clamp(fHz, 1.0, maxF) / sampleRate);
+        const double om2 = om * om;
+        double prodMag2 = 1.0;
+        for (int i = 0; i < numPrepped; ++i) {
+            const auto& p = prepped[i];
+            const double dRe = p.g2 - om2;
+            const double dIm = p.gk * om;
+            const double dMag2 = dRe * dRe + dIm * dIm;
+            if (dMag2 < 1e-24) continue;
+            const double nRe = p.m0 * dRe + p.m2g2;
+            const double nIm = p.m0 * dIm + p.m1g * om;
+            prodMag2 *= std::max((nRe * nRe + nIm * nIm) / dMag2, 1e-12);
+        }
+        outDb[j] = 10.0 * std::log10(prodMag2);
+    }
+}
+
+void AutoEqCalibrator::evalBandMagDbOnLogGrid(const PeqBandSpec& b, int numFreqs,
+                                              double sampleRate, double* outDb) noexcept {
+    evalBankMagDbOnLogGrid(&b, 1, 1.0f, numFreqs, sampleRate, outDb);
+}
+
+void AutoEqCalibrator::evalBankMagDbOnLogGrid(const PeqBandSpec* bands, int count, float strength,
+                                              int numFreqs, double sampleRate, double* outDb) noexcept {
+    if (!outDb || numFreqs <= 0) return;
+    if (!bands || count <= 0 || !std::isfinite(sampleRate) || sampleRate < 8000.0) {
+        std::fill(outDb, outDb + numFreqs, 0.0);
+        return;
+    }
+
+    const float s = std::clamp(strength, 0.0f, 1.0f);
+    PreparedPlotSvf prepped[kMaxCustomPeqBands]{};
+    int numPrepped = 0;
+    const int n = std::min(count, kMaxCustomPeqBands);
+    for (int i = 0; i < n; ++i) {
+        if (preparePlotSvf(bands[i], s, sampleRate, prepped[numPrepped])) {
+            ++numPrepped;
+        }
+    }
+    if (numPrepped == 0) {
+        std::fill(outDb, outDb + numFreqs, 0.0);
+        return;
+    }
+
+    if (numFreqs == 220) {
+        std::array<double, 220> fb{};
+        evalPreparedAtTanHalfs(prepped, numPrepped, getCachedUiLogTanHalf<220>(sampleRate, fb), 220, outDb);
+    } else if (numFreqs == 180) {
+        std::array<double, 180> fb{};
+        evalPreparedAtTanHalfs(prepped, numPrepped, getCachedUiLogTanHalf<180>(sampleRate, fb), 180, outDb);
+    } else {
+        constexpr double kLogMin = 1.3010299956639813;
+        constexpr double kLogMax = 4.3010299956639813;
+        const double maxF = sampleRate * 0.495;
+        for (int j = 0; j < numFreqs; ++j) {
+            const double t = (numFreqs > 1) ? (static_cast<double>(j) / static_cast<double>(numFreqs - 1)) : 0.0;
+            const double f = std::clamp(std::pow(10.0, kLogMin + t * (kLogMax - kLogMin)), 1.0, maxF);
+            const double om = std::tan(kPi * f / sampleRate);
+            evalPreparedAtTanHalfs(prepped, numPrepped, &om, 1, &outDb[j]);
+        }
+    }
+}
+
 AutoEqParseResult AutoEqCalibrator::parseUserText(std::string_view rawInput) {
     AutoEqParseResult res{};
     if (rawInput.empty()) {

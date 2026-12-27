@@ -8,6 +8,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include "app/ui_typography.h"
+
 namespace spatial::ui {
 
 namespace {
@@ -565,7 +567,7 @@ bool DolbyRoomCard(const char* id, VectorIcon icon, const char* title, const cha
     if (showIcon) {
         // Optional compact badge in top-right corner (e.g. "推荐")
         if (badge && *badge) {
-            ImGui::PushFont(nullptr, 17.5f);
+            ImGui::PushFont(nullptr, typo::kCaptionTight);
             const ImVec2 bts = ImGui::CalcTextSize(badge);
             const float bpx = std::round(7.0f * s);
             const float bpy = std::round(2.0f * s);
@@ -590,7 +592,7 @@ bool DolbyRoomCard(const char* id, VectorIcon icon, const char* title, const cha
         // Compact text-only card: center title + optional inline compact badge horizontally (zero overlap at 1020dp!)
         const ImVec2 ts = ImGui::CalcTextSize(title);
         if (badge && *badge) {
-            ImGui::PushFont(nullptr, 16.5f);
+            ImGui::PushFont(nullptr, typo::kAxisTick);
             const ImVec2 bts = ImGui::CalcTextSize(badge);
             const float bpx = std::round(6.0f * s);
             const float bpy = std::round(1.5f * s);
@@ -603,7 +605,7 @@ bool DolbyRoomCard(const char* id, VectorIcon icon, const char* title, const cha
             ImGui::PopFont();
 
             dl->AddText(ImVec2(startX, cy - ts.y * 0.5f), textCol, title);
-            ImGui::PushFont(nullptr, 16.5f);
+            ImGui::PushFont(nullptr, typo::kAxisTick);
             const ImVec2 bp0(startX + ts.x + gap, cy - bh * 0.5f);
             dl->AddRectFilled(bp0, ImVec2(bp0.x + bw, bp0.y + bh),
                               ApplyStyleAlpha((selected && !dis) ? IM_COL32(38, 216, 246, 52) : IM_COL32(255, 255, 255, 18)), bh * 0.5f);
@@ -643,7 +645,7 @@ bool DolbyGridOptionCard(const char* id, const char* title, const char* subtitle
         const ImVec2 ts = ImGui::CalcTextSize(title);
         dl->AddText(ImVec2(p0.x + padX, p0.y + std::round(7.0f * s)),
                     selected ? kColTextPrimary : kColTextSecondary, title);
-        ImGui::PushFont(nullptr, 18.0f);
+        ImGui::PushFont(nullptr, typo::kCaption);
         dl->AddText(ImVec2(p0.x + padX, p0.y + std::round(9.0f * s) + ts.y),
                     selected ? kColCyanBright : kColTextMuted, subtitle);
         ImGui::PopFont();
@@ -687,7 +689,7 @@ bool DolbyRadioRow(const char* id, const char* primaryText, const char* tagText,
 
     float tagW = 0.0f;
     if (tagText && *tagText) {
-        ImGui::PushFont(nullptr, 18.5f);
+        ImGui::PushFont(nullptr, typo::kBody);
         tagW = ImGui::CalcTextSize(tagText).x + std::round(24.0f * s);
         ImGui::PopFont();
     }
@@ -701,7 +703,7 @@ bool DolbyRadioRow(const char* id, const char* primaryText, const char* tagText,
                 dispName.c_str());
 
     if (tagText && *tagText) {
-        ImGui::PushFont(nullptr, 18.5f);
+        ImGui::PushFont(nullptr, typo::kBody);
         const ImVec2 tts = ImGui::CalcTextSize(tagText);
         const float px = std::round(9.0f * s), py = std::round(3.0f * s);
         const float pw = tts.x + 2.0f * px, ph = tts.y + 2.0f * py;
@@ -1108,7 +1110,7 @@ bool DolbyPreampBox(const char* id, float* val, float vMin, float vMax,
     }
 
     ImGui::SetCursorScreenPos(boxP0);
-    if (monoFont) ImGui::PushFont(monoFont, 18.5f);
+    if (monoFont) ImGui::PushFont(monoFont, typo::kBody);
     ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0, 0, 0, 0));
     ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, ImVec4(0, 0, 0, 0));
     ImGui::PushStyleColor(ImGuiCol_FrameBgActive, ImVec4(0, 0, 0, 0));
@@ -1322,7 +1324,7 @@ bool DolbyInlineFloatBox(const char* id, const char* label, const char* unit,
     }
 
     ImGui::SetCursorScreenPos(boxP0);
-    if (monoFont) ImGui::PushFont(monoFont, 18.5f);
+    if (monoFont) ImGui::PushFont(monoFont, typo::kBody);
     ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0, 0, 0, 0));
     ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, ImVec4(0, 0, 0, 0));
     ImGui::PushStyleColor(ImGuiCol_FrameBgActive, ImVec4(0, 0, 0, 0));
@@ -1568,7 +1570,7 @@ void DolbyTooltip(const char* text, float s, float maxWidth) {
                                    line[3] == ' ');
             if (isBullet) {
                 const float indent = std::round(14.0f * s);
-                ImGui::PushFont(regularFont, 18.0f);
+                ImGui::PushFont(regularFont, typo::kCaption);
                 const float lineH = ImGui::GetTextLineHeight();
                 const ImVec2 dotBase = ImGui::GetCursorScreenPos();
                 dl->AddCircleFilled(ImVec2(dotBase.x + std::round(4.5f * s), dotBase.y + lineH * 0.52f),
@@ -1579,7 +1581,7 @@ void DolbyTooltip(const char* text, float s, float maxWidth) {
                 ImGui::PopFont();
             } else {
                 const bool isHeader = multiLine && (i == 0);
-                const float fSize = isHeader ? 19.0f : (multiLine ? 18.0f : 18.5f);
+                const float fSize = isHeader ? typo::kAction : (multiLine ? typo::kCaption : typo::kBody);
                 const ImVec4 tCol = isHeader ? ImVec4(0.97f, 0.98f, 1.00f, 1.00f)
                                              : (multiLine ? ImVec4(0.75f, 0.82f, 0.92f, 0.98f)
                                                           : ImVec4(0.93f, 0.96f, 1.00f, 1.00f));

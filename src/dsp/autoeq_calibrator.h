@@ -78,6 +78,19 @@ public:
     static double evalBankMagDb(const PeqBandSpec* bands, int count, float strength,
                                 double freqHz, double sampleRate) noexcept;
 
+    // High-speed batch evaluators (precompute band coefficients once outside the frequency loop!).
+    // Mathematically identical to evalBandMagDb / evalBankMagDb across all edge cases.
+    static void evalBandMagDbBatch(const PeqBandSpec& b, const double* freqsHz, int numFreqs,
+                                   double sampleRate, double* outDb) noexcept;
+    static void evalBankMagDbBatch(const PeqBandSpec* bands, int count, float strength,
+                                   const double* freqsHz, int numFreqs,
+                                   double sampleRate, double* outDb) noexcept;
+    // Ultra-fast UI log-grid evaluators (20 Hz..20 kHz, cached tan(pi*f/fs) per standard sample rate -> 0 pow/tan per point!).
+    static void evalBandMagDbOnLogGrid(const PeqBandSpec& b, int numFreqs,
+                                       double sampleRate, double* outDb) noexcept;
+    static void evalBankMagDbOnLogGrid(const PeqBandSpec* bands, int count, float strength,
+                                       int numFreqs, double sampleRate, double* outDb) noexcept;
+
     // Parse user-imported or clipboard-pasted EQ text (strictly off RT thread!).
     // Supports:
     //   - Equalizer APO / AutoEq / squig.link Filter lines (PK/PEQ/Modal, LSC/LS/LSQ, HSC/HS/HSQ, BW Oct, UTF-8/16LE BOM)

@@ -91,6 +91,7 @@ public:
 
     // Thread-safe catalog queries (UI thread).
     int totalCount() const;
+    uint64_t catalogEpoch() const noexcept { return catalogEpoch_.load(std::memory_order_acquire); }
     std::string embeddedCommitSha() const;
     bool findByKey(std::string_view key, AutoEqCatalogItem& outItem) const;
     bool findSameRigHd650(const AutoEqCatalogItem& item, RawAutoEqProfile& outHd650) const;
@@ -162,6 +163,7 @@ private:
     mutable std::mutex dataMu_;
     std::vector<AutoEqCatalogItem> items_;
     std::string commitSha_;
+    std::atomic<uint64_t> catalogEpoch_{1};
     bool loaded_ = false;
     bool smokeTestMode_ = false;
 

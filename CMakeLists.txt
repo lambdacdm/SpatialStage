@@ -130,7 +130,9 @@ add_executable(SpatialStage WIN32
     src/app/workshop_presets.cpp
     src/app/gui_radar.cpp
     src/app/gui_soundstage_pages.cpp
-    src/app/gui_autoeq_page.cpp
+    src/app/gui_eq_state.cpp
+    src/app/gui_eq_proq.cpp
+    src/app/gui_eq_headphone.cpp
     src/app/gui_workshop_page.cpp
     src/app/gui_tools_pages.cpp
     src/app/gui_app.cpp

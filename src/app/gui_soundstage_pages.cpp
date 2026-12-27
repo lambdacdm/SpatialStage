@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "app/ui_typography.h"
 #include "app/ui_widgets.h"
 #include "imgui.h"
 
@@ -26,7 +27,7 @@ void SpatialStageApp::renderLeftPresetSidebar(float width, float height) {
     dl->AddLine(ImVec2(p0.x + width - 1.0f, p0.y), ImVec2(p0.x + width - 1.0f, p0.y + height), kColHairline, 1.0f);
 
     ImGui::SetCursorPos(ImVec2(dp(16), dp(22)));
-    ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, 20.0f);
+    ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, typo::kControlStrong);
     ImGui::TextColored(ImVec4(0.60f, 0.68f, 0.79f, 1.0f), "%s", uiIsGreenMode_ ? "多声道场景" : "声场预设");
     ImGui::PopFont();
     ImGui::Dummy(ImVec2(0, dp(10)));
@@ -41,7 +42,7 @@ void SpatialStageApp::renderLeftPresetSidebar(float width, float height) {
 
     const bool missingVirtualSink = uiSnap_.audioInitialized && !uiSnap_.preflight.hasVirtualSink;
     const SceneSlot curSlot = activeSceneSlot();
-    ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, 22.0f);
+    ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, typo::kNavPrimary);
     if (missingVirtualSink) ImGui::BeginDisabled();
     for (int i = 0; i < 4; ++i) {
         const auto& it = items[i];
@@ -110,7 +111,7 @@ void SpatialStageApp::renderLiveSceneAppStrip(SceneSlot slot, bool isGreen, floa
     const float localY0 = ImGui::GetCursorPosY();
     const float localX0 = ImGui::GetCursorPosX();
 
-    ImGui::PushFont(fonts_.regular, 18.5f);
+    ImGui::PushFont(fonts_.regular, typo::kBody);
     const char* prefix = (slot == SceneSlot::Music) ? "当前音乐"
                        : (slot == SceneSlot::Movie) ? "当前视频"
                                                     : "当前游戏";
@@ -249,7 +250,7 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
     const float topY = compact ? dp(12.0f) : dp(16.0f);
     const char* titleStr = missingVirtualSink ? "首次配置" : ConfigStore::sceneDisplayName(curSlot);
     ImGui::SetCursorPos(ImVec2(padX, topY));
-    ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, compact ? 29.0f : 32.0f);
+    ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, compact ? typo::kPageTitleCompact : typo::kPageTitle);
     const float titleW = ImGui::CalcTextSize(titleStr).x;
     ImGui::Text("%s", titleStr);
     ImGui::PopFont();
@@ -264,7 +265,7 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
                         : (config_.params.engineMode == EngineMode::VirtualStereo20 ? std::string("虚拟 2.0 音箱")
                                                                                     : std::string("全景空间声场"))))))));
 
-    ImGui::PushFont(fonts_.regular, 18.5f);
+    ImGui::PushFont(fonts_.regular, typo::kBody);
     const float natPillW = ImGui::CalcTextSize(rawModeTag.c_str()).x + dp(22.0f);
     ImGui::PopFont();
 
@@ -280,7 +281,7 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
         SceneProfile liveScene{};
         ConfigStore::captureSceneProfile(liveScene, config_.params);
         const bool atDefault = ConfigStore::isSceneAtDefault(isGreen, curSlot, liveScene);
-        ImGui::PushFont(fonts_.regular, 19.0f);
+        ImGui::PushFont(fonts_.regular, typo::kAction);
         defW = std::max(dp(84.0f), ImGui::CalcTextSize("默认").x + dp(34.0f));
         const float defH = dp(36.0f);
         ImGui::SetCursorPos(ImVec2(padX + contentW - defW, topY + dp(4.0f)));
@@ -328,7 +329,7 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
         }
     }
 
-    ImGui::PushFont(fonts_.regular, 18.5f);
+    ImGui::PushFont(fonts_.regular, typo::kBody);
     const ImVec2 winP0 = ImGui::GetWindowPos();
     const ImVec2 pillPos(winP0.x + padX + titleW + dp(14.0f), winP0.y + topY + dp(6.0f));
     const std::string modeTag = TruncateUtf8ToWidth(rawModeTag, maxPillTextW);
@@ -365,7 +366,7 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
     hoverReadoutAmb_ = false;
     const float readoutY = bodyY + leftTopOffset + domeH + dp(6.0f);
     auto drawCenterPill = [&](const char* txt, ImU32 bg, ImU32 bd, ImU32 fg) {
-        ImGui::PushFont(fonts_.regular, 18.5f);
+        ImGui::PushFont(fonts_.regular, typo::kBody);
         const ImVec2 ts = ImGui::CalcTextSize(txt);
         const float ph = dp(38.0f);
         const float pw = std::min(leftW, ts.x + dp(28.0f));
@@ -386,7 +387,7 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
         drawCenterPill(offTxt.c_str(), kColGlassBg, kColHairline, kColTextSecondary);
     } else if (wsTakeover) {
         // Clear, one-click return to standard surround when Workshop is currently taking over
-        ImGui::PushFont(fonts_.regular, 18.5f);
+        ImGui::PushFont(fonts_.regular, typo::kBody);
         const std::string btnLbl = "创意工坊生效中 · 切回标准声场##ws_exit_pill";
         const float bw = std::min(leftW, ImGui::CalcTextSize("创意工坊生效中 · 切回标准声场").x + dp(34.0f));
         ImGui::SetCursorPos(ImVec2(padX + (leftW - bw) * 0.5f, readoutY + dp(6.0f)));
@@ -395,7 +396,7 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
             pushParamsAndSave(true);
         }
         ImGui::PopFont();
-        ImGui::PushFont(fonts_.regular, 18.0f);
+        ImGui::PushFont(fonts_.regular, typo::kCaption);
         const std::string subHint = "当前预设：" + activeWorkshopTitle() + "（可在「创意工坊」中调节）";
         const std::string truncSub = TruncateUtf8ToWidth(subHint, leftW);
         const ImVec2 hts = ImGui::CalcTextSize(truncSub.c_str());
@@ -416,7 +417,7 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
         const SceneProfile defProf = ConfigStore::defaultSceneProfile(false, curSlot);
         const bool canAmb = !isEaryMode;
         ImGui::PushID(capsuleEpoch_);
-        ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, 19.0f);
+        ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, typo::kAction);
         const float padIn = dp(13.0f) * 2.0f + dp(62.0f) + dp(9.0f) + dp(5.0f);
         const float estW1 = ImGui::CalcTextSize("声场宽度").x + ImGui::CalcTextSize("°").x + padIn;
         const float estW2 = canAmb ? (ImGui::CalcTextSize("空间氛围").x + ImGui::CalcTextSize("%").x + padIn) : 0.0f;
@@ -447,7 +448,7 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
         ImGui::PopFont();
         ImGui::PopID();
 
-        ImGui::PushFont(fonts_.regular, 18.5f);
+        ImGui::PushFont(fonts_.regular, typo::kBody);
         const char* hintTxt = canAmb ? "可拖动圆周蓝弧 / 外侧虚环，或点击数值直接输入"
                                      : "可拖动圆周蓝弧，或点击数值直接输入";
         const ImVec2 hts = ImGui::CalcTextSize(hintTxt);
@@ -482,19 +483,19 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
         rdl->ChannelsSetCurrent(1);
 
         ImGui::SetCursorPos(ImVec2(cardX + cardPadX, cardY + cardPadY));
-        ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, 23.5f);
+        ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, typo::kCardTitle);
         ImGui::TextColored(ImVec4(0.95f, 0.97f, 1.0f, 1.0f), "安装免费虚拟声卡，开启空间音效");
         ImGui::PopFont();
 
         ImGui::Dummy(ImVec2(0, dp(4)));
         ImGui::SetCursorPosX(cardX + cardPadX);
-        ImGui::PushFont(fonts_.regular, 18.5f);
+        ImGui::PushFont(fonts_.regular, typo::kBody);
         DrawWrappedTextUtf8("Windows 需要借助虚拟声卡将系统音频送入空间引擎，装一次永久免维护。",
                             innerW, ImVec4(0.70f, 0.78f, 0.88f, 1.0f), dp(2.0f));
         ImGui::PopFont();
 
         ImGui::Dummy(ImVec2(0, dp(16)));
-        ImGui::PushFont(fonts_.regular, 19.5f);
+        ImGui::PushFont(fonts_.regular, typo::kControl);
         const float badgeD = dp(26.0f);
         const float txtX = cardX + cardPadX + badgeD + dp(12.0f);
         const float txtMaxW = std::max(dp(120.0f), innerW - badgeD - dp(12.0f));
@@ -506,7 +507,7 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
             const ImVec2 c(sp.x + badgeD * 0.5f, sp.y + stepLineH * 0.5f);
             rdl->AddCircleFilled(c, badgeD * 0.5f, IM_COL32(38, 216, 246, 40), 20);
             rdl->AddCircle(c, badgeD * 0.5f, IM_COL32(38, 216, 246, 185), 20, 1.15f);
-            ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, 18.0f);
+            ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, typo::kCaption);
             const ImVec2 nts = ImGui::CalcTextSize(num);
             rdl->AddText(ImVec2(c.x - nts.x * 0.5f, c.y - nts.y * 0.5f), kColCyanBright, num);
             ImGui::PopFont();
@@ -525,7 +526,7 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
         const float bHalfW = std::floor((innerW - bGap) * 0.5f);
         const float bPrimaryH = dp(44.0f);
         const float bSecH = dp(40.0f);
-        ImGui::PushFont(fonts_.regular, 19.0f);
+        ImGui::PushFont(fonts_.regular, typo::kAction);
 
         // Full-width primary CTA (blue highlight shifts cleanly to "安装后刷新检测" once user clicks download!)
         ImGui::SetCursorPosX(cardX + cardPadX);
@@ -541,7 +542,7 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
         }
 
         ImGui::Dummy(ImVec2(0, dp(10)));
-        ImGui::PushFont(fonts_.regular, 18.5f);
+        ImGui::PushFont(fonts_.regular, typo::kBody);
         ImGui::SetCursorPosX(cardX + cardPadX);
         if (DolbyOutlineButton("刷新检测##ob_ref", ImVec2(bHalfW, bSecH), dpiScale_, onboardingDownloadClicked_)) {
             postControlTask([this]() {
@@ -568,7 +569,7 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
         rdl->ChannelsMerge();
 
         ImGui::SetCursorPos(ImVec2(cardX + dp(4.0f), cardY + cardActualH + dp(12.0f)));
-        ImGui::PushFont(fonts_.regular, 18.0f);
+        ImGui::PushFont(fonts_.regular, typo::kCaption);
         ImGui::TextDisabled("装好后顶部「均衡器 / 应用 / 高级调音」与左侧预设将自动解锁；「设置」页随时可用。");
         ImGui::PopFont();
 
@@ -581,7 +582,7 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
     const char* masterTitle = isHt ? "家庭影院环绕" : "环绕声虚拟";
     const float masterRowY = colPadTop;
     const float togH = std::round(28.0f * dpiScale_);
-    ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, narrow ? 23.0f : 25.0f);
+    ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, narrow ? typo::kBrandTitle : typo::kHeroTitle);
     const float masterTitleH = ImGui::GetTextLineHeight();
     const float masterRowH = std::max(masterTitleH, togH);
     ImGui::SetCursorPos(ImVec2(colPadX, masterRowY + (masterRowH - masterTitleH) * 0.5f));
@@ -591,14 +592,14 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
     ImGui::SameLine(0, dp(12.0f));
     ImGui::SetCursorPosY(masterRowY + (masterRowH - togH) * 0.5f);
     bool spOn = config_.params.spatialEnabled;
-    ImGui::PushFont(fonts_.regular, 19.5f);
+    ImGui::PushFont(fonts_.regular, typo::kControl);
     if (DolbyToggle("##hero_master_sp", &spOn, "开", "关", dpiScale_)) {
         toggleSpatialEnabled(true);
     }
     ImGui::PopFont();
 
     // Right-aligned 全局应用 [──●] (no redundant "开"/"关" text!)
-    ImGui::PushFont(fonts_.regular, 19.5f);
+    ImGui::PushFont(fonts_.regular, typo::kControl);
     const char* gmLbl = "全局应用";
     const float gmLblW = ImGui::CalcTextSize(gmLbl).x;
     const float gmTogW = CalcDolbyToggleWidth("", "", dpiScale_);
@@ -626,7 +627,7 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
 
     // Concise 1-line listening reminder (removed "（使用外放音箱请关闭）")
     ImGui::SetCursorPos(ImVec2(colPadX, masterRowY + masterRowH + dp(4.0f)));
-    ImGui::PushFont(fonts_.regular, 18.5f);
+    ImGui::PushFont(fonts_.regular, typo::kBody);
     if (!isHt) {
         const ImVec2 subScr = ImGui::GetCursorScreenPos();
         const float subH = ImGui::GetTextLineHeight();
@@ -660,11 +661,11 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
     auto drawVirtualSoundstageSelector = [&]() {
         const bool modeDisabled = !enabled || isNative || isHt;
         ImGui::SetCursorPosX(grpPadX);
-        ImGui::PushFont(fonts_.regular, compact ? 19.5f : 20.0f);
+        ImGui::PushFont(fonts_.regular, compact ? typo::kControl : typo::kControlStrong);
         ImGui::TextColored(modeDisabled ? ImVec4(0.50f, 0.56f, 0.66f, 1.0f) : ImVec4(0.84f, 0.89f, 0.96f, 1.0f), "虚拟声场");
         if (enabled && isNative) {
             ImGui::SameLine();
-            ImGui::PushFont(fonts_.regular, 18.0f);
+            ImGui::PushFont(fonts_.regular, typo::kCaption);
             const char* nt = "原生多声道直通中，无需上混";
             ImGui::SetCursorPosX(grpPadX + grpInnerW - ImGui::CalcTextSize(nt).x);
             ImGui::TextColored(ImVec4(0.20f, 0.86f, 0.58f, 1.0f), "%s", nt);
@@ -674,7 +675,7 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
         ImGui::Dummy(ImVec2(0, dp(4)));
         if (modeDisabled) ImGui::BeginDisabled();
         ImGui::SetCursorPosX(grpPadX);
-        ImGui::PushFont(fonts_.regular, compact ? 19.0f : 19.5f);
+        ImGui::PushFont(fonts_.regular, compact ? typo::kAction : typo::kControl);
         const char* modeLbls[3] = { "全景声", "虚拟 7.1", "虚拟 2.0 音箱" };
         int modeUiIdx = 0;
         if (config_.params.engineMode == EngineMode::WideStage71OBR || config_.params.engineMode == EngineMode::EaryRef) {
@@ -697,13 +698,13 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
     auto drawCompactRoomCards = [&]() {
         const bool roomDisabled = !enabled || isHt;
         ImGui::SetCursorPosX(grpPadX);
-        ImGui::PushFont(fonts_.regular, compact ? 19.5f : 20.0f);
+        ImGui::PushFont(fonts_.regular, compact ? typo::kControl : typo::kControlStrong);
         ImGui::TextColored(roomDisabled ? ImVec4(0.50f, 0.56f, 0.66f, 1.0f) : ImVec4(0.84f, 0.89f, 0.96f, 1.0f), "虚拟听音室");
         ImGui::PopFont();
         ImGui::Dummy(ImVec2(0, dp(4)));
         if (roomDisabled) ImGui::BeginDisabled();
         ImGui::SetCursorPosX(grpPadX);
-        ImGui::PushFont(fonts_.regular, compact ? 19.0f : 19.5f);
+        ImGui::PushFont(fonts_.regular, compact ? typo::kAction : typo::kControl);
         const char* roomLbls[3] = { "音乐室", "无反射监听", "混响大厅" };
         int roomUiIdx = static_cast<int>(config_.params.roomProfile);
         if (DolbySegmented("##hero_room_seg", roomLbls, 3, &roomUiIdx, grpInnerW, segBtnH, dpiScale_)) {
@@ -723,12 +724,12 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
 
         // Left: 重低音音量 (-6 .. +6 dB)
         ImGui::SetCursorPos(ImVec2(grpPadX, rowY));
-        ImGui::PushFont(fonts_.regular, 19.5f);
+        ImGui::PushFont(fonts_.regular, typo::kControl);
         ImGui::Text("重低音音量");
         ImGui::PopFont();
         char bBuf[20];
         std::snprintf(bBuf, sizeof(bBuf), "%+.1f dB", config_.params.nativeLfeGainDb);
-        ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, 18.5f);
+        ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, typo::kBody);
         ImGui::SameLine();
         ImGui::SetCursorPosX(grpPadX + halfW - ImGui::CalcTextSize(bBuf).x);
         ImGui::TextColored(ImVec4(0.20f, 0.86f, 0.58f, 1.0f), "%s", bBuf);
@@ -741,12 +742,12 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
         // Right: 侧后方音量 (-3 .. +6 dB)
         const float rx2 = grpPadX + halfW + slGap;
         ImGui::SetCursorPos(ImVec2(rx2, rowY));
-        ImGui::PushFont(fonts_.regular, 19.5f);
+        ImGui::PushFont(fonts_.regular, typo::kControl);
         ImGui::Text("侧后方音量");
         ImGui::PopFont();
         char sBuf[20];
         std::snprintf(sBuf, sizeof(sBuf), "%+.1f dB", config_.params.nativeSurroundTrimDb);
-        ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, 18.5f);
+        ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, typo::kBody);
         ImGui::SameLine();
         ImGui::SetCursorPosX(rx2 + halfW - ImGui::CalcTextSize(sBuf).x);
         ImGui::TextColored(ImVec4(0.20f, 0.86f, 0.58f, 1.0f), "%s", sBuf);
@@ -789,13 +790,13 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
 
         const bool movStyleDisabled = !enabled || (isHt && isNative);
         ImGui::SetCursorPosX(grpPadX);
-        ImGui::PushFont(fonts_.regular, compact ? 19.5f : 20.0f);
+        ImGui::PushFont(fonts_.regular, compact ? typo::kControl : typo::kControlStrong);
         ImGui::TextColored(!movStyleDisabled ? ImVec4(0.84f, 0.89f, 0.96f, 1.0f) : ImVec4(0.50f, 0.56f, 0.66f, 1.0f), "观影风格");
         ImGui::PopFont();
         ImGui::Dummy(ImVec2(0, dp(4)));
         if (movStyleDisabled) ImGui::BeginDisabled();
         ImGui::SetCursorPosX(grpPadX);
-        ImGui::PushFont(fonts_.regular, compact ? 19.0f : 19.5f);
+        ImGui::PushFont(fonts_.regular, compact ? typo::kAction : typo::kControl);
         const char* movLbls[3] = { "标准影院", "清晰对白", "深夜模式" };
         if (DolbySegmented("##mov_style", movLbls, 3, &movIdx, grpInnerW, dp(38.0f), dpiScale_)) {
             config_.params.roomProfile = RoomProfile::Ambient;
@@ -823,7 +824,7 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
         ImGui::Dummy(ImVec2(0, dp(12)));
         if (movVocDisabled) ImGui::BeginDisabled();
         ImGui::SetCursorPosX(grpPadX);
-        ImGui::PushFont(fonts_.regular, compact ? 19.5f : 20.0f);
+        ImGui::PushFont(fonts_.regular, compact ? typo::kControl : typo::kControlStrong);
         ImGui::Text("人声对白增强");
         if (movVocDisabled && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
             DolbyTooltip(movVocDisabledTip, dpiScale_);
@@ -832,7 +833,7 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
         char vBuf[16];
         std::snprintf(vBuf, sizeof(vBuf), "%.0f%%", config_.params.vocalDirectMix * 100.0f);
         ImGui::SameLine();
-        ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, 18.5f);
+        ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, typo::kBody);
         ImGui::SetCursorPosX(grpPadX + grpInnerW - ImGui::CalcTextSize(vBuf).x);
         ImGui::TextColored(ImVec4(0.15f, 0.85f, 0.96f, 1.0f), "%s", vBuf);
         ImGui::PopFont();
@@ -850,7 +851,7 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
         ImGui::Dummy(ImVec2(0, dp(12)));
 
         ImGui::SetCursorPosX(grpPadX);
-        ImGui::PushFont(fonts_.regular, compact ? 19.5f : 20.0f);
+        ImGui::PushFont(fonts_.regular, compact ? typo::kControl : typo::kControlStrong);
         ImGui::TextColored(enabled ? ImVec4(0.84f, 0.89f, 0.96f, 1.0f) : ImVec4(0.50f, 0.56f, 0.66f, 1.0f), "游戏模式");
         ImGui::PopFont();
         ImGui::Dummy(ImVec2(0, dp(4)));
@@ -858,7 +859,7 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
         const bool gameRoomDisabled = !enabled || isHt;
         if (gameRoomDisabled) ImGui::BeginDisabled();
         ImGui::SetCursorPosX(grpPadX);
-        ImGui::PushFont(fonts_.regular, compact ? 19.0f : 19.5f);
+        ImGui::PushFont(fonts_.regular, compact ? typo::kAction : typo::kControl);
         const char* gmLbls[2] = { "竞技定位", "3A 沉浸" };
         int gmIdx = (config_.params.roomProfile == RoomProfile::Direct) ? 0
                   : ((config_.params.roomProfile == RoomProfile::Ambient) ? 1 : -1);
@@ -882,7 +883,7 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
         } else if (!isHt) {
             ImGui::Dummy(ImVec2(0, dp(10)));
             ImGui::SetCursorPosX(grpPadX);
-            ImGui::PushFont(fonts_.regular, 18.0f);
+            ImGui::PushFont(fonts_.regular, typo::kCaption);
             DrawWrappedTextUtf8("当前为 2.0 信号（接入原生 5.1/7.1 游戏时自动展开重低音与侧后方调节）",
                                 grpInnerW, ImVec4(0.56f, 0.64f, 0.76f, 0.90f), dp(2.0f));
             ImGui::PopFont();
@@ -897,13 +898,13 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
 
             const bool latDisabled = !enabled || isStereo20 || isEaryMode;
             ImGui::SetCursorPosX(grpPadX);
-            ImGui::PushFont(fonts_.regular, compact ? 19.5f : 20.0f);
+            ImGui::PushFont(fonts_.regular, compact ? typo::kControl : typo::kControlStrong);
             ImGui::TextColored(latDisabled ? ImVec4(0.50f, 0.56f, 0.66f, 1.0f) : ImVec4(0.84f, 0.89f, 0.96f, 1.0f), "延迟模式");
             ImGui::PopFont();
             ImGui::Dummy(ImVec2(0, dp(4)));
             if (latDisabled) ImGui::BeginDisabled();
             ImGui::SetCursorPosX(grpPadX);
-            ImGui::PushFont(fonts_.regular, compact ? 18.5f : 19.5f);
+            ImGui::PushFont(fonts_.regular, compact ? typo::kBody : typo::kControl);
             const char* latLbls[3] = { "低延迟 9.3ms", "平衡 20ms", "高解析 40ms" };
             int latIdx = static_cast<int>(config_.params.latencyMode);
             if (DolbySegmented("##cust_lat", latLbls, 3, &latIdx, grpInnerW, segBtnH, dpiScale_)) {
@@ -915,7 +916,7 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
         } else {
             // Custom-Green: skip disabled 2.0 controls so it fits comfortably even at 670dp min height!
             ImGui::SetCursorPosX(grpPadX);
-            ImGui::PushFont(fonts_.regular, 18.0f);
+            ImGui::PushFont(fonts_.regular, typo::kCaption);
             ImGui::TextColored(ImVec4(0.20f, 0.86f, 0.58f, 1.0f), "原生 5.1/7.1 多声道直通中 · 已跳过上混零延迟输出");
             ImGui::PopFont();
             ImGui::Dummy(ImVec2(0, dp(10)));
@@ -943,7 +944,7 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
                              : "自动平滑声音的响度落差";
     ImGui::SetCursorPos(ImVec2(colPadX, grpStartY + actualGrpH + (compact ? dp(9.0f) : dp(18.0f))));
     const float eqColX = colPadX + rw * 0.42f;
-    ImGui::PushFont(fonts_.regular, compact ? 19.0f : 20.0f);
+    ImGui::PushFont(fonts_.regular, compact ? typo::kAction : typo::kControlStrong);
     ImGui::TextColored(isHt ? ImVec4(0.50f, 0.56f, 0.66f, 1.0f) : ImVec4(0.84f, 0.89f, 0.96f, 1.0f), "音量调节器");
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
         DolbyTooltip(lvTip, dpiScale_);
@@ -956,7 +957,7 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
 
     ImGui::SetCursorPosX(colPadX);
     bool lvOn = (config_.params.levelerStrength != LevelerStrength::Off);
-    ImGui::PushFont(fonts_.regular, 19.5f);
+    ImGui::PushFont(fonts_.regular, typo::kControl);
     if (isHt) ImGui::BeginDisabled();
     if (DolbyToggle("##quick_lv", &lvOn, "开", "关", dpiScale_)) {
         config_.params.levelerStrength = lvOn ? LevelerStrength::Medium : LevelerStrength::Off;
@@ -974,7 +975,7 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
     }
     ImGui::PopFont();
     ImGui::SameLine(0, dp(12));
-    ImGui::PushFont(fonts_.regular, 18.5f);
+    ImGui::PushFont(fonts_.regular, typo::kBody);
     if (DolbyOutlineButton("调整均衡器##go_eq", ImVec2(0, compact ? dp(32) : dp(36)), dpiScale_)) {
         eqSubTab_ = 0;
         activePage_ = AppPage::Equalizer;

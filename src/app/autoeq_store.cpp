@@ -858,6 +858,7 @@ bool AutoEqStore::loadFromMemory(const uint8_t* data, size_t size) {
         items_ = std::move(parsed);
         commitSha_ = std::move(sha);
         loaded_ = true;
+        catalogEpoch_.fetch_add(1, std::memory_order_release);
     }
 
     if (!smokeTestMode_) {
@@ -1278,6 +1279,7 @@ int AutoEqStore::mergeCloudIndexLocked(const std::vector<CloudIndexEntry>& cloud
                 }
             }
         }
+        catalogEpoch_.fetch_add(1, std::memory_order_release);
     }
     return added;
 }
@@ -1695,6 +1697,7 @@ void AutoEqStore::workerLoop() {
                             it.raw.targetBassDb = it.targetBassDb;
                             it.hasRawProfile = true;
                             it.isCloudOnly = false;
+                            catalogEpoch_.fetch_add(1, std::memory_order_release);
                             break;
                         }
                     }
