@@ -28,6 +28,7 @@ endif()
 
 include(cmake/obr.cmake)
 include(cmake/lua.cmake)
+include(cmake/mysofa.cmake)
 
 # Core DSP static library (pure C++20, zero UI / OS audio dependency)
 set(SPATIAL_DSP_SOURCES
@@ -38,7 +39,9 @@ set(SPATIAL_DSP_SOURCES
     src/dsp/eq_bank.cpp
     src/dsp/autoeq_calibrator.cpp
     src/dsp/personal_hearing.cpp
+    src/dsp/sofa_loader.cpp
     src/dsp/discrete_pinna.cpp
+    src/dsp/custom_sofa_3oa.cpp
     src/dsp/workshop_sandbox.cpp
     src/dsp/workshop_engine.cpp
     src/dsp/spatial_engine.cpp
@@ -61,7 +64,7 @@ endif()
 
 add_library(spatial_dsp STATIC ${SPATIAL_DSP_SOURCES})
 target_include_directories(spatial_dsp PUBLIC src)
-target_link_libraries(spatial_dsp PUBLIC obr pffft lua54_sandbox)
+target_link_libraries(spatial_dsp PUBLIC obr pffft lua54_sandbox PRIVATE mysofa_static)
 if(SPATIALSTAGE_INTERNAL_AB_BENCH)
     target_compile_definitions(spatial_dsp PUBLIC SPATIALSTAGE_INTERNAL_AB_BENCH)
 endif()
@@ -101,6 +104,11 @@ target_link_libraries(wasapi_probe PRIVATE ole32 advapi32 runtimeobject avrt)
 # Phase 1 verification, calibration, and offline WAV ear-gate bench
 add_executable(dsp_tests tests/dsp_tests.cpp)
 target_link_libraries(dsp_tests PRIVATE spatial_app_core)
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/libmysofa/share/MIT_KEMAR_normal_pinna.sofa")
+    target_compile_definitions(dsp_tests PRIVATE
+        SPATIAL_MYSOFA_TEST_DIR="${CMAKE_CURRENT_SOURCE_DIR}/third_party/libmysofa"
+    )
+endif()
 
 add_executable(calibrate_modes tools/calibrate_modes.cpp)
 target_link_libraries(calibrate_modes PRIVATE spatial_dsp)

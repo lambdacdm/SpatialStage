@@ -823,9 +823,6 @@ bool ConfigStore::saveToPath(const std::wstring& path, const AppConfig& cfg, boo
     f << "pinnaEarlyRefEnabled=" << (p.pinnaEarlyRefEnabled ? 1 : 0) << "\n";
     f << "pinnaCustomWavPath=" << AudioDeviceManager::wideToUtf8(cfg.pinnaCustomWavPath) << "\n";
     f << "pinnaCustomWavName=" << sanitizeLine(cfg.pinnaCustomWavName) << "\n";
-    f << "pinnaHotkeyEnabled=" << (cfg.pinnaHotkeyEnabled ? 1 : 0) << "\n";
-    f << "pinnaHotkeyModifiers=" << cfg.pinnaHotkeyModifiers << "\n";
-    f << "pinnaHotkeyVk=" << cfg.pinnaHotkeyVk << "\n";
 
     // Parallel Scene Slots (5 Blue 2.0 + 5 Green 5.1/7.1) & Per-Scene Headphone Slots (5 scenes)
     for (int i = 0; i < static_cast<int>(SceneSlot::Count); ++i) {
@@ -1130,9 +1127,9 @@ bool ConfigStore::loadFromPath(const std::wstring& path, AppConfig& cfg, bool pe
         else if (k == "pinnaEarlyRefEnabled") p.pinnaEarlyRefEnabled = (asInt() != 0);
         else if (k == "pinnaCustomWavPath") cfg.pinnaCustomWavPath = AudioDeviceManager::utf8ToWide(v);
         else if (k == "pinnaCustomWavName") cfg.pinnaCustomWavName = v;
-        else if (k == "pinnaHotkeyEnabled") cfg.pinnaHotkeyEnabled = (asInt() != 0);
-        else if (k == "pinnaHotkeyModifiers") cfg.pinnaHotkeyModifiers = static_cast<uint32_t>(asInt());
-        else if (k == "pinnaHotkeyVk") cfg.pinnaHotkeyVk = static_cast<uint32_t>(asInt());
+        else if (k == "pinnaHotkeyEnabled" || k == "pinnaHotkeyModifiers" || k == "pinnaHotkeyVk") {
+            // Legacy v1.3/v1.4 pinna hotkey removed in v1.5; ignore cleanly for backward INI compatibility
+        }
         else if (k.size() > 4 && k[0] == 'h' && k[1] == 'p' &&
                  k[2] >= '0' && k[2] < static_cast<char>('0' + static_cast<int>(SceneSlot::Count)) && k[3] == '_') {
             const size_t slotIdx = static_cast<size_t>(k[2] - '0');
@@ -1396,12 +1393,6 @@ bool ConfigStore::loadFromPath(const std::wstring& path, AppConfig& cfg, bool pe
         }
         p.hpCalUserPreampDb = 0.0f;
         migrated = true;
-    }
-
-    // Prevent hand-edited hotkey collision between spatial toggle & pinna hot-swap (Red Team #3 [C4])
-    if (cfg.pinnaHotkeyVk == cfg.hotkeyVk && cfg.pinnaHotkeyModifiers == cfg.hotkeyModifiers) {
-        cfg.pinnaHotkeyModifiers = MOD_CONTROL | MOD_ALT;
-        cfg.pinnaHotkeyVk = 'H';
     }
 
     if (migrated && persistMigration) {

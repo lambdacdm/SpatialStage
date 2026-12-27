@@ -71,7 +71,9 @@ public:
                       const float* const* nativeCh = nullptr,
                       int nativeChCount = 0,
                       bool nativeIs51 = false,
-                      float* outHtLfe = nullptr) noexcept;
+                      float* outHtLfe = nullptr,
+                      int overrideBassDelaySamples = -1,
+                      float overrideDirGainMatch = -1.0f) noexcept;
 
     // Current algorithmic STFT latency of the active workshop script (0 if pure time-domain stems or native 7.1 Play-B).
     int currentLatencySamples(bool nativeSurround = false) const noexcept {

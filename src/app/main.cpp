@@ -294,8 +294,6 @@ LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         case WM_HOTKEY:
             if (wParam == spatial::kGlobalHotkeyId && g_app) {
                 g_app->toggleSpatialEnabled(true);
-            } else if (wParam == spatial::kPinnaHotkeyId && g_app) {
-                g_app->cyclePinnaProfileHotkey(true);
             }
             return 0;
 

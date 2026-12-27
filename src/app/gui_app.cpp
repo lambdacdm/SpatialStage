@@ -135,13 +135,22 @@ bool SpatialStageApp::initialize(HWND hwnd, HINSTANCE hInst, float dpiScale,
     engine_.prepare(48000);
     initWorkshopUi();
     initAutoEqUi();
-    if (!config_.pinnaCustomWavPath.empty() && std::filesystem::exists(config_.pinnaCustomWavPath)) {
-        const auto lr = engine_.discreteConvolverMut().loadCustomWavFromPath(config_.pinnaCustomWavPath);
+    if (!config_.pinnaCustomWavPath.empty()) {
+        std::error_code ec;
+        const bool exists = std::filesystem::exists(config_.pinnaCustomWavPath, ec) && !ec;
+        const PinnaWavLoadResult lr = exists
+            ? engine_.loadCustomPinnaFromPath(config_.pinnaCustomWavPath)
+            : PinnaWavLoadResult{};
+        earUi_.customSupports3OA = lr.ok && lr.supports3OA;
         if (!lr.ok && config_.params.pinnaProfileId == static_cast<int>(PinnaProfileId::CustomWav)) {
             config_.params.pinnaProfileId = static_cast<int>(PinnaProfileId::ObrDefault);
+            if (!smokeTestMode_) configDirty_ = true;
+            setEarToast("上次导入的耳模文件不存在或无法读取，已切回默认引擎", kColAmber);
         }
     } else if (config_.params.pinnaProfileId == static_cast<int>(PinnaProfileId::CustomWav)) {
         config_.params.pinnaProfileId = static_cast<int>(PinnaProfileId::ObrDefault);
+        earUi_.customSupports3OA = false;
+        if (!smokeTestMode_) configDirty_ = true;
     }
     if (config_.params.pinnaProfileId != static_cast<int>(PinnaProfileId::ObrDefault)) {
         rebuildActivePinnaSlot(false);
@@ -164,7 +173,6 @@ bool SpatialStageApp::initialize(HWND hwnd, HINSTANCE hInst, float dpiScale,
         trayHotkey_.updateTrayTooltip(config_.params.spatialEnabled,
                                       AudioDeviceManager::utf8ToWide(ConfigStore::sceneDisplayName(activeSceneSlot())));
         hotkeyConflict_ = !trayHotkey_.registerHotkey(hwnd_, config_.hotkeyModifiers, config_.hotkeyVk);
-        updatePinnaHotkeyRegistration();
 
         // 3. Launch dedicated MTA AudioControlWorker (ALL CoreAudio/WASAPI/WinRT work runs strictly there!)
         AudioControlInitConfig initCfg{};
@@ -207,7 +215,6 @@ void SpatialStageApp::detachShellUi() {
     audioCtrl_.detachWakeCallback();
     abortHearingTest();
     trayHotkey_.unregisterHotkey(hwnd_);
-    trayHotkey_.unregisterPinnaHotkey(hwnd_);
     trayHotkey_.destroyTray();
     osd_.destroy();
 }
@@ -293,13 +300,17 @@ void SpatialStageApp::syncActiveParamsToCurrentScene() noexcept {
     ConfigStore::captureSceneProfile(activeSceneProfileMut(), config_.params);
 }
 
+void SpatialStageApp::syncPinnaRoomIfNeeded(RoomProfile targetRoom) {
+    if (config_.params.pinnaProfileId != static_cast<int>(PinnaProfileId::ObrDefault) &&
+        earUi_.pinnaMetrics.isDryHrir &&
+        targetRoom != earUi_.lastBuiltPinnaRoom) {
+        rebuildActivePinnaSlot(false, &targetRoom);
+    }
+}
+
 void SpatialStageApp::pushParamsAndSave(bool saveToDisk) {
     syncActiveParamsToCurrentScene();
-    if (config_.params.pinnaProfileId != static_cast<int>(PinnaProfileId::ObrDefault) &&
-        earUi_.pinnaMetrics.isDryHrir && config_.params.pinnaEarlyRefEnabled &&
-        config_.params.roomProfile != earUi_.lastBuiltPinnaRoom) {
-        rebuildActivePinnaSlot(false);
-    }
+    syncPinnaRoomIfNeeded(config_.params.roomProfile);
     engine_.publishParams(config_.params);
     if (smokeTestMode_) return; // Hard isolation: smoke tests NEVER dirty or overwrite user config.ini!
     configDirty_ = true;
@@ -329,39 +340,6 @@ void SpatialStageApp::smokeForceGreenMode() noexcept {
     syncFlavorUiAfterSceneChange();
     syncHeadphoneUiAfterSceneChange();
     engine_.publishParams(config_.params);
-}
-
-void SpatialStageApp::updatePinnaHotkeyRegistration() {
-    if (smokeTestMode_ || !hwnd_) return;
-    trayHotkey_.unregisterPinnaHotkey(hwnd_);
-    pinnaHotkeyConflict_ = false;
-    if (!config_.pinnaHotkeyEnabled) return;
-    if (config_.pinnaHotkeyModifiers == config_.hotkeyModifiers &&
-        config_.pinnaHotkeyVk == config_.hotkeyVk) {
-        pinnaHotkeyConflict_ = true;
-        return;
-    }
-    pinnaHotkeyConflict_ = !trayHotkey_.registerPinnaHotkey(
-        hwnd_, config_.pinnaHotkeyModifiers, config_.pinnaHotkeyVk);
-}
-
-void SpatialStageApp::cyclePinnaProfileHotkey(bool showOsd) {
-    const bool hasCustom = engine_.discreteConvolver().hasCustomWav();
-    const int count = hasCustom ? 5 : 4;
-    const int cur = std::clamp(config_.params.pinnaProfileId, 0, count - 1);
-    const int next = (cur + 1) % count;
-    const auto nextId = static_cast<PinnaProfileId>(next);
-    applyPinnaSelection(nextId, true, true);
-
-    if (showOsd && config_.osdEnabled) {
-        std::string shortName = (nextId == PinnaProfileId::CustomWav && !config_.pinnaCustomWavName.empty())
-                                    ? config_.pinnaCustomWavName
-                                    : std::string(Discrete71Convolver::profileShortName(nextId));
-        const std::wstring nameW = AudioDeviceManager::utf8ToWide(shortName);
-        wchar_t sub[160];
-        swprintf_s(sub, L"%ls  (%d/%d)", nameW.c_str(), next + 1, count);
-        osd_.showToast(L"耳模已热切", sub, true);
-    }
 }
 
 void SpatialStageApp::syncFlavorUiAfterSceneChange() noexcept {
@@ -417,12 +395,20 @@ void SpatialStageApp::toggleSpatialEnabled(bool showOsd) {
             } else if (config_.params.outputTarget != OutputTarget::Headphones) {
                 swprintf_s(sub, L"%ls  |  家庭影院多声道", sceneW.c_str());
             } else if (config_.params.engineMode == EngineMode::VirtualStereo20) {
-                swprintf_s(sub, L"%ls  |  虚拟 2.0 音箱", sceneW.c_str());
+                const bool discActive = (config_.params.pinnaProfileId != static_cast<int>(PinnaProfileId::ObrDefault));
+                swprintf_s(sub, discActive ? L"%ls  |  离散 2.0 音箱" : L"%ls  |  虚拟 2.0 音箱", sceneW.c_str());
             } else if (config_.params.engineMode == EngineMode::WideStage71OBR ||
                        config_.params.engineMode == EngineMode::EaryRef) {
-                swprintf_s(sub, L"%ls  |  %.0f° 虚拟 7.1 环绕", sceneW.c_str(), config_.params.stretchMaxDeg);
+                const bool discActive = (config_.params.pinnaProfileId != static_cast<int>(PinnaProfileId::ObrDefault));
+                swprintf_s(sub, discActive ? L"%ls  |  %.0f° 离散 7.1 环绕" : L"%ls  |  %.0f° 虚拟 7.1 环绕",
+                           sceneW.c_str(), config_.params.stretchMaxDeg);
             } else {
-                swprintf_s(sub, L"%ls  |  %.0f° 全景空间声场", sceneW.c_str(), config_.params.stretchMaxDeg);
+                const bool isCustom3OA = (config_.params.pinnaProfileId == static_cast<int>(PinnaProfileId::CustomWav)) &&
+                                         earUi_.customSupports3OA;
+                const bool isDiscOnly = (config_.params.pinnaProfileId != static_cast<int>(PinnaProfileId::ObrDefault)) && !isCustom3OA;
+                swprintf_s(sub, isCustom3OA ? L"%ls  |  %.0f° 3D 耳模全景声"
+                              : (isDiscOnly ? L"%ls  |  %.0f° 离散 7.1 环绕" : L"%ls  |  %.0f° 全景空间声场"),
+                           sceneW.c_str(), config_.params.stretchMaxDeg);
             }
             osd_.showToast(L"空间环绕声已启用", sub, true);
         } else {
@@ -566,6 +552,7 @@ void SpatialStageApp::updateBlueGreenStateMachine() {
         syncFlavorUiAfterSceneChange();
         syncHeadphoneUiAfterSceneChange();
         ++capsuleEpoch_;
+        syncPinnaRoomIfNeeded(config_.params.roomProfile);
         engine_.publishParams(config_.params);
         trayHotkey_.updateTrayTooltip(config_.params.spatialEnabled,
                                       AudioDeviceManager::utf8ToWide(ConfigStore::sceneDisplayName(activeSceneSlot())));
@@ -590,6 +577,7 @@ void SpatialStageApp::updateBlueGreenStateMachine() {
         syncFlavorUiAfterSceneChange();
         syncHeadphoneUiAfterSceneChange();
         ++capsuleEpoch_;
+        syncPinnaRoomIfNeeded(config_.params.roomProfile);
         engine_.publishParams(config_.params);
         configDirty_ = true;
         trayHotkey_.updateTrayTooltip(config_.params.spatialEnabled,
@@ -800,6 +788,7 @@ void SpatialStageApp::updateGamePresetStateMachine() {
     }
 
     if (publishNeeded) {
+        syncPinnaRoomIfNeeded(config_.params.roomProfile);
         engine_.publishParams(config_.params);
     }
 
@@ -912,6 +901,14 @@ void SpatialStageApp::tickPeriodic(bool windowVisible) {
 
     updateBlueGreenStateMachine();
     updateGamePresetStateMachine();
+    if (config_.params.workshopEnabled &&
+        config_.params.pinnaProfileId == static_cast<int>(PinnaProfileId::CustomWav) &&
+        earUi_.customSupports3OA) {
+        const auto wsTel = engine_.readWorkshopTelemetryUi();
+        if (wsTel.activeRoom != RoomProfile::Direct) {
+            syncPinnaRoomIfNeeded(wsTel.activeRoom);
+        }
+    }
     tickAutoEqOnlineStatus();
 
     // Drain worker-requested OSD toasts safely on the STA GUI thread that owns OsdWindow!
@@ -959,6 +956,8 @@ UiFrameFingerprint SpatialStageApp::computeUiFrameFingerprint() const noexcept {
     fp.exclusiveActive = tel.exclusiveActive.load(std::memory_order_relaxed);
     fp.feedbackTripped = m.feedbackTripped.load(std::memory_order_relaxed);
     fp.activeNativeSurround = (m.activeNativeSurround.load(std::memory_order_relaxed) != 0);
+    fp.activePinnaDiscrete = (m.activePinnaDiscrete.load(std::memory_order_relaxed) != 0);
+    fp.activeCustom3OA = (m.activeCustom3OA.load(std::memory_order_relaxed) != 0);
     fp.isGreenMode = uiIsGreenMode_;
     fp.gameOverlayEngaged = gameOverlayEngaged_;
     fp.gameEqOverlayActive = gameEqOverlayActive_;

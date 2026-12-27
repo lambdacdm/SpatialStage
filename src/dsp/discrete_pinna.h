@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "dsp/fft_wrapper.h"
+#include "dsp/sofa_loader.h"
 #include "dsp/spatial_types.h"
 
 namespace spatial {
@@ -31,7 +32,8 @@ struct PinnaSlotMetrics {
     int lowFreqDelaySamples = 64; // 40-80 Hz group delay (samples) for LFE / LR4 bass alignment
     float frontalLowFreqGain = 0.60f; // Signed 60 Hz frontal binaural gain for bass bypass alignment
     bool isDryHrir = true;      // True if source IR <= 512 taps (anechoic HRIR vs room BRIR)
-    bool isCustomFile = false;  // True if loaded from local WAV (triggers Impulcifer EQ conflict hint)
+    bool isCustomFile = false;  // True if loaded from local WAV / SOFA
+    bool isSofaFile = false;    // True if loaded from AES69 .sofa (excludes Impulcifer WAV EQ warning)
     int sourceChannels = 14;    // 7 or 14
     float origDurationMs = 0.0f;
 };
@@ -44,6 +46,10 @@ struct PinnaWavLoadResult {
     int origChannels = 0;
     int origFrames = 0;
     bool isDryHrir = false;
+    bool isSofaFile = false;
+    bool supports3OA = false;
+    float sphereCoveragePct = 0.0f;
+    int sofaMeasurements = 0;
 };
 
 // Zero-RT-allocation 14-channel (7 directional speakers x 2 ears) Overlap-Save Partitioned FDL Convolver.
@@ -73,10 +79,14 @@ public:
     bool prepare(int sampleRate, float refBinauralEnergy = 0.0f);
     void resetRtState() noexcept;
 
-    // UI/Worker thread: load a HeSuVi / Impulcifer 14ch or 7ch WAV file (PCM16/24/32, Float32/64, 0xFFFE).
-    // Automatically resamples to internal sampleRate and caches raw 14ch IR for instant Decay rebuilding!
+    // UI/Worker thread: load a HeSuVi / Impulcifer 14ch or 7ch WAV OR standard AES69 SimpleFreeFieldHRIR .sofa!
+    // Automatically dispatches by extension / magic bytes and resamples to internal sampleRate.
+    PinnaWavLoadResult loadCustomFileFromPath(const std::wstring& widePath);
     PinnaWavLoadResult loadCustomWavFromPath(const std::wstring& widePath);
     PinnaWavLoadResult loadCustomWavFromMemory(const uint8_t* bytes, size_t size, const std::string& label);
+    PinnaWavLoadResult loadCustomSofaFromPath(const std::wstring& widePath);
+    PinnaWavLoadResult loadCustomSofaFromMemory(const uint8_t* bytes, size_t size, const std::string& label);
+    PinnaWavLoadResult loadCustomSofaFromParsed(const ParsedSofaData& parsed, const std::string& label);
     void clearCustomWav();
     bool hasCustomWav() const noexcept;
     std::string customWavName() const;
@@ -154,6 +164,7 @@ private:
     std::array<std::vector<float>, 14> customRawIr14_{};
     bool hasCustomWav_ = false;
     bool customIsDry_ = false;
+    bool customIsSofa_ = false;
     int customOrigChannels_ = 14;
     std::string customWavName_;
 };

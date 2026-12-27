@@ -11,6 +11,7 @@
 #include "app/config_store.h"
 #include "app/gui_eq_internal.h"
 #include "app/workshop_presets.h"
+#include "dsp/custom_sofa_3oa.h"
 #include "dsp/discrete_pinna.h"
 #include "dsp/personal_hearing.h"
 #include "dsp/spatial_types.h"
@@ -120,6 +121,8 @@ struct UiFrameFingerprint {
     bool exclusiveActive = false;
     bool feedbackTripped = false;
     bool activeNativeSurround = false;
+    bool activePinnaDiscrete = false;
+    bool activeCustom3OA = false;
     bool isGreenMode = false;
     bool gameOverlayEngaged = false;
     bool gameEqOverlayActive = false;
@@ -259,8 +262,10 @@ struct EarUiState {
     std::array<float, kCenterAlignBands> draftCenterBal{ 0.0f, 0.0f, 0.0f };
     bool draftHasCenter = false;
 
-    // Cached active 7.1 discrete pinna metrics & dry-HRIR room sync tracker
+    // Cached active pinna / 3OA SOFA metrics & room sync tracker
     PinnaSlotMetrics pinnaMetrics{};
+    CustomSofa3OAMetrics custom3OAMetrics{};
+    bool customSupports3OA = false;
     RoomProfile lastBuiltPinnaRoom = RoomProfile::Ambient;
     int lastRadarAuditionCh = -1;
     float radarAuditionGlowSec = 0.0f;

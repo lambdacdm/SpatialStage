@@ -192,13 +192,10 @@ struct AppConfig {
     EqPresetId pinnedMusicExtraPreset = EqPresetId::MusicClassicalJazz;
     EqPresetId pinnedGameExtraPreset  = EqPresetId::GameAaaCinema;
 
-    // v1.3 Personal Left/Right Hearing Calibration & 7.1 Discrete Pinna / BRIR preferences
+    // v1.3/v1.5 Personal Left/Right Hearing Calibration & Pinna / BRIR / SOFA preferences
     HearingProfileConfig hearingProfile{};
     std::wstring pinnaCustomWavPath;
     std::string pinnaCustomWavName;
-    bool pinnaHotkeyEnabled = false;
-    uint32_t pinnaHotkeyModifiers = 0x0001 | 0x0008; // MOD_ALT | MOD_WIN
-    uint32_t pinnaHotkeyVk = 'H';
 };
 
 class ConfigStore {

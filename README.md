@@ -143,4 +143,4 @@ SpatialStage/
 ## 开源协议与致谢
 
 - 本项目本体采用 **[MIT License](LICENSE)** 开源。
-- 第三方组件协议与声明见 [`THIRD_PARTY_LICENSES.txt`](THIRD_PARTY_LICENSES.txt)（AOMedia OAR/OBR BSD-3 Clear + AOM Patent 1.0、Dear ImGui MIT、Eigen MPL-2.0 only、Abseil Apache-2.0、PFFFT BSD-like，零 GPL/AGPL 代码，零专有 SDK）。
+- 第三方组件协议与声明见 [`THIRD_PARTY_LICENSES.txt`](THIRD_PARTY_LICENSES.txt)（AOMedia OAR/OBR BSD-3 Clear + AOM Patent 1.0、Dear ImGui MIT、Eigen MPL-2.0 only、Abseil Apache-2.0、PFFFT BSD-like、Lua MIT、libmysofa BSD-3、zlib License，零 GPL/AGPL 代码，零专有 SDK）。

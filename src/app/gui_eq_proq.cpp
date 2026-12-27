@@ -176,107 +176,11 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
     }
     ImGui::PopFont();
 
-    // 1.5 Quick Cross-Category Preset Strip (Directly below top bar, directly above Pro-Q canvas!)
-    const float presetBarY = topY + dp(44.0f);
-    const float presetBarH = dp(30.0f);
-    {
-        static constexpr EqPresetId kQuickIds[6] = {
-            EqPresetId::MusicPop,
-            EqPresetId::MusicVocalAcg,
-            EqPresetId::MusicRockEdm,
-            EqPresetId::MovieCinema,
-            EqPresetId::GameCs2,
-            EqPresetId::GameValorant
-        };
-        const EqPresetId curActiveId =
-            (p.flavorEqEnabled && !sp.flavorManualModified && sp.activeCustomEqSlot < 0)
-                ? (gameEqOverlayActive_ && lastGameDecision_.effectiveGameEqId > 0
-                       ? static_cast<EqPresetId>(lastGameDecision_.effectiveGameEqId)
-                       : sp.flavorPresetId)
-                : EqPresetId::None;
-
-        ImGui::PushFont(fonts_.regular, narrowTopBar ? typo::kCaption : typo::kBody);
-        const char* libLbl = "预设库 >";
-        const float libW = ImGui::CalcTextSize(libLbl).x + dp(22.0f);
-        const float gapP = dp(6.0f);
-        const float pillsAreaW = std::max(dp(260.0f), contentW - libW - dp(10.0f));
-        const float eachW = std::floor((pillsAreaW - gapP * 5.0f) / 6.0f);
-
-        for (int i = 0; i < 6; ++i) {
-            const auto& def = eq_presets::get(kQuickIds[i]);
-            const bool isSel = (curActiveId == kQuickIds[i]);
-            char pid[48];
-            std::snprintf(pid, sizeof(pid), "%s##proq_qp_%d", def.shortLabel, i);
-            ImGui::SetCursorPos(ImVec2(padX + i * (eachW + gapP), presetBarY));
-            if (DolbyOutlineButton(pid, ImVec2(eachW, presetBarH), dpiScale_, isSel)) {
-                toggleOrApplySceneFlavorPreset(kQuickIds[i]);
-            }
-        }
-
-        // Right-aligned [预设库 >] button
-        const bool nonQuickActive = (curActiveId != EqPresetId::None) &&
-                                    std::none_of(std::begin(kQuickIds), std::end(kQuickIds),
-                                                 [&](EqPresetId q) { return q == curActiveId; });
-        ImGui::SetCursorPos(ImVec2(padX + contentW - libW, presetBarY));
-        if (DolbyOutlineButton("预设库 >##proq_presets", ImVec2(libW, presetBarH), dpiScale_, nonQuickActive)) {
-            ImGui::OpenPopup("##proq_preset_menu");
-        }
-        ImGui::PopFont();
-    }
-
-    // Preset Picker Popup
+    // Save-to-slot popup (opened from top-bar [存为槽位])
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(dp(10.0f), dp(8.0f)));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, dp(8.0f));
     ImGui::PushStyleColor(ImGuiCol_PopupBg, ImVec4(0.075f, 0.098f, 0.150f, 0.985f));
     ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.149f, 0.847f, 0.965f, 0.45f));
-    if (ImGui::BeginPopup("##proq_preset_menu")) {
-        ImGui::PushFont(fonts_.regular, typo::kBody);
-        if (ImGui::MenuItem("关闭风格均衡 (原声平坦)", nullptr, !p.flavorEqEnabled)) {
-            applySceneFlavorPreset(EqPresetId::None, true, true);
-        }
-        ImGui::Separator();
-        if (ImGui::BeginMenu("音乐曲风")) {
-            for (int id = static_cast<int>(EqPresetId::MusicPop); id <= static_cast<int>(EqPresetId::MusicLateNight); ++id) {
-                const auto pid = static_cast<EqPresetId>(id);
-                const auto& def = eq_presets::get(pid);
-                if (ImGui::MenuItem(def.fullLabel, nullptr, p.flavorEqEnabled && sp.flavorPresetId == pid)) {
-                    applySceneFlavorPreset(pid, true, true);
-                }
-            }
-            ImGui::EndMenu();
-        }
-        if (ImGui::BeginMenu("电影 / 影院")) {
-            for (int id = static_cast<int>(EqPresetId::MovieCinema); id <= static_cast<int>(EqPresetId::MovieLateNight); ++id) {
-                const auto pid = static_cast<EqPresetId>(id);
-                const auto& def = eq_presets::get(pid);
-                if (ImGui::MenuItem(def.fullLabel, nullptr, p.flavorEqEnabled && sp.flavorPresetId == pid)) {
-                    applySceneFlavorPreset(pid, true, true);
-                }
-            }
-            ImGui::EndMenu();
-        }
-        if (ImGui::BeginMenu("热门游戏听声辨位")) {
-            for (int id = static_cast<int>(EqPresetId::GameCs2); id <= static_cast<int>(EqPresetId::GameMoba); ++id) {
-                const auto pid = static_cast<EqPresetId>(id);
-                const auto& def = eq_presets::get(pid);
-                if (ImGui::MenuItem(def.fullLabel, nullptr, p.flavorEqEnabled && sp.flavorPresetId == pid)) {
-                    applySceneFlavorPreset(pid, true, true);
-                }
-            }
-            ImGui::EndMenu();
-        }
-        ImGui::Separator();
-        for (int s = 0; s < 3; ++s) {
-            const auto& slot = config_.userEqSlots[static_cast<size_t>(s)];
-            const std::string lbl = (slot.name.empty() ? ("调音 " + std::to_string(s + 1)) : slot.name) +
-                                    (slot.hasData ? "" : " (空)");
-            if (ImGui::MenuItem(lbl.c_str(), nullptr, p.flavorEqEnabled && sp.activeCustomEqSlot == s, slot.hasData)) {
-                applyUserEqSlot(s);
-            }
-        }
-        ImGui::PopFont();
-        ImGui::EndPopup();
-    }
     if (ImGui::BeginPopup("##proq_save_menu")) {
         ImGui::PushFont(fonts_.regular, typo::kBody);
         ImGui::TextDisabled("保存当前画布到个人槽位");
@@ -302,21 +206,29 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
         proQ_.selectedBand = 0;
     }
 
-    // 2. Large Interactive FabFilter Pro-Q Style Parametric Canvas (pinned below quick preset bar!)
+    // 2. Taller Interactive FabFilter Pro-Q Canvas (Left) + Vertical Quick Preset Column (Right)
+    //    Bottom band table locked cleanly to exact 3.00 visible rows so the canvas gains max vertical precision!
     const float bottomPad = dp(10.0f);
     const float canvasGap = dp(9.0f);
-    const float canvasY = presetBarY + presetBarH + dp(8.0f);
+    const float canvasY = topY + dp(46.0f);
     const float availH = std::max(dp(300.0f), height - canvasY - bottomPad);
-    const float canvasH = std::clamp(std::floor(availH * 0.54f), dp(185.0f), dp(350.0f));
+    const float tblHdrH = dp(38.0f);
+    const float tblRowH = dp(38.0f);
+    const float targetTableH = tblHdrH + 3.0f * tblRowH + 2.0f * dp(2.0f) + dp(8.0f);
+    const float canvasH = std::max(dp(170.0f), availH - targetTableH - canvasGap);
     const float tableH  = std::max(dp(118.0f), availH - canvasH - canvasGap);
 
-    const float preColW = dp(86.0f);
+    const float presetColW = narrowTopBar ? dp(96.0f) : dp(112.0f);
+    const float presetGap  = dp(8.0f);
+    const float canvasW    = std::max(dp(260.0f), contentW - presetColW - presetGap);
+    const float preColW    = dp(86.0f);
+
     ImGui::SetCursorPos(ImVec2(padX, canvasY));
     const ImVec2 p0 = ImGui::GetCursorScreenPos();
-    const ImVec2 p1(p0.x + contentW, p0.y + canvasH);
+    const ImVec2 p1(p0.x + canvasW, p0.y + canvasH);
     const float preDivX = p1.x - preColW;
     // Hit rect covers ONLY the frequency plot left of the vertical Preamp strip (zero click theft!)
-    ImGui::InvisibleButton("##proq_canvas", ImVec2(std::max(dp(120.0f), contentW - preColW), canvasH));
+    ImGui::InvisibleButton("##proq_canvas", ImVec2(std::max(dp(120.0f), canvasW - preColW), canvasH));
     const bool canvasHov = ImGui::IsItemHovered();
     ImDrawList* dl = ImGui::GetWindowDrawList();
 
@@ -820,43 +732,45 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
     ImGui::PopFont();
 
     ImGui::PushFont(fonts_.regular, (plotW < dp(820.0f)) ? typo::kLegendCompact : typo::kCaption);
-    const float maxPillTotalW = std::max(dp(160.0f), (preDivX - dp(10.0f)) - (plotL + legendW + dp(12.0f)));
-    std::string pillMsg;
-    ImU32 pillCol = kColTextMuted;
-    std::string curName = ConfigStore::sceneDisplayName(activeSceneSlot());
-    if (gameEqOverlayActive_ && lastGameDecision_.effectiveGameEqId > 0) {
-        curName = std::string("游戏自动: ") + eq_presets::get(static_cast<EqPresetId>(lastGameDecision_.effectiveGameEqId)).shortLabel;
-    } else if (sp.activeCustomEqSlot >= 0 && sp.activeCustomEqSlot < 3) {
-        const auto& sl = config_.userEqSlots[static_cast<size_t>(sp.activeCustomEqSlot)];
-        curName = sl.name.empty() ? ("调音 " + std::to_string(sp.activeCustomEqSlot + 1)) : sl.name;
-    } else if (sp.flavorPresetId != EqPresetId::None) {
-        curName = eq_presets::get(sp.flavorPresetId).shortLabel;
-    }
-    if (sp.flavorManualModified && !gameEqOverlayActive_) curName += "(微调)";
-
-    if (activelyRunning) {
-        float autoLoudDb = 0.0f, totalPreDb = 0.0f;
-        getCachedFlavorPreampBreakdown(fs, autoLoudDb, totalPreDb);
-        if (std::abs(autoLoudDb) < 0.05f) autoLoudDb = 0.0f;
-        const float userPre = std::isfinite(p.flavorUserPreampDb) ? p.flavorUserPreampDb : 0.0f;
-        char gBuf[72];
-        if (std::abs(userPre) >= 0.05f) {
-            std::snprintf(gBuf, sizeof(gBuf), "等响 %+.1f · Pre %+.1f dB", autoLoudDb, userPre);
-        } else {
-            std::snprintf(gBuf, sizeof(gBuf), "自动等响 %+.1f dB", autoLoudDb);
+    const float maxPillTotalW = (preDivX - dp(10.0f)) - (plotL + legendW + dp(10.0f));
+    if (maxPillTotalW >= dp(96.0f)) {
+        std::string pillMsg;
+        ImU32 pillCol = kColTextMuted;
+        std::string curName = ConfigStore::sceneDisplayName(activeSceneSlot());
+        if (gameEqOverlayActive_ && lastGameDecision_.effectiveGameEqId > 0) {
+            curName = std::string("游戏自动: ") + eq_presets::get(static_cast<EqPresetId>(lastGameDecision_.effectiveGameEqId)).shortLabel;
+        } else if (sp.activeCustomEqSlot >= 0 && sp.activeCustomEqSlot < 3) {
+            const auto& sl = config_.userEqSlots[static_cast<size_t>(sp.activeCustomEqSlot)];
+            curName = sl.name.empty() ? ("调音 " + std::to_string(sp.activeCustomEqSlot + 1)) : sl.name;
+        } else if (sp.flavorPresetId != EqPresetId::None) {
+            curName = eq_presets::get(sp.flavorPresetId).shortLabel;
         }
-        std::string fullMsg = curName + " · " + gBuf;
-        if (hpCalActiveInSeries) fullMsg += " · 已串联耳机校准";
-        pillMsg = TruncateUtf8ToWidth(fullMsg, maxPillTotalW - dp(22.0f));
-        pillCol = kColCyan;
-    } else {
-        std::string fullMsg = curName + " · 已关闭";
-        if (hpCalActiveInSeries) fullMsg += "（耳机校准独立运行中）";
-        pillMsg = TruncateUtf8ToWidth(fullMsg, maxPillTotalW - dp(22.0f));
-        pillCol = kColTextMuted;
+        if (sp.flavorManualModified && !gameEqOverlayActive_) curName += "(微调)";
+
+        if (activelyRunning) {
+            float autoLoudDb = 0.0f, totalPreDb = 0.0f;
+            getCachedFlavorPreampBreakdown(fs, autoLoudDb, totalPreDb);
+            if (std::abs(autoLoudDb) < 0.05f) autoLoudDb = 0.0f;
+            const float userPre = std::isfinite(p.flavorUserPreampDb) ? p.flavorUserPreampDb : 0.0f;
+            char gBuf[72];
+            if (std::abs(userPre) >= 0.05f) {
+                std::snprintf(gBuf, sizeof(gBuf), "等响 %+.1f · Pre %+.1f dB", autoLoudDb, userPre);
+            } else {
+                std::snprintf(gBuf, sizeof(gBuf), "自动等响 %+.1f dB", autoLoudDb);
+            }
+            std::string fullMsg = curName + " · " + gBuf;
+            if (hpCalActiveInSeries) fullMsg += " · 已串联耳机校准";
+            pillMsg = TruncateUtf8ToWidth(fullMsg, maxPillTotalW - dp(22.0f));
+            pillCol = kColCyan;
+        } else {
+            std::string fullMsg = curName + " · 已关闭";
+            if (hpCalActiveInSeries) fullMsg += "（耳机校准独立运行中）";
+            pillMsg = TruncateUtf8ToWidth(fullMsg, maxPillTotalW - dp(22.0f));
+            pillCol = kColTextMuted;
+        }
+        const float pillW = ImGui::CalcTextSize(pillMsg.c_str()).x + dp(22.0f);
+        DrawStatusPill(dl, ImVec2(preDivX - pillW - dp(10.0f), p0.y + dp(6.0f)), pillMsg.c_str(), pillCol, dpiScale_);
     }
-    const float pillW = ImGui::CalcTextSize(pillMsg.c_str()).x + dp(22.0f);
-    DrawStatusPill(dl, ImVec2(preDivX - pillW - dp(10.0f), p0.y + dp(6.0f)), pillMsg.c_str(), pillCol, dpiScale_);
     ImGui::PopFont();
 
     // ---- VERTICAL PREAMP STRIP INSIDE RIGHT EDGE OF CANVAS (ALIGNED 1:1 WITH +12..0..-12 dB GRID!) ----
@@ -957,6 +871,169 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
         flavorPreampInputActive_ = preActive;
     }
 
+    // ---- VERTICAL QUICK PRESET COLUMN ON RIGHT SIDE OF CANVAS (NO BeginChild -> SAME POPUP ID STACK!) ----
+    {
+        static constexpr EqPresetId kQuickIds[6] = {
+            EqPresetId::MusicPop,
+            EqPresetId::MusicVocalAcg,
+            EqPresetId::MusicRockEdm,
+            EqPresetId::MovieCinema,
+            EqPresetId::GameCs2,
+            EqPresetId::GameValorant
+        };
+        const EqPresetId curActiveId =
+            (p.flavorEqEnabled && !sp.flavorManualModified && sp.activeCustomEqSlot < 0)
+                ? (gameEqOverlayActive_ && lastGameDecision_.effectiveGameEqId > 0
+                       ? static_cast<EqPresetId>(lastGameDecision_.effectiveGameEqId)
+                       : sp.flavorPresetId)
+                : EqPresetId::None;
+        const bool nonQuickActive = (curActiveId != EqPresetId::None) &&
+                                    std::none_of(std::begin(kQuickIds), std::end(kQuickIds),
+                                                 [&](EqPresetId q) { return q == curActiveId; });
+
+        const float presetColX = padX + canvasW + presetGap;
+        const ImVec2 winScrP0 = ImGui::GetWindowPos();
+        const ImVec2 colP0(winScrP0.x + presetColX, winScrP0.y + canvasY);
+        const ImVec2 colP1(colP0.x + presetColW, colP0.y + canvasH);
+        ImVec2 libBtnP1(colP1.x, colP1.y);
+
+        if (canvasH >= dp(280.0f)) {
+            // Spacious glass-framed column (1320x840+): header + capped buttons + hairline + bottom [预设库 >]
+            dl->AddRectFilled(colP0, colP1, IM_COL32(11, 15, 25, 205), dp(10.0f));
+            dl->AddRect(colP0, colP1, kColHairlineMid, dp(10.0f), 0, 1.0f);
+
+            const float padIn = dp(7.0f);
+            const float btnW = presetColW - padIn * 2.0f;
+            const float hdrColH = dp(22.0f);
+            const float pGap = dp(5.0f);
+            const float divZone = dp(10.0f);
+            const float innerH = canvasH - padIn * 2.0f;
+            const float availBtnH = std::max(dp(140.0f), innerH - hdrColH - divZone - 5.0f * pGap);
+            const float btnH = std::clamp(std::floor(availBtnH / 7.0f), dp(26.0f), dp(38.0f));
+
+            ImGui::PushFont(fonts_.regular, typo::kCaption);
+            const char* colHdr = "快捷预设";
+            const ImVec2 hts = ImGui::CalcTextSize(colHdr);
+            dl->AddText(ImVec2(colP0.x + (presetColW - hts.x) * 0.5f,
+                               colP0.y + padIn + (hdrColH - hts.y) * 0.5f),
+                        kColTextSecondary, colHdr);
+            ImGui::PopFont();
+
+            ImGui::PushFont(fonts_.regular, narrowTopBar ? typo::kCaption : typo::kBody);
+            float curY = canvasY + padIn + hdrColH;
+            for (int i = 0; i < 6; ++i) {
+                const auto& def = eq_presets::get(kQuickIds[i]);
+                const bool isSel = (curActiveId == kQuickIds[i]);
+                char pid[48];
+                std::snprintf(pid, sizeof(pid), "%s##proq_qp_%d", def.shortLabel, i);
+                ImGui::SetCursorPos(ImVec2(presetColX + padIn, curY));
+                if (DolbyOutlineButton(pid, ImVec2(btnW, btnH), dpiScale_, isSel)) {
+                    toggleOrApplySceneFlavorPreset(kQuickIds[i]);
+                }
+                curY += btnH + pGap;
+            }
+
+            const float libY = canvasY + canvasH - padIn - btnH;
+            const float divY = winScrP0.y + 0.5f * ((curY - pGap) + libY);
+            dl->AddLine(ImVec2(colP0.x + padIn + dp(2.0f), divY),
+                        ImVec2(colP1.x - padIn - dp(2.0f), divY), kColHairlineMid, 1.0f);
+
+            ImGui::SetCursorPos(ImVec2(presetColX + padIn, libY));
+            libBtnP1 = ImVec2(colP0.x + padIn + btnW, winScrP0.y + libY + btnH);
+            if (DolbyOutlineButton("预设库 >##proq_presets", ImVec2(btnW, btnH), dpiScale_, nonQuickActive)) {
+                ImGui::OpenPopup("##proq_preset_menu");
+            }
+            ImGui::PopFont();
+        } else {
+            // Compact viewport (1020x670 / 125% DPI / banner active): exact 0.0px top-to-bottom snapped 7 slots!
+            const float pGap = (canvasH < dp(200.0f)) ? dp(3.0f) : dp(4.0f);
+            const float totalBtnH = std::max(dp(126.0f), canvasH - 6.0f * pGap);
+            const float fontSz = (canvasH < dp(200.0f)) ? typo::kCaptionTight : typo::kCaption;
+            ImGui::PushFont(fonts_.regular, fontSz);
+
+            float yAcc = 0.0f;
+            for (int i = 0; i < 7; ++i) {
+                const float nextY = (i == 6) ? canvasH : std::round((totalBtnH * static_cast<float>(i + 1) / 7.0f) + static_cast<float>(i) * pGap);
+                const float slotTop = canvasY + yAcc;
+                const float slotH = std::max(dp(18.0f), nextY - yAcc);
+                ImGui::SetCursorPos(ImVec2(presetColX, slotTop));
+                if (i < 6) {
+                    const auto& def = eq_presets::get(kQuickIds[i]);
+                    const bool isSel = (curActiveId == kQuickIds[i]);
+                    char pid[48];
+                    std::snprintf(pid, sizeof(pid), "%s##proq_qp_%d", def.shortLabel, i);
+                    if (DolbyOutlineButton(pid, ImVec2(presetColW, slotH), dpiScale_, isSel)) {
+                        toggleOrApplySceneFlavorPreset(kQuickIds[i]);
+                    }
+                } else {
+                    libBtnP1 = ImVec2(colP0.x + presetColW, winScrP0.y + slotTop + slotH);
+                    if (DolbyOutlineButton("预设库 >##proq_presets", ImVec2(presetColW, slotH), dpiScale_, nonQuickActive)) {
+                        ImGui::OpenPopup("##proq_preset_menu");
+                    }
+                }
+                yAcc = nextY + pGap;
+            }
+            ImGui::PopFont();
+        }
+
+        // Right-anchored Preset Picker Popup (stays cleanly inside right edge of window!)
+        ImGui::SetNextWindowPos(ImVec2(libBtnP1.x, libBtnP1.y + dp(4.0f)), ImGuiCond_Appearing, ImVec2(1.0f, 0.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(dp(10.0f), dp(8.0f)));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, dp(8.0f));
+        ImGui::PushStyleColor(ImGuiCol_PopupBg, ImVec4(0.075f, 0.098f, 0.150f, 0.985f));
+        ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.149f, 0.847f, 0.965f, 0.45f));
+        if (ImGui::BeginPopup("##proq_preset_menu")) {
+            ImGui::PushFont(fonts_.regular, typo::kBody);
+            if (ImGui::MenuItem("关闭风格均衡 (原声平坦)", nullptr, !p.flavorEqEnabled)) {
+                applySceneFlavorPreset(EqPresetId::None, true, true);
+            }
+            ImGui::Separator();
+            if (ImGui::BeginMenu("音乐曲风")) {
+                for (int id = static_cast<int>(EqPresetId::MusicPop); id <= static_cast<int>(EqPresetId::MusicLateNight); ++id) {
+                    const auto pid = static_cast<EqPresetId>(id);
+                    const auto& def = eq_presets::get(pid);
+                    if (ImGui::MenuItem(def.fullLabel, nullptr, p.flavorEqEnabled && sp.flavorPresetId == pid)) {
+                        applySceneFlavorPreset(pid, true, true);
+                    }
+                }
+                ImGui::EndMenu();
+            }
+            if (ImGui::BeginMenu("电影 / 影院")) {
+                for (int id = static_cast<int>(EqPresetId::MovieCinema); id <= static_cast<int>(EqPresetId::MovieLateNight); ++id) {
+                    const auto pid = static_cast<EqPresetId>(id);
+                    const auto& def = eq_presets::get(pid);
+                    if (ImGui::MenuItem(def.fullLabel, nullptr, p.flavorEqEnabled && sp.flavorPresetId == pid)) {
+                        applySceneFlavorPreset(pid, true, true);
+                    }
+                }
+                ImGui::EndMenu();
+            }
+            if (ImGui::BeginMenu("热门游戏听声辨位")) {
+                for (int id = static_cast<int>(EqPresetId::GameCs2); id <= static_cast<int>(EqPresetId::GameMoba); ++id) {
+                    const auto pid = static_cast<EqPresetId>(id);
+                    const auto& def = eq_presets::get(pid);
+                    if (ImGui::MenuItem(def.fullLabel, nullptr, p.flavorEqEnabled && sp.flavorPresetId == pid)) {
+                        applySceneFlavorPreset(pid, true, true);
+                    }
+                }
+                ImGui::EndMenu();
+            }
+            ImGui::Separator();
+            for (int s = 0; s < 3; ++s) {
+                const auto& slot = config_.userEqSlots[static_cast<size_t>(s)];
+                const std::string lbl = (slot.name.empty() ? ("调音 " + std::to_string(s + 1)) : slot.name) +
+                                        (slot.hasData ? "" : " (空)");
+                if (ImGui::MenuItem(lbl.c_str(), nullptr, p.flavorEqEnabled && sp.activeCustomEqSlot == s, slot.hasData)) {
+                    applyUserEqSlot(s);
+                }
+            }
+            ImGui::PopFont();
+            ImGui::EndPopup();
+        }
+        ImGui::PopStyleColor(2);
+        ImGui::PopStyleVar(2);
+    }
+
     // Right-click node context popup
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(dp(10.0f), dp(8.0f)));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, dp(8.0f));
@@ -1037,7 +1114,7 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
     dl->AddRect(tc0, tc1, kColHairlineMid, dp(10.0f), 0, 1.0f);
 
     const float padInX = dp(12.0f);
-    const float hdrH = dp(42.0f);
+    const float hdrH = tblHdrH;
     const bool wideTbl = (contentW >= dp(900.0f));
     const float innerW = contentW - padInX * 2.0f;
     const float scrollReserve = dp(14.0f);
@@ -1089,7 +1166,7 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
         ImGui::PushFont(fonts_.regular, typo::kBody);
         const char* addLbl = wideTbl ? "+ 新增频段##proq_add" : "+ 新增##proq_add";
         const float addBtnW = ImGui::CalcTextSize(wideTbl ? "+ 新增频段" : "+ 新增").x + dp(20.0f);
-        const float addBtnH = dp(30.0f);
+        const float addBtnH = dp(28.0f);
         const float addBtnX = padX + contentW - padInX - addBtnW;
         const bool canAdd = (p.flavorPeqCount < kMaxCustomPeqBands);
         ImGui::SetCursorPos(ImVec2(addBtnX, tableY + (hdrH - addBtnH) * 0.5f));
@@ -1122,9 +1199,9 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
                     ImVec2(tc1.x - padInX, tc0.y + hdrH), kColHairlineMid, 1.0f);
     }
 
-    // ---- SCROLLABLE MULTI-ROW BAND LIST ----
+    // ---- SCROLLABLE MULTI-ROW BAND LIST (EXACT 3.00 VISIBLE ROWS) ----
     const float listTopY = tableY + hdrH + dp(4.0f);
-    const float listH = std::max(dp(64.0f), tableH - hdrH - dp(10.0f));
+    const float listH = std::max(dp(64.0f), tableH - hdrH - dp(8.0f));
     ImGui::SetCursorPos(ImVec2(padX + padInX, listTopY));
     ImGui::BeginChild("##proq_band_rows", ImVec2(innerW, listH), ImGuiChildFlags_None);
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(dp(6.0f), dp(2.0f)));
@@ -1142,7 +1219,7 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
     } else {
         ImDrawList* rdl = ImGui::GetWindowDrawList();
         const float fullRowW = ImGui::GetContentRegionAvail().x;
-        const float rowH = dp(42.0f);
+        const float rowH = tblRowH;
         const bool childHov = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
 
         for (int i = 0; i < p.flavorPeqCount; ++i) {
@@ -1175,7 +1252,7 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
 
             // 1. Clickable #N Band Badge (selects band & scrolls/focuses on canvas)
             {
-                const float bh = dp(26.0f);
+                const float bh = dp(24.0f);
                 ImGui::SetCursorPos(ImVec2(rowLocalStart.x + xBadge, rowLocalStart.y + (rowH - bh) * 0.5f));
                 const ImVec2 bp0 = ImGui::GetCursorScreenPos();
                 const ImVec2 bp1(bp0.x + colBadgeW, bp0.y + bh);
@@ -1235,7 +1312,7 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
             // 3. Filter Type Segmented: [ 峰值 | 低架 | 高架 ]
             ImGui::PushFont(fonts_.regular, wideTbl ? typo::kBody : typo::kCaptionTight);
             {
-                const float segH = dp(30.0f);
+                const float segH = dp(28.0f);
                 ImGui::SetCursorPos(ImVec2(rowLocalStart.x + xType, rowLocalStart.y + (rowH - segH) * 0.5f));
                 const char* typeLbls[3] = { "峰值", "低架", "高架" };
                 int tIdx = std::clamp(b.type, 0, 2);
@@ -1300,7 +1377,7 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
 
             // 7. Row Actions: [ 归零 ] + [ × 删除 ]
             {
-                const float actH = dp(30.0f);
+                const float actH = dp(28.0f);
                 const float actY = rowLocalStart.y + (rowH - actH) * 0.5f;
                 const bool isFlat = (std::abs(b.gainDb) < 0.05f);
                 ImGui::SetCursorPos(ImVec2(rowLocalStart.x + xZero, actY));

@@ -1,11 +1,14 @@
 #include "dsp/discrete_pinna.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <numeric>
 
+#include "dsp/sofa_loader.h"
 #include "obr/ambisonic_binaural_decoder/resampler.h"
 
 namespace spatial {
@@ -13,7 +16,8 @@ namespace spatial {
 namespace {
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kTwoPi = 6.28318530717958647692;
-constexpr size_t kMaxWavFileBytes = 16u * 1024u * 1024u; // 16 MiB security bound
+constexpr size_t kMaxWavFileBytes  = 16u * 1024u * 1024u; // 16 MiB WAV security bound
+constexpr size_t kMaxSofaFileBytes = 64u * 1024u * 1024u; // 64 MiB SOFA security bound (covers 42 MB multi-radius SOFAs)
 
 // Internal 7-speaker order: 0:FL (+30), 1:FR (-30), 2:C (0), 3:RL (+135), 4:RR (-135), 5:SL (+90), 6:SR (-90)
 constexpr float kSpkAzDeg[Discrete71Convolver::kNumSpeakers] = {
@@ -213,7 +217,7 @@ const char* Discrete71Convolver::profileSubtitle(PinnaProfileId id) noexcept {
         case PinnaProfileId::Kemar:      return "经典前后耳廓凹谷对比鲜明，适合竞技听声辨位";
         case PinnaProfileId::SadieII:    return "开阔宽松外化感，适合 3A 大作与影院";
         case PinnaProfileId::Sonicom:    return "紧凑高瞬态耳廓特征，近中场结像清晰";
-        case PinnaProfileId::CustomWav:  return "本地 HeSuVi / Impulcifer 14ch 或 7ch WAV";
+        case PinnaProfileId::CustomWav:  return "本地 14ch / 7ch WAV 或标准 HRIR .sofa 耳模";
         default:                         return "";
     }
 }
@@ -684,6 +688,36 @@ void Discrete71Convolver::applyDecayAndNormalize(std::array<std::vector<float>, 
     const double alignedRe = re60 * std::cos(rotAng) - im60 * std::sin(rotAng);
     const double pol = (alignedRe < 0.0) ? -1.0 : 1.0;
     metrics.frontalLowFreqGain = static_cast<float>(pol * std::clamp(mag60, 0.15, 2.5));
+
+    // Red Team #1 [M5]: Measured anechoic SOFA HRIRs often apply a 100-200 Hz speaker HPF, causing
+    // near-zero 60 Hz magnitude and wild 60-80 Hz group delay -> fall back cleanly to 200-500 Hz reference!
+    // Strictly gated on metrics.isSofaFile so built-in profiles and WAV imports remain bit-exact untouched.
+    if (metrics.isSofaFile) {
+        constexpr double kRefFreqs[6] = { 200.0, 250.0, 300.0, 350.0, 420.0, 500.0 };
+        double refSq = 0.0;
+        for (double rf : kRefFreqs) {
+            double rr = 0.0, ri = 0.0;
+            dftAt(rf, rr, ri);
+            refSq += rr * rr + ri * ri;
+        }
+        const double rms200_500 = std::sqrt(refSq / 6.0);
+        const bool lfRolledOff = (rms200_500 > 1e-4) && (mag60 < 0.25 * rms200_500);
+        const bool gdOutlier = !std::isfinite(gdSamples) ||
+                               (std::abs(gdSamples - static_cast<double>(metrics.peakDelaySamples)) > 0.008 * fs);
+        if (lfRolledOff || gdOutlier) {
+            metrics.lowFreqDelaySamples = std::clamp(metrics.peakDelaySamples, 0, 3800);
+            double reRef = re60, imRef = im60, refHz = 60.0;
+            if (lfRolledOff) {
+                dftAt(200.0, reRef, imRef);
+                refHz = 200.0;
+            }
+            const double rot2 = kTwoPi * refHz * static_cast<double>(metrics.lowFreqDelaySamples) / fs;
+            const double alRe2 = reRef * std::cos(rot2) - imRef * std::sin(rot2);
+            const double pol2 = (alRe2 < 0.0) ? -1.0 : 1.0;
+            const double useMag = lfRolledOff ? rms200_500 : mag60;
+            metrics.frontalLowFreqGain = static_cast<float>(pol2 * std::clamp(useMag, 0.25, 2.0));
+        }
+    }
 }
 
 void Discrete71Convolver::compileSlotFromIr14(KernelSlot& slot,
@@ -730,6 +764,7 @@ bool Discrete71Convolver::buildAndPublishSlot(PinnaProfileId profile, RoomProfil
         ir14 = customRawIr14_;
         isDry = customIsDry_;
         m.isCustomFile = true;
+        m.isSofaFile = customIsSofa_;
         m.sourceChannels = customOrigChannels_;
         if (isDry) {
             applyDryEarlyReflections(ir14, room, earlyRefOn, profile);
@@ -740,6 +775,7 @@ bool Discrete71Convolver::buildAndPublishSlot(PinnaProfileId profile, RoomProfil
         synthesizeBuiltIn14ch(synthProf, sampleRate_, ir14);
         isDry = true;
         m.isCustomFile = false;
+        m.isSofaFile = false;
         m.sourceChannels = 14;
         applyDryEarlyReflections(ir14, room, earlyRefOn, synthProf);
     }
@@ -956,6 +992,7 @@ PinnaWavLoadResult Discrete71Convolver::loadCustomWavFromMemory(const uint8_t* b
         customRawIr14_ = std::move(mapped);
         hasCustomWav_ = true;
         customIsDry_ = dry;
+        customIsSofa_ = false;
         customOrigChannels_ = numCh;
         customWavName_ = label.empty() ? "自定义 WAV" : label;
     }
@@ -966,6 +1003,567 @@ PinnaWavLoadResult Discrete71Convolver::loadCustomWavFromMemory(const uint8_t* b
     res.origChannels = numCh;
     res.origFrames = static_cast<int>(totalFrames);
     res.isDryHrir = dry;
+    res.isSofaFile = false;
+    return res;
+}
+
+namespace {
+
+inline double sofaDot3(const std::array<double, 3>& a, const std::array<double, 3>& b) noexcept {
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+inline double sofaWrapDeg(double deg) noexcept {
+    double a = std::fmod(deg, 360.0);
+    if (a <= -180.0) a += 360.0;
+    if (a > 180.0)   a -= 360.0;
+    return a;
+}
+
+// Modified Bessel function I0(x) for 65-tap Kaiser (beta=7.0) fractional delay kernel (Red Team #1 [M2])
+double sofaBesselI0(double x) noexcept {
+    double sum = 1.0;
+    double term = 1.0;
+    const double halfX = 0.5 * x;
+    for (int k = 1; k <= 24; ++k) {
+        const double r = halfX / static_cast<double>(k);
+        term *= r * r;
+        sum += term;
+        if (term < sum * 1e-15) break;
+    }
+    return sum;
+}
+
+// High-precision causal fractional delay y[n] = x(n - delaySamples) using 65-tap Kaiser (beta=7.0) windowed sinc
+// (<0.01 dB passband ripple up to 0.45*fs, >72 dB stopband rejection).
+void sofaApplyFractionalDelay(const std::vector<float>& src, std::vector<float>& dst,
+                              size_t outLen, double delaySamples) {
+    constexpr int kHalf = 32;
+    constexpr int kTaps = 2 * kHalf + 1;
+    constexpr double kBeta = 7.0;
+    const double invI0Beta = 1.0 / sofaBesselI0(kBeta);
+
+    dst.assign(outLen, 0.0f);
+    const size_t srcLen = src.size();
+    if (srcLen == 0 || outLen == 0) return;
+
+    const int intPart = static_cast<int>(std::floor(delaySamples));
+    const double frac = delaySamples - static_cast<double>(intPart);
+
+    if (frac < 1e-7) {
+        for (size_t n = 0; n < outLen; ++n) {
+            const int64_t si = static_cast<int64_t>(n) - static_cast<int64_t>(intPart);
+            if (si >= 0 && static_cast<size_t>(si) < srcLen) {
+                dst[n] = src[static_cast<size_t>(si)];
+            }
+        }
+        return;
+    }
+
+    double h[kTaps]{};
+    double hSum = 0.0;
+    for (int k = -kHalf; k <= kHalf; ++k) {
+        const double x = static_cast<double>(k) - frac;
+        const double u = x / static_cast<double>(kHalf);
+        double w = 0.0;
+        if (std::abs(u) <= 1.0) {
+            w = sofaBesselI0(kBeta * std::sqrt(std::max(0.0, 1.0 - u * u))) * invI0Beta;
+        }
+        const double s = (std::abs(x) < 1e-9) ? 1.0 : (std::sin(kPi * x) / (kPi * x));
+        const double val = s * w;
+        h[k + kHalf] = val;
+        hSum += val;
+    }
+    if (std::abs(hSum) > 1e-9) {
+        const double inv = 1.0 / hSum;
+        for (double& v : h) v *= inv;
+    }
+
+    for (size_t n = 0; n < outLen; ++n) {
+        const int64_t center = static_cast<int64_t>(n) - static_cast<int64_t>(intPart);
+        const int kMin = std::max(-kHalf, static_cast<int>(center - static_cast<int64_t>(srcLen) + 1));
+        const int kMax = std::min(kHalf, static_cast<int>(center));
+        double acc = 0.0;
+        for (int k = kMin; k <= kMax; ++k) {
+            acc += static_cast<double>(src[static_cast<size_t>(center - k)]) * h[k + kHalf];
+        }
+        dst[n] = static_cast<float>(acc);
+    }
+}
+
+// Estimate sub-sample relative arrival lag deltaLag such that irHi[n + deltaLag] aligns with irLo[n]
+// around direct-sound peaks (eliminates 6-12.5 kHz comb-filtering nulls during horizontal bracketing!).
+double sofaEstimateDirectLag(const float* irLo, const float* irHi, size_t len, double origSr) noexcept {
+    if (!irLo || !irHi || len < 16) return 0.0;
+    size_t pkLo = 0, pkHi = 0;
+    float maxLo = 0.0f, maxHi = 0.0f;
+    for (size_t n = 0; n < len; ++n) {
+        const float a = std::abs(irLo[n]);
+        const float b = std::abs(irHi[n]);
+        if (a > maxLo) { maxLo = a; pkLo = n; }
+        if (b > maxHi) { maxHi = b; pkHi = n; }
+    }
+    if (maxLo < 1e-7f || maxHi < 1e-7f) return 0.0;
+
+    const size_t minPk = std::min(pkLo, pkHi);
+    const size_t winStart = (minPk > 20u) ? (minPk - 20u) : 0u;
+    const size_t directSpan = static_cast<size_t>(std::clamp(std::lround(0.005 * origSr), 64L, 512L));
+    const size_t winEnd = std::min(len, winStart + directSpan);
+    if (winEnd <= winStart + 8u) return 0.0;
+
+    constexpr int kMaxLag = 24;
+    auto evalCorr = [&](int lag, double& outNorm) -> double {
+        double dot = 0.0, eA = 0.0, eB = 0.0;
+        for (size_t n = winStart; n < winEnd; ++n) {
+            const int64_t j = static_cast<int64_t>(n) + static_cast<int64_t>(lag);
+            if (j < 0 || static_cast<size_t>(j) >= len) continue;
+            const double a = static_cast<double>(irLo[n]);
+            const double b = static_cast<double>(irHi[static_cast<size_t>(j)]);
+            dot += a * b;
+            eA += a * a;
+            eB += b * b;
+        }
+        const double denom = std::sqrt(eA * eB);
+        outNorm = (denom > 1e-18) ? (dot / denom) : 0.0;
+        return dot;
+    };
+
+    int bestLag = 0;
+    double bestDot = -1e30;
+    double bestNorm = 0.0;
+    for (int lag = -kMaxLag; lag <= kMaxLag; ++lag) {
+        double normC = 0.0;
+        const double d = evalCorr(lag, normC);
+        if (d > bestDot) {
+            bestDot = d;
+            bestLag = lag;
+            bestNorm = normC;
+        }
+    }
+    if (bestNorm < 0.35) return 0.0;
+
+    double subLag = static_cast<double>(bestLag);
+    if (bestLag > -kMaxLag && bestLag < kMaxLag) {
+        double nM = 0.0, nP = 0.0;
+        const double yM = evalCorr(bestLag - 1, nM);
+        const double y0 = bestDot;
+        const double yP = evalCorr(bestLag + 1, nP);
+        const double denom = yM - 2.0 * y0 + yP;
+        if (std::abs(denom) > 1e-18 && denom < 0.0) {
+            subLag += std::clamp(0.5 * (yM - yP) / denom, -0.5, 0.5);
+        }
+    }
+    return subLag;
+}
+
+}  // namespace
+
+PinnaWavLoadResult Discrete71Convolver::loadCustomFileFromPath(const std::wstring& widePath) {
+    PinnaWavLoadResult res{};
+    std::error_code ec;
+    const std::filesystem::path p(widePath);
+    if (!std::filesystem::exists(p, ec) || ec || !std::filesystem::is_regular_file(p, ec) || ec) {
+        res.errorMsg = "文件不存在或无法访问";
+        return res;
+    }
+
+    std::wstring ext = p.extension().wstring();
+    for (auto& c : ext) {
+        if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c - L'A' + L'a');
+    }
+    if (ext == L".sofa") {
+        return loadCustomSofaFromPath(widePath);
+    }
+    if (ext == L".wav") {
+        return loadCustomWavFromPath(widePath);
+    }
+
+    // Fallback magic-byte probe when user picked a file via "*.*"
+    std::ifstream ifs(p, std::ios::binary);
+    char magic[8] = {};
+    if (ifs && ifs.read(magic, 8)) {
+        if (std::memcmp(magic, "\211HDF\r\n\032\n", 8) == 0) {
+            return loadCustomSofaFromPath(widePath);
+        }
+        if (std::memcmp(magic, "RIFF", 4) == 0) {
+            return loadCustomWavFromPath(widePath);
+        }
+    }
+
+    res.errorMsg = "仅支持 .wav（14ch/7ch）或标准 HRIR .sofa 耳模文件";
+    return res;
+}
+
+PinnaWavLoadResult Discrete71Convolver::loadCustomSofaFromPath(const std::wstring& widePath) {
+    PinnaWavLoadResult res{};
+    std::error_code ec;
+    const std::filesystem::path p(widePath);
+    if (!std::filesystem::exists(p, ec) || ec || !std::filesystem::is_regular_file(p, ec) || ec) {
+        res.errorMsg = "SOFA 文件不存在或无法访问";
+        return res;
+    }
+    const auto fsz = std::filesystem::file_size(p, ec);
+    if (ec || fsz < 64 || fsz > kMaxSofaFileBytes) {
+        res.errorMsg = "SOFA 文件大小超出限制（最大支持 64 MB）";
+        return res;
+    }
+    std::ifstream ifs(p, std::ios::binary);
+    if (!ifs) {
+        res.errorMsg = "无法打开 SOFA 文件";
+        return res;
+    }
+    std::vector<uint8_t> bytes(static_cast<size_t>(fsz));
+    if (!ifs.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(fsz))) {
+        res.errorMsg = "读取 SOFA 文件失败";
+        return res;
+    }
+    const std::u8string u8 = p.filename().u8string();
+    std::string label(reinterpret_cast<const char*>(u8.data()), u8.size());
+    return loadCustomSofaFromMemory(bytes.data(), bytes.size(), label);
+}
+
+PinnaWavLoadResult Discrete71Convolver::loadCustomSofaFromMemory(const uint8_t* bytes, size_t size,
+                                                                 const std::string& label) {
+    ParsedSofaData parsed = parseSofaFromMemory(bytes, size);
+    if (!parsed.ok) {
+        PinnaWavLoadResult res{};
+        res.errorMsg = parsed.errorMsg;
+        return res;
+    }
+    return loadCustomSofaFromParsed(parsed, label);
+}
+
+PinnaWavLoadResult Discrete71Convolver::loadCustomSofaFromParsed(const ParsedSofaData& parsed,
+                                                                 const std::string& label) {
+    PinnaWavLoadResult res{};
+    if (!parsed.ok || !parsed.hrtf) {
+        res.errorMsg = parsed.errorMsg.empty() ? "无效的 SOFA 数据" : parsed.errorMsg;
+        return res;
+    }
+
+    // Snapshot target rate & BS.1770 reference energy cleanly under buildMu_ (Red Team #1 [M6])
+    int targetSr = 48000;
+    float refEnergy = 0.36f;
+    {
+        std::lock_guard<std::mutex> lk(buildMu_);
+        targetSr = sampleRate_;
+        refEnergy = refBinauralEnergy_;
+    }
+
+    const size_t M = parsed.M;
+    const size_t N = parsed.N;
+    const double rawSr = parsed.rawSr;
+    const auto& shellMeas = parsed.shellMeas;
+
+    // 4. O(M) Horizontal-Ring 7-Speaker Extractor (0 recursion, <0.5 ms even at M=200000, zero comb-filtering!)
+    double bestEl = 90.0;
+    double bestAbsEl = 90.0;
+    for (const SofaMeasGeom* gp : shellMeas) {
+        if (std::abs(gp->elDeg) < bestAbsEl) {
+            bestAbsEl = std::abs(gp->elDeg);
+            bestEl = gp->elDeg;
+        }
+    }
+
+    std::vector<const SofaMeasGeom*> horizRing;
+    if (bestAbsEl <= 5.0) {
+        horizRing.reserve(shellMeas.size());
+        for (const SofaMeasGeom* gp : shellMeas) {
+            if (std::abs(gp->elDeg - bestEl) <= 2.5) {
+                horizRing.push_back(gp);
+            }
+        }
+    }
+
+    auto readEarDelay = [&](size_t mIdx, int ear) noexcept -> double {
+        return parsed.readEarDelay(mIdx, ear);
+    };
+    auto earIrPtr = [&](size_t mIdx, int ear) noexcept -> const float* {
+        return parsed.earIrPtr(mIdx, ear);
+    };
+    auto copySanitized = [&](const float* src, std::vector<float>& dst) {
+        dst.resize(N);
+        for (size_t n = 0; n < N; ++n) {
+            const float v = src[n];
+            dst[n] = std::isfinite(v) ? std::clamp(v, -1.0e4f, 1.0e4f) : 0.0f;
+        }
+    };
+
+    std::array<std::vector<float>, 14> raw14{};
+    std::array<double, 14> delays14{};
+
+    for (int s = 0; s < kNumSpeakers; ++s) {
+        const double targetAz = static_cast<double>(kSpkAzDeg[s]);
+        const double azRad = targetAz * (kPi / 180.0);
+        const std::array<double, 3> targetDir = { std::cos(azRad), std::sin(azRad), 0.0 };
+
+        const SofaMeasGeom* snapHit = nullptr;
+        const SofaMeasGeom* loHit = nullptr;
+        const SofaMeasGeom* hiHit = nullptr;
+        double bestSnapDeg = 1e9;
+        double bestLoDeg = -1e9; // closest <= 0
+        double bestHiDeg = +1e9; // closest >= 0
+
+        for (const SofaMeasGeom* gp : horizRing) {
+            const double dAz = sofaWrapDeg(gp->azDeg - targetAz);
+            if (std::abs(dAz) < bestSnapDeg) {
+                bestSnapDeg = std::abs(dAz);
+                snapHit = gp;
+            }
+            if (dAz <= 0.0 && dAz > bestLoDeg) {
+                bestLoDeg = dAz;
+                loHit = gp;
+            }
+            if (dAz >= 0.0 && dAz < bestHiDeg) {
+                bestHiDeg = dAz;
+                hiHit = gp;
+            }
+        }
+
+        const bool useExactSnap = (snapHit != nullptr && bestSnapDeg <= 0.5);
+        const double bracketSpan = (loHit && hiHit && loHit != hiHit) ? (bestHiDeg - bestLoDeg) : 1e9;
+        const bool useBracket = !useExactSnap && (loHit && hiHit && loHit != hiHit &&
+                                                  bracketSpan > 1e-4 && bracketSpan <= 35.0);
+
+        if (useExactSnap) {
+            for (int ear = 0; ear < 2; ++ear) {
+                const size_t ch = static_cast<size_t>(2 * s + ear);
+                copySanitized(earIrPtr(snapHit->idx, ear), raw14[ch]);
+                delays14[ch] = readEarDelay(snapHit->idx, ear);
+            }
+        } else if (useBracket) {
+            const double t = std::clamp((-bestLoDeg) / bracketSpan, 0.0, 1.0);
+            std::vector<float> bufLo, bufHi, bufHiAligned;
+            for (int ear = 0; ear < 2; ++ear) {
+                const size_t ch = static_cast<size_t>(2 * s + ear);
+                copySanitized(earIrPtr(loHit->idx, ear), bufLo);
+                copySanitized(earIrPtr(hiHit->idx, ear), bufHi);
+
+                // Time-align direct peaks before linear blend to prevent 6-12.5 kHz comb-filtering nulls!
+                const double deltaLag = sofaEstimateDirectLag(bufLo.data(), bufHi.data(), N, rawSr);
+                const float* hiUse = bufHi.data();
+                if (std::abs(deltaLag) > 0.05) {
+                    // Align bufHi onto bufLo: bufHiAligned[n] = bufHi(n + deltaLag) -> causal delay = -deltaLag
+                    sofaApplyFractionalDelay(bufHi, bufHiAligned, N, -deltaLag);
+                    hiUse = bufHiAligned.data();
+                }
+
+                raw14[ch].resize(N);
+                const float w0 = static_cast<float>(1.0 - t);
+                const float w1 = static_cast<float>(t);
+                for (size_t n = 0; n < N; ++n) {
+                    raw14[ch][n] = w0 * bufLo[n] + w1 * hiUse[n];
+                }
+                const double dLo = readEarDelay(loHit->idx, ear);
+                const double dHi = readEarDelay(hiHit->idx, ear);
+                delays14[ch] = (1.0 - t) * dLo + t * (dHi + deltaLag);
+            }
+        } else {
+            // Fallback: nearest 3D measurement on selected radius shell
+            const SofaMeasGeom* best3d = shellMeas[0];
+            double bestDot = -2.0;
+            for (const SofaMeasGeom* gp : shellMeas) {
+                const double dp = sofaDot3(gp->unit, targetDir);
+                if (dp > bestDot) { bestDot = dp; best3d = gp; }
+            }
+            for (int ear = 0; ear < 2; ++ear) {
+                const size_t ch = static_cast<size_t>(2 * s + ear);
+                copySanitized(earIrPtr(best3d->idx, ear), raw14[ch]);
+                delays14[ch] = readEarDelay(best3d->idx, ear);
+            }
+        }
+    }
+
+    // 5. Exact 65-tap Kaiser (beta=7.0) fractional delay reconstruction for Data.Delay / alignment offsets
+    double minDelay = delays14[0];
+    double maxDelay = delays14[0];
+    for (double d : delays14) {
+        if (!std::isfinite(d) || std::abs(d) > 48000.0) {
+            res.errorMsg = "SOFA Data.Delay 数值超出合理范围";
+            return res;
+        }
+        minDelay = std::min(minDelay, d);
+        maxDelay = std::max(maxDelay, d);
+    }
+    const double maxRelDelay = maxDelay - minDelay;
+    if (maxRelDelay > 4096.0) {
+        res.errorMsg = "SOFA 通道间相对延迟过大（>4096 采样）";
+        return res;
+    }
+
+    if (maxRelDelay > 1e-4) {
+        constexpr size_t kBaseShift = 32u;
+        const size_t outLen = std::min<size_t>(
+            65536u, N + static_cast<size_t>(std::ceil(maxRelDelay)) + kBaseShift * 2u);
+        std::vector<float> shifted;
+        for (size_t ch = 0; ch < 14u; ++ch) {
+            const double dCausal = static_cast<double>(kBaseShift) + (delays14[ch] - minDelay);
+            sofaApplyFractionalDelay(raw14[ch], shifted, outLen, dCausal);
+            raw14[ch] = std::move(shifted);
+        }
+    }
+
+    // 6. Resample ONLY the 14 extracted channels via obr::Resampler + exact origSr/targetSr impulse gain scaling!
+    int origSrInt = static_cast<int>(std::lround(rawSr));
+    constexpr int kStdRates[9] = { 22050, 24000, 32000, 44100, 48000, 88200, 96000, 176400, 192000 };
+    for (int sr : kStdRates) {
+        if (std::abs(rawSr - static_cast<double>(sr)) <= 2.0) {
+            origSrInt = sr;
+            break;
+        }
+    }
+    if (origSrInt != targetSr) {
+        // Guard coprime sample rates from huge polyphase tables (Red Team #1 [M6])
+        const int g = std::gcd(origSrInt, targetSr);
+        if (!obr::Resampler::AreSampleRatesSupported(origSrInt, targetSr) ||
+            (targetSr / std::max(1, g)) > 1024) {
+            origSrInt = std::clamp(((origSrInt + 50) / 100) * 100, 22000, 192000);
+        }
+        if (origSrInt != targetSr && obr::Resampler::AreSampleRatesSupported(origSrInt, targetSr)) {
+            const size_t curFrames = raw14[0].size();
+            const size_t padLen = curFrames + 256u;
+            obr::Resampler rs;
+            obr::AudioBuffer inBuf(14u, padLen);
+            inBuf.Clear();
+            for (size_t ch = 0; ch < 14u; ++ch) {
+                std::memcpy(inBuf[ch].begin(), raw14[ch].data(), sizeof(float) * raw14[ch].size());
+            }
+            rs.ResetState();
+            rs.SetRateAndNumChannels(origSrInt, targetSr, 14u);
+            const size_t outLen = rs.GetNextOutputLength(padLen);
+            obr::AudioBuffer outBuf(14u, outLen);
+            rs.Process(inBuf, &outBuf);
+
+            // Impulse-response gain compensation (matches obr/sh_hrir_creator.cc:68-75, Red Team #1 [F4]!)
+            const float gainComp = static_cast<float>(origSrInt) / static_cast<float>(targetSr);
+            const size_t expectedOut = static_cast<size_t>(
+                std::ceil(static_cast<double>(curFrames) * static_cast<double>(targetSr) /
+                          static_cast<double>(origSrInt))) + 48u;
+            const size_t keepLen = std::min<size_t>({ outLen, expectedOut, 65536u });
+            for (size_t ch = 0; ch < 14u; ++ch) {
+                raw14[ch].resize(keepLen);
+                const float* src = outBuf[ch].begin();
+                for (size_t n = 0; n < keepLen; ++n) {
+                    const float v = src[n] * gainComp;
+                    raw14[ch][n] = std::isfinite(v) ? v : 0.0f;
+                }
+            }
+        }
+    }
+
+    // 7. Reject silent IRs, strip common leading silence >64 samples, classify dry HRIR vs wet BRIR,
+    //    trim dry trailing silence, and BS.1770 pre-normalize BEFORE caching (Red Team #1 [F4/M3])!
+    float globalPeak = 0.0f;
+    for (const auto& ch : raw14) {
+        for (float v : ch) globalPeak = std::max(globalPeak, std::abs(v));
+    }
+    if (!std::isfinite(globalPeak) || globalPeak <= 1e-7f) {
+        res.errorMsg = "SOFA 脉冲内容全为零或无有效信号";
+        return res;
+    }
+
+    size_t earliestSig = raw14[0].size();
+    const float leadThresh = std::max(globalPeak * 1e-4f, 1e-7f);
+    for (const auto& ch : raw14) {
+        for (size_t n = 0; n < ch.size(); ++n) {
+            if (std::abs(ch[n]) > leadThresh) {
+                earliestSig = std::min(earliestSig, n);
+                break;
+            }
+        }
+    }
+    if (earliestSig > 64u && earliestSig < raw14[0].size()) {
+        const size_t strip = earliestSig - 32u;
+        for (auto& ch : raw14) {
+            if (ch.size() > strip) ch.erase(ch.begin(), ch.begin() + static_cast<ptrdiff_t>(strip));
+        }
+    }
+    for (auto& ch : raw14) {
+        if (ch.size() > static_cast<size_t>(kMaxIrTaps)) ch.resize(static_cast<size_t>(kMaxIrTaps));
+    }
+
+    // Per-channel dry HRIR vs wet BRIR classification (Red Team #1 [M3]):
+    // Anechoic SimpleFreeFieldHRIR datasets (incl. 512..2048-tap KEMAR / TU-Berlin / SADIE II / SONICOM)
+    // complete direct sound + pinna diffraction within ~12 ms; genuine reverberant BRIRs carry > -26 dB
+    // (>= 0.25% of total energy) beyond tPeak + 12 ms with total post-peak span > 25 ms.
+    bool dry = true;
+    size_t maxPeakIdx = 0;
+    const size_t tailOff12ms = static_cast<size_t>(std::max(1L, std::lround(0.012 * static_cast<double>(targetSr))));
+    for (const auto& ch : raw14) {
+        size_t pkIdx = 0;
+        float pkVal = 0.0f;
+        double totE = 0.0;
+        for (size_t n = 0; n < ch.size(); ++n) {
+            const float a = std::abs(ch[n]);
+            if (a > pkVal) { pkVal = a; pkIdx = n; }
+            totE += static_cast<double>(ch[n]) * ch[n];
+        }
+        maxPeakIdx = std::max(maxPeakIdx, pkIdx);
+        const double postPeakMs = (ch.size() > pkIdx)
+            ? (static_cast<double>(ch.size() - pkIdx) * 1000.0 / static_cast<double>(targetSr))
+            : 0.0;
+        if (postPeakMs > 25.0 && totE > 1e-18 && (pkIdx + tailOff12ms) < ch.size()) {
+            double tailE = 0.0;
+            for (size_t n = pkIdx + tailOff12ms; n < ch.size(); ++n) {
+                tailE += static_cast<double>(ch[n]) * ch[n];
+            }
+            if (tailE > 2.5e-3 * totE) { // > -26 dB post-12ms tail -> genuine room BRIR
+                dry = false;
+            }
+        }
+    }
+
+    // Trim long silent tails on dry anechoic HRIRs so applyDryEarlyReflections() always engages cleanly!
+    if (dry) {
+        const size_t dryKeep = std::min<size_t>(
+            raw14[0].size(),
+            std::max<size_t>(256u, maxPeakIdx + static_cast<size_t>(std::ceil(0.012 * static_cast<double>(targetSr)))));
+        for (auto& ch : raw14) {
+            if (ch.size() > dryKeep) {
+                ch.resize(dryKeep);
+                const size_t fadeN = std::min<size_t>(16u, ch.size());
+                for (size_t i = 0; i < fadeN; ++i) {
+                    const float u = static_cast<float>(fadeN - 1u - i) / static_cast<float>(fadeN);
+                    const float w = 0.5f - 0.5f * std::cos(static_cast<float>(kPi) * u);
+                    ch[ch.size() - fadeN + i] *= w;
+                }
+            }
+        }
+    }
+
+    // BS.1770 pre-normalization to refEnergy BEFORE caching (guarantees calibrated DRR in applyDryEarlyReflections
+    // and prevents +/-12 dB normGain clamp saturation on raw -25..+15 dB SOFA files! Red Team #1 [F4])
+    const double curE = measureBs1770BinauralEnergy(raw14, targetSr);
+    if (!std::isfinite(curE) || curE <= 1e-12) {
+        res.errorMsg = "SOFA 脉冲能量异常过低";
+        return res;
+    }
+    const float preGain = static_cast<float>(std::clamp(std::sqrt(static_cast<double>(refEnergy) / curE), 1e-3, 1e3));
+    for (auto& ch : raw14) {
+        for (float& v : ch) {
+            v = std::isfinite(v) ? (v * preGain) : 0.0f;
+        }
+    }
+
+    const std::string cleanLabel = label.empty() ? "自定义 SOFA" : label;
+    {
+        std::lock_guard<std::mutex> lk(buildMu_);
+        customRawIr14_ = std::move(raw14);
+        hasCustomWav_ = true;
+        customIsDry_ = dry;
+        customIsSofa_ = true;
+        customOrigChannels_ = 14;
+        customWavName_ = cleanLabel;
+    }
+
+    res.ok = true;
+    res.displayName = cleanLabel;
+    res.origSampleRate = origSrInt;
+    res.origChannels = 14;
+    res.origFrames = static_cast<int>(N);
+    res.isDryHrir = dry;
+    res.isSofaFile = true;
+    res.sofaMeasurements = static_cast<int>(M);
     return res;
 }
 
@@ -973,6 +1571,7 @@ void Discrete71Convolver::clearCustomWav() {
     std::lock_guard<std::mutex> lk(buildMu_);
     for (auto& v : customRawIr14_) v.clear();
     hasCustomWav_ = false;
+    customIsSofa_ = false;
     customWavName_.clear();
 }
 

@@ -36,7 +36,16 @@ bool SpatialStageApp::drawSpatialRadar(float width, float height) {
     const bool isNative = smokeForceGreen_ || (engine_.meters().activeNativeSurround.load(std::memory_order_relaxed) != 0);
     const bool isHt = (config_.params.outputTarget != OutputTarget::Headphones);
     const bool isStereo20 = !isNative && !isHt && (config_.params.engineMode == EngineMode::VirtualStereo20);
-    const bool isContinuous3OA = !isNative && !isHt && (config_.params.engineMode == EngineMode::WideStage3OA);
+    const bool isCustom3OA = !isNative && !isHt &&
+                             (config_.params.pinnaProfileId == static_cast<int>(PinnaProfileId::CustomWav)) &&
+                             earUi_.customSupports3OA &&
+                             (config_.params.engineMode == EngineMode::WideStage3OA);
+    const bool discretePinnaActive = !isHt &&
+                                     (config_.params.pinnaProfileId != static_cast<int>(PinnaProfileId::ObrDefault)) &&
+                                     !isCustom3OA;
+    const bool isContinuous3OA = !isNative && !isHt &&
+                                 (config_.params.engineMode == EngineMode::WideStage3OA) &&
+                                 !discretePinnaActive;
     const bool isEaryMode = !isNative && !isHt && (config_.params.engineMode == EngineMode::EaryRef);
     const bool is51 = (isNative && audioCtrl_.telemetry().captureChannels.load(std::memory_order_relaxed) == 6) ||
                       (isHt && config_.params.outputTarget == OutputTarget::HomeTheater51);
@@ -124,7 +133,6 @@ bool SpatialStageApp::drawSpatialRadar(float width, float height) {
         { 135.0f, 12, 4, "左后置 (RL)" }, { -135.0f, 20, 5, "右后置 (RR)" }
     };
     std::span<const SpkSpec> speakers;
-    const bool discretePinnaActive = !isHt && (config_.params.pinnaProfileId != static_cast<int>(PinnaProfileId::ObrDefault));
     const ImU32 spkAccent = isNative ? kColGreen : kColCyan;
     if (enabled && (!isContinuous3OA || discretePinnaActive)) {
         if (isStereo20) {

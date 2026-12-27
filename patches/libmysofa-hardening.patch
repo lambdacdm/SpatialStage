@@ -1,0 +1,457 @@
+diff --git a/src/hdf/btree.c b/src/hdf/btree.c
+index fb37dbc..fba296d 100644
+--- a/src/hdf/btree.c
++++ b/src/hdf/btree.c
+@@ -189,7 +189,7 @@ int btreeRead(struct READER *reader, struct BTREE *btree) {
+ 
+   /*	fseek(reader->fhd, 4, SEEK_CUR);  skip checksum */
+ 
+-  if (btree->total_number > 0x10000000)
++  if (btree->total_number > 0x100000)
+     return MYSOFA_NO_MEMORY;
+   btree->records = malloc(sizeof(btree->records[0]) * btree->total_number);
+   if (!btree->records)
+@@ -253,9 +253,14 @@ int treeRead(struct READER *reader, struct DATAOBJECT *data) {
+   address_of_right_sibling =
+       readValue(reader, reader->superblock.size_of_offsets);
+ 
+-  elements = 1;
+-  for (j = 0; j < data->ds.dimensionality; j++)
+-    elements *= data->datalayout_chunk[j];
++  uint64_t elem64 = 1;
++  for (j = 0; j < data->ds.dimensionality; j++) {
++    if (data->datalayout_chunk[j] <= 0 ||
++        elem64 > 0x10000000ULL / (uint64_t)data->datalayout_chunk[j])
++      return MYSOFA_INVALID_FORMAT;
++    elem64 *= (uint64_t)data->datalayout_chunk[j];
++  }
++  elements = (int)elem64;
+   dy = data->datalayout_chunk[1];
+   dz = data->datalayout_chunk[2];
+   dw = data->datalayout_chunk[3];
+@@ -267,7 +272,7 @@ int treeRead(struct READER *reader, struct DATAOBJECT *data) {
+ 
+   mylog("elements %d size %d\n", elements, size);
+ 
+-  if (elements <= 0 || size <= 0 || elements > INT_MAX / size)
++  if (elements <= 0 || size <= 0 || (uint64_t)elements > 0x10000000ULL / (uint64_t)size)
+     return MYSOFA_INVALID_FORMAT; // LCOV_EXCL_LINE
+   if (!(output = malloc(elements * size))) {
+     return MYSOFA_NO_MEMORY; // LCOV_EXCL_LINE
+@@ -304,6 +309,10 @@ int treeRead(struct READER *reader, struct DATAOBJECT *data) {
+         return errno; // LCOV_EXCL_LINE
+       }
+ 
++      if (size_of_chunk == 0 || size_of_chunk > 0x10000000u) {
++        free(output);
++        return MYSOFA_INVALID_FORMAT;
++      }
+       if (!(input = malloc(size_of_chunk))) {
+         free(output);            // LCOV_EXCL_LINE
+         return MYSOFA_NO_MEMORY; // LCOV_EXCL_LINE
+diff --git a/src/hdf/dataobject.c b/src/hdf/dataobject.c
+index 1ccf089..2aeac39 100644
+--- a/src/hdf/dataobject.c
++++ b/src/hdf/dataobject.c
+@@ -297,7 +297,11 @@ static int readOHDRHeaderMessageDatatype(struct READER *reader,
+          */
+         free(buffer);
+ 
++        if (reader->recursive_counter >= 25)
++          return MYSOFA_UNSUPPORTED_FORMAT;
++        reader->recursive_counter++;
+         err = readOHDRHeaderMessageDatatype(reader, &dt2);
++        reader->recursive_counter--;
+         if (err)
+           return err; // LCOV_EXCL_LINE
+       }
+@@ -333,7 +337,11 @@ static int readOHDRHeaderMessageDatatype(struct READER *reader,
+ 
+         mylog("  COMPOUND %s %d %d %lX\n", name, c, dimension,
+               mysofa_tell(reader));
++        if (reader->recursive_counter >= 25)
++          return MYSOFA_UNSUPPORTED_FORMAT;
++        reader->recursive_counter++;
+         err = readOHDRHeaderMessageDatatype(reader, &dt2);
++        reader->recursive_counter--;
+         if (err)
+           return err; // LCOV_EXCL_LINE
+       }
+@@ -353,7 +361,11 @@ static int readOHDRHeaderMessageDatatype(struct READER *reader,
+   case 9: /* list */
+     dt->list = dt->size;
+     mylog("  LIST %d\n", dt->size);
++    if (reader->recursive_counter >= 25)
++      return MYSOFA_UNSUPPORTED_FORMAT;
++    reader->recursive_counter++;
+     err = readOHDRHeaderMessageDatatype(reader, dt);
++    reader->recursive_counter--;
+     if (err)
+       return err; // LCOV_EXCL_LINE
+     break;
+@@ -537,16 +549,22 @@ static int readOHDRHeaderMessageDataLayout(struct READER *reader,
+       mylog(" %d:%d\n", i, data->datalayout_chunk[i]);
+     }
+     /* TODO last entry? error in spec: ?*/
+-    size = data->datalayout_chunk[data->ds.dimensionality];
+-    for (i = 0; i < data->ds.dimensionality; i++)
++    if (data->datalayout_chunk[data->ds.dimensionality] <= 0)
++      return MYSOFA_INVALID_FORMAT;
++    size = (uint64_t)data->datalayout_chunk[data->ds.dimensionality];
++    for (i = 0; i < data->ds.dimensionality; i++) {
++      if (data->ds.dimension_size[i] > 0 &&
++          size > 0x10000000ULL / data->ds.dimension_size[i])
++        return MYSOFA_INVALID_FORMAT;
+       size *= data->ds.dimension_size[i];
++    }
+ 
+     if (validAddress(reader, data_address)) {
+       store = mysofa_tell(reader);
+       if (mysofa_seek(reader, data_address, SEEK_SET) < 0)
+         return errno; // LCOV_EXCL_LINE
+       if (!data->data) {
+-        if (size > 0x100000000)
++        if (size == 0 || size > 0x10000000ULL)
+           return MYSOFA_INVALID_FORMAT; // LCOV_EXCL_LINE
+         data->data_len = size;
+         data->data = calloc(1, size);
+@@ -886,11 +904,11 @@ static int readOHDRHeaderMessageContinue(struct READER *reader,
+ 
+   int err;
+   uint64_t offset, length;
+-  long store;
++  int64_t store;
+ 
+   offset = readValue(reader, reader->superblock.size_of_offsets);
+   length = readValue(reader, reader->superblock.size_of_lengths);
+-  if (offset > 0x2000000 || length > 0x10000000)
++  if (offset > 0x4000000 || length > 0x8000000)
+     return MYSOFA_UNSUPPORTED_FORMAT; // LCOV_EXCL_LINE
+ 
+   mylog(" continue %08" PRIX64 " %08" PRIX64 "\n", offset, length);
+@@ -1080,10 +1098,11 @@ static int readOHDRmessages(struct READER *reader,
+                             uint64_t end_of_messages) {
+ 
+   int err;
+-  long end;
++  int64_t end;
+ 
+-  while (mysofa_tell(reader) <
+-         end_of_messages - 4) { /* final gap may has a size of up to 3 */
++  while (end_of_messages >= 4 && mysofa_tell(reader) >= 0 &&
++         (uint64_t)mysofa_tell(reader) <
++             end_of_messages - 4) { /* final gap may has a size of up to 3 */
+     uint8_t header_message_type = (uint8_t)mysofa_getc(reader);
+     uint16_t header_message_size = (uint16_t)readValue(reader, 2);
+     uint8_t header_message_flags = (uint8_t)mysofa_getc(reader);
+diff --git a/src/hdf/fractalhead.c b/src/hdf/fractalhead.c
+index 6787053..f63806c 100644
+--- a/src/hdf/fractalhead.c
++++ b/src/hdf/fractalhead.c
+@@ -329,9 +329,16 @@ static int directblockRead(struct READER *reader, struct DATAOBJECT *dataobject,
+           if (c == 0x13)
+             break;
+         }
+-        name = realloc(name, len + 1);
+-        if (!name)
++        if (len < 0) {
++          free(name);
++          return MYSOFA_INVALID_FORMAT;
++        }
++        char *shrunk_name = realloc(name, len + 1);
++        if (!shrunk_name) {
++          free(name);
+           return MYSOFA_NO_MEMORY; // LCOV_EXCL_LINE
++        }
++        name = shrunk_name;
+         mylog("name %d %s\n", len, name);
+ 
+         if (readValue(reader, 3) != 0x000000) {
+@@ -416,7 +423,7 @@ static int indirectblockRead(struct READER *reader,
+   uint32_t filter_mask;
+   uint64_t heap_header_address, block_offset,
+       child_direct_block = 0, size_filtered, child_indirect_block;
+-  long store;
++  int64_t store;
+ 
+   char buf[5];
+ 
+@@ -448,6 +455,10 @@ static int indirectblockRead(struct READER *reader,
+     return MYSOFA_UNSUPPORTED_FORMAT;
+   }
+ 
++  if (iblock_size == 0 || fractalheap->starting_block_size == 0 ||
++      fractalheap->maximum_direct_block_size == 0)
++    return MYSOFA_INVALID_FORMAT;
++
+   /*	 The number of rows of blocks, nrows, in an indirect block of size
+    * iblock_size is given by the following expression: */
+   nrows = (log2i(iblock_size) - log2i(fractalheap->starting_block_size)) + 1;
+@@ -498,11 +509,15 @@ static int indirectblockRead(struct READER *reader,
+     child_indirect_block =
+         readValue(reader, reader->superblock.size_of_offsets);
+ 
+-    if (validAddress(reader, child_direct_block)) {
++    if (validAddress(reader, child_indirect_block)) {
++      if (reader->recursive_counter >= 25)
++        return MYSOFA_UNSUPPORTED_FORMAT;
+       store = mysofa_tell(reader);
+       if (mysofa_seek(reader, child_indirect_block, SEEK_SET) < 0)
+         return errno;
++      reader->recursive_counter++;
+       err = indirectblockRead(reader, dataobject, fractalheap, iblock_size * 2);
++      reader->recursive_counter--;
+       if (err)
+         return err;
+       if (store < 0)
+diff --git a/src/hdf/gcol.c b/src/hdf/gcol.c
+index be15b74..77b0166 100644
+--- a/src/hdf/gcol.c
++++ b/src/hdf/gcol.c
+@@ -15,8 +15,8 @@
+ 
+ static int readGCOL(struct READER *reader) {
+ 
+-  uint16_t reference_count, address;
+-  uint64_t collection_size, end;
++  uint16_t reference_count;
++  uint64_t address, collection_size, end;
+   struct GCOL *gcol;
+   char buf[5];
+ 
+@@ -37,16 +37,22 @@ static int readGCOL(struct READER *reader) {
+       mysofa_getc(reader) < 0)
+     return MYSOFA_READ_ERROR;
+ 
+-  address = mysofa_tell(reader);
++  int64_t tell_pos = mysofa_tell(reader);
++  if (tell_pos < 0)
++    return MYSOFA_READ_ERROR;
++  address = (uint64_t)tell_pos;
+   end = address;
+   collection_size = readValue(reader, reader->superblock.size_of_lengths);
+-  if (collection_size > 0x400000000) {
+-    mylog("collection_size is too large\n");
++  if (collection_size < 16 || collection_size > 0x8000000ULL) {
++    mylog("collection_size is invalid\n");
+     return MYSOFA_INVALID_FORMAT;
+   }
+   end += collection_size - 8;
+ 
+-  while (mysofa_tell(reader) <= end - 8 - reader->superblock.size_of_lengths) {
++  while (end >= 8 + reader->superblock.size_of_lengths &&
++         mysofa_tell(reader) >= 0 &&
++         (uint64_t)mysofa_tell(reader) <=
++             end - 8 - reader->superblock.size_of_lengths) {
+ 
+     gcol = malloc(sizeof(*gcol));
+     if (!gcol)
+@@ -83,7 +89,7 @@ static int readGCOL(struct READER *reader) {
+ 
+ int gcolRead(struct READER *reader, uint64_t gcol, int reference,
+              uint64_t *dataobject) {
+-  long pos;
++  int64_t pos;
+   struct GCOL *p = reader->gcol;
+ 
+   while (p && p->address != gcol && p->heap_object_index != reference) {
+@@ -136,8 +142,9 @@ for (;;) {
+ #endif
+ 
+ void gcolFree(struct GCOL *gcol) {
+-  if (gcol) {
+-    gcolFree(gcol->next);
++  while (gcol) {
++    struct GCOL *next = gcol->next;
+     free(gcol);
++    gcol = next;
+   }
+ }
+diff --git a/src/hdf/reader.h b/src/hdf/reader.h
+index cc7befc..5d47aab 100644
+--- a/src/hdf/reader.h
++++ b/src/hdf/reader.h
+@@ -193,8 +193,8 @@ int gunzip(int inlen, char *in, int *outlen, char *out);
+ 
+ char *mysofa_strdup(const char *s);
+ int mysofa_read(struct READER *reader, void *buf, size_t n);
+-int mysofa_seek(struct READER *reader, long offset, int whence);
+-long mysofa_tell(struct READER *reader);
++int mysofa_seek(struct READER *reader, int64_t offset, int whence);
++int64_t mysofa_tell(struct READER *reader);
+ int mysofa_getc(struct READER *reader);
+ 
+ #endif /* READER_H_ */
+diff --git a/src/hdf/superblock.c b/src/hdf/superblock.c
+index c1e910d..b73cd63 100644
+--- a/src/hdf/superblock.c
++++ b/src/hdf/superblock.c
+@@ -165,8 +165,12 @@ int superblockRead0or1(struct READER *reader, struct SUPERBLOCK *superblock,
+   if (mysofa_seek(reader, 0L, SEEK_END))
+     return errno;
+ 
+-  if (superblock->end_of_file_address != mysofa_tell(reader)) {
++  int64_t actual_eof = mysofa_tell(reader);
++  if (actual_eof < 0)
++    return MYSOFA_READ_ERROR;
++  if (superblock->end_of_file_address > (uint64_t)actual_eof) {
+     mylog("file size mismatch\n");
++    return MYSOFA_INVALID_FORMAT;
+   }
+   /* end of superblock */
+ 
+diff --git a/src/hrtf/reader.c b/src/hrtf/reader.c
+index 5a03bed..2cbe00b 100644
+--- a/src/hrtf/reader.c
++++ b/src/hrtf/reader.c
+@@ -42,15 +42,21 @@ int mysofa_read(struct READER *reader, void *buf, size_t n) {
+   }
+ }
+ 
+-int mysofa_seek(struct READER *reader, long offset, int whence) {
++int mysofa_seek(struct READER *reader, int64_t offset, int whence) {
+   uint64_t new_pos;
+   if (!reader)
+     return -1;
+-  if (reader->fhd)
+-    return fseek(reader->fhd, offset, whence);
+-  else {
++  if (reader->fhd) {
++#if defined(_MSC_VER)
++    return _fseeki64(reader->fhd, offset, whence);
++#else
++    return fseeko(reader->fhd, offset, whence);
++#endif
++  } else {
+     switch (whence) {
+     case SEEK_SET:
++      if (offset < 0)
++        goto invalid;
+       new_pos = (uint64_t)offset;
+       break;
+     case SEEK_CUR:
+@@ -78,13 +84,17 @@ int mysofa_seek(struct READER *reader, long offset, int whence) {
+   }
+ }
+ 
+-long mysofa_tell(struct READER *reader) {
++int64_t mysofa_tell(struct READER *reader) {
+   if (!reader)
+     return -1;
+-  if (reader->fhd)
+-    return ftell(reader->fhd);
+-  else
+-    return (long)reader->memory_pos;
++  if (reader->fhd) {
++#if defined(_MSC_VER)
++    return _ftelli64(reader->fhd);
++#else
++    return ftello(reader->fhd);
++#endif
++  } else
++    return (int64_t)reader->memory_pos;
+ }
+ 
+ int mysofa_getc(struct READER *reader) {
+@@ -159,7 +169,7 @@ static int getDimension(unsigned *dim, struct DATAOBJECT *dataobject) {
+         !strncmp(attr->value,
+                  "This is a netCDF dimension but not a netCDF variable.", 53)) {
+       char *p = attr->value + strlen(attr->value) - 1;
+-      while (isdigit(*p)) {
++      while (p >= attr->value && isdigit((unsigned char)*p)) {
+         p--;
+       }
+       p++;
+@@ -185,33 +195,61 @@ static int getArray(struct MYSOFA_ARRAY *array, struct DATAOBJECT *dataobject) {
+     attr = attr->next;
+   }
+ 
+-  if (dataobject->dt.u.f.bit_precision != 64)
++  if ((dataobject->dt.class_and_version & 0xf) != 1 ||
++      (dataobject->dt.u.f.bit_precision != 64 &&
++       dataobject->dt.u.f.bit_precision != 32))
+     return MYSOFA_UNSUPPORTED_FORMAT;
+   if (!dataobject->data || dataobject->data_len == 0)
+     return MYSOFA_INVALID_FORMAT;
+-  if (dataobject->data_len % 8 != 0)
+-    return MYSOFA_INVALID_FORMAT;
+-  count = dataobject->data_len / 8;
+-  if (count > UINT32_MAX)
+-    return MYSOFA_INVALID_FORMAT;
+ 
+-  array->attributes = dataobject->attributes;
+-  dataobject->attributes = NULL;
+-  array->elements = (unsigned int)count;
+-
+-  p1 = dataobject->data;
+-  p2 = dataobject->data;
+-  for (i = 0; i < array->elements; i++) {
+-    union {
+-      uint64_t i;
+-      double d;
+-    } u;
+-    u.i = le64toh(*p2++);
+-    *p1++ = (float)u.d;
++  if (dataobject->dt.u.f.bit_precision == 64) {
++    if (dataobject->data_len % 8 != 0)
++      return MYSOFA_INVALID_FORMAT;
++    count = dataobject->data_len / 8;
++    if (count > UINT32_MAX)
++      return MYSOFA_INVALID_FORMAT;
++
++    array->attributes = dataobject->attributes;
++    dataobject->attributes = NULL;
++    array->elements = (unsigned int)count;
++
++    p1 = dataobject->data;
++    p2 = dataobject->data;
++    for (i = 0; i < array->elements; i++) {
++      union {
++        uint64_t i;
++        double d;
++      } u;
++      u.i = le64toh(*p2++);
++      *p1++ = (float)u.d;
++    }
++    float *shrunk = realloc(dataobject->data, array->elements * sizeof(float));
++    array->values = shrunk ? shrunk : (float *)dataobject->data;
++    dataobject->data = NULL;
++  } else {
++    if (dataobject->data_len % 4 != 0)
++      return MYSOFA_INVALID_FORMAT;
++    count = dataobject->data_len / 4;
++    if (count > UINT32_MAX)
++      return MYSOFA_INVALID_FORMAT;
++
++    array->attributes = dataobject->attributes;
++    dataobject->attributes = NULL;
++    array->elements = (unsigned int)count;
++
++    p1 = dataobject->data;
++    uint32_t *p32 = dataobject->data;
++    for (i = 0; i < array->elements; i++) {
++      union {
++        uint32_t i;
++        float f;
++      } u;
++      u.i = le32toh(*p32++);
++      *p1++ = u.f;
++    }
++    array->values = (float *)dataobject->data;
++    dataobject->data = NULL;
+   }
+-  array->values = realloc(dataobject->data, array->elements * sizeof(float));
+-
+-  dataobject->data = NULL;
+ 
+   return MYSOFA_OK;
+ }
+@@ -372,7 +410,7 @@ static struct MYSOFA_HRTF *getHrtf(struct READER *reader, int *err) {
+   return hrtf;
+ 
+ error:
+-  free(hrtf);
++  mysofa_free(hrtf);
+   if (!*err)
+     *err = MYSOFA_INVALID_FORMAT;
+   return NULL;

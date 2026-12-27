@@ -3,6 +3,7 @@
 #include <array>
 #include <vector>
 
+#include "dsp/custom_sofa_3oa.h"
 #include "dsp/discrete_pinna.h"
 #include "dsp/eq_bank.h"
 #include "dsp/lr4_crossover.h"
@@ -66,9 +67,14 @@ public:
     WorkshopEngine& workshopEngineMut() noexcept { return workshop_; }
     const WorkshopEngine& workshopEngine() const noexcept { return workshop_; }
 
-    // v1.3 Personal Hearing, Discrete 14ch Pinna & Radar Speaker Audition accessors
+    // v1.3/v1.5 Personal Hearing, Discrete 14ch Pinna, Custom 3OA SOFA MagLS & Radar Audition
     Discrete71Convolver& discreteConvolverMut() noexcept { return discreteConvolver_; }
     const Discrete71Convolver& discreteConvolver() const noexcept { return discreteConvolver_; }
+    CustomSofa3OADecoder& customSofa3OAMut() noexcept { return customSofa3OA_; }
+    const CustomSofa3OADecoder& customSofa3OA() const noexcept { return customSofa3OA_; }
+    PinnaWavLoadResult loadCustomPinnaFromPath(const std::wstring& widePath);
+    PinnaWavLoadResult loadCustomPinnaFromMemory(const uint8_t* bytes, size_t size, const std::string& label);
+    void clearCustomPinna();
     HearingTestGenerator& hearingTestMut() noexcept { return hearingTestGen_; }
     const HearingTestGenerator& hearingTest() const noexcept { return hearingTestGen_; }
     RadarAuditionGenerator& radarAuditionMut() noexcept { return radarAudition_; }
@@ -126,6 +132,7 @@ private:
     PersonalHearingEq personalHearing_; // Stereo-linked 6-band L/R independent ear calibration EQ (Headphones only)
     HearingTestGenerator hearingTestGen_; // Lock-free 240 ms lease-guarded audiometry stimulus generator
     Discrete71Convolver discreteConvolver_; // Heap-backed 4-slot wait-free 14ch OLS PFFFT convolver
+    CustomSofa3OADecoder customSofa3OA_;    // Lazy 4-slot wait-free 3OA MagLS + SH-Room decoder for 3D .sofa
     RadarAuditionGenerator radarAudition_;  // Lock-free 0.50 s radar virtual speaker click-to-audition
     VolumeLeveler leveler_;
     TruePeakSafetyLimiter limiter_;
@@ -177,6 +184,7 @@ private:
     int flavorSwapFade_ = 0;
     uint32_t lastFlavorProfileEpoch_ = 0;
     bool lastUseDiscretePinna_ = false;
+    bool lastUseCustom3OA_ = false;
     bool lastWorkshopActive_ = false;
     RoomProfile lastWorkshopRoom_ = RoomProfile::Ambient;
     int directDrainBlocks_ = 0;

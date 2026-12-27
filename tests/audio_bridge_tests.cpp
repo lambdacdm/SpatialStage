@@ -1378,15 +1378,16 @@ static void testConfigStoreV14RoundTripAndCollisionGuard() {
     outCfg.params.pinnaProfileId = static_cast<int>(PinnaProfileId::SadieII);
     outCfg.params.pinnaDecayPct = 0.45f;
     outCfg.params.pinnaEarlyRefEnabled = true;
-    // Deliberately collide pinna hotkey with main hotkey -> loader must auto-resolve to Win+Alt+H!
     outCfg.hotkeyModifiers = 0x0001 | 0x0008;
     outCfg.hotkeyVk = 'V';
-    outCfg.pinnaHotkeyEnabled = true;
-    outCfg.pinnaHotkeyModifiers = 0x0001 | 0x0008;
-    outCfg.pinnaHotkeyVk = 'V';
     ConfigStore::applySceneProfile(outCfg.params, outCfg.blueScenes[static_cast<size_t>(SceneSlot::Music)]);
 
     const bool saved = ConfigStore::saveToPath(tmpPath, outCfg);
+    // Append legacy v1.3/v1.4 pinnaHotkey* keys to verify clean backward-compatible INI loading!
+    {
+        std::ofstream af(std::filesystem::path(tmpPath), std::ios::app);
+        af << "pinnaHotkeyEnabled=1\npinnaHotkeyModifiers=9\npinnaHotkeyVk=86\n";
+    }
     AppConfig inCfg{};
     const bool loaded = ConfigStore::loadFromPath(tmpPath, inCfg, false);
     std::filesystem::remove(tmpPath, ec);
@@ -1410,8 +1411,8 @@ static void testConfigStoreV14RoundTripAndCollisionGuard() {
           inCfg.params.pinnaProfileId == static_cast<int>(PinnaProfileId::SadieII) &&
           std::abs(inCfg.params.pinnaDecayPct - 0.45f) < 0.01f &&
           inCfg.params.pinnaEarlyRefEnabled &&
-          inCfg.pinnaHotkeyVk != inCfg.hotkeyVk,
-          "ConfigStore v14 round-trip & hotkey collision auto-guard passed");
+          inCfg.hotkeyVk == 'V',
+          "ConfigStore v14+v15 round-trip & legacy pinnaHotkey INI tolerance passed");
 
     // Verify v15 -> v16 migration: untouched 0.60 ear strength upgrades to 1.00, custom 0.75 preserved,
     // legacy headphone manual Preamp scrubbed to 0.0, and fresh initDefaultScenes defaults to 1.00!

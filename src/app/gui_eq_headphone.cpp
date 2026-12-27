@@ -503,16 +503,16 @@ void SpatialStageApp::renderEqualizerHeadphoneSubPage(float width, float height,
     }
     ImGui::PopFont();
 
-    // 2. Live FR Curve Plot (slightly taller vertical span while preserving zero-scrollbar cards at 1020x670!)
+    // 2. Live FR Curve Plot (moderately taller while guaranteeing zero-scrollbar cards at 1020x670 & 125% DPI!)
     const float plotY = topY + dp(46.0f);
     const bool compactPageH = (height < dp(560.0f));
-    const float plotH = std::clamp(height * (compactPageH ? 0.155f : 0.180f), dp(76.0f), dp(116.0f));
+    const float plotH = std::clamp(height * (compactPageH ? 0.175f : 0.220f), dp(80.0f), dp(146.0f));
     ImGui::SetCursorPos(ImVec2(padX, plotY));
     drawHpCalEqPlot(contentW, plotH);
 
     // 3. Lower Two-Column Glass Cards
-    const float cardsY = plotY + plotH + dp(compactPageH ? 8.0f : 12.0f);
-    const float cardsH = std::max(dp(180.0f), height - cardsY - dp(10.0f));
+    const float cardsY = plotY + plotH + dp(compactPageH ? 6.0f : 10.0f);
+    const float cardsH = std::max(dp(180.0f), height - cardsY - dp(8.0f));
     const float colGap = dp(16.0f);
     const float leftW = std::floor((contentW - colGap) * 0.52f);
     const float rightW = contentW - colGap - leftW;
@@ -688,16 +688,16 @@ void SpatialStageApp::renderEqualizerHeadphoneSubPage(float width, float height,
         dl->AddRectFilled(rc0, rc1, kColGlassBg, dp(10.0f));
         dl->AddRect(rc0, rc1, kColHairlineMid, dp(10.0f), 0, 1.0f);
 
-        // Smooth continuous vertical breathing room: scrollbar-free at BOTH 1020x670 and 1320x840+ (with 4 toggles!)
-        const float air = std::clamp((cardsH - dp(328.0f)) / dp(110.0f), 0.0f, 1.0f);
+        // Smooth continuous vertical breathing room: spacious 2x2 toggle grid guarantees airy, scrollbar-free cards!
+        const float air = std::clamp((cardsH - dp(312.0f)) / dp(110.0f), 0.0f, 1.0f);
         const bool tightV = (air < 0.25f);
-        const float cPad = dp(9.0f + 5.0f * air);
+        const float cPad = dp(12.0f + 4.0f * air);
         const float cardInnerH = cardsH - cPad * 2.0f;
         ImGui::SetCursorPos(ImVec2(rx + cPad, cardsY + cPad));
         ImGui::BeginChild("##hp_right_card", ImVec2(rightW - cPad * 2.0f, cardInnerH), ImGuiChildFlags_None);
-        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(dp(8.0f), dp(2.0f + 3.0f * air)));
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(dp(8.0f), dp(4.0f + 3.0f * air)));
         const float rw = ImGui::GetContentRegionAvail().x;
-        const float secGap = dp(2.0f + 7.0f * air);
+        const float secGap = dp(7.0f + 6.0f * air);
 
         if (hpUi_.toastTimerSec > 0.0f && !hpUi_.toastText.empty()) {
             ImGui::PushFont(fonts_.regular, typo::kCaptionTight);
@@ -775,7 +775,7 @@ void SpatialStageApp::renderEqualizerHeadphoneSubPage(float width, float height,
                 "哈曼",
                 "扩散场"
             };
-            const float tgtSegH = dp(29.0f + 7.0f * air);
+            const float tgtSegH = dp(31.0f + 5.0f * air);
             if (DolbySegmented("##hp_target_mode", tgtLbls, 3, &config_.hpCalTargetMode, rw, tgtSegH, dpiScale_)) {
                 applySelectedHeadphoneCalibration(p.hpCalEqEnabled, /*saveToDisk=*/true);
             }
@@ -837,62 +837,67 @@ void SpatialStageApp::renderEqualizerHeadphoneSubPage(float width, float height,
 
         ImGui::SetCursorPosY(ImGui::GetCursorPosY() + secGap);
 
-        // 3 Protection Toggles + "应用于所有声场预设" (default ON; always interactive even before picking a headphone!)
-        ImGui::PushFont(fonts_.regular, tightV ? typo::kBody : typo::kControlStrong);
-        const float togWRow = CalcDolbyToggleWidth("开", "关", dpiScale_);
-        const float togH = dp(24.0f + 3.5f * air);
-        const float rowGap = dp(2.0f + 5.0f * air);
-        auto drawGuardRow = [&](const char* id, const char* label, const char* tip, bool* val, bool disabledRow) -> bool {
-            if (disabledRow && hasSelection) ImGui::BeginDisabled();
-            const float rowY = ImGui::GetCursorPosY();
+        // Symmetric 2x2 Guardrail Toggle Grid (frees ~60 dp vertical breathing room; zero scrollbar even at 1020x670!)
+        ImGui::PushFont(fonts_.regular, tightV ? typo::kBody : typo::kControl);
+        const float tColGap = dp(tightV ? 12.0f : 18.0f);
+        const float tHalfW = std::floor((rw - tColGap) * 0.5f);
+        const float togWCell = CalcDolbyToggleWidth("", "", dpiScale_);
+        const float togH = std::round(28.0f * dpiScale_);
+        const float rowGap = dp(7.0f + 5.0f * air);
+
+        auto drawGuardCell = [&](float cellX, float rowY, float cellW, const char* id,
+                                 const char* label, const char* tip, bool* val, bool disabledCell) -> bool {
+            if (disabledCell && hasSelection) ImGui::BeginDisabled();
             const float lblH = ImGui::GetTextLineHeight();
-            ImGui::SetCursorPosY(rowY + (togH - lblH) * 0.5f);
-            ImGui::Text("%s", label);
+            const float maxLblW = std::max(dp(48.0f), cellW - togWCell - dp(6.0f));
+            const std::string dispLbl = TruncateUtf8ToWidth(label, maxLblW);
+            ImGui::SetCursorPos(ImVec2(cellX, rowY + (togH - lblH) * 0.5f));
+            ImGui::TextUnformatted(dispLbl.c_str());
             if (tip && *tip && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
                 DolbyTooltip(tip, dpiScale_);
             }
-            ImGui::SameLine();
-            ImGui::SetCursorPos(ImVec2(std::max(ImGui::GetCursorPosX() + dp(6.0f), rw - togWRow), rowY));
-            const bool chg = DolbyToggle(id, val, "开", "关", dpiScale_);
+            ImGui::SetCursorPos(ImVec2(cellX + cellW - togWCell, rowY));
+            const bool chg = DolbyToggle(id, val, "", "", dpiScale_);
             if (tip && *tip && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
                 DolbyTooltip(tip, dpiScale_);
             }
-            if (disabledRow && hasSelection) ImGui::EndDisabled();
-            ImGui::SetCursorPosY(rowY + togH + rowGap);
+            if (disabledCell && hasSelection) ImGui::EndDisabled();
             return chg;
         };
-
-        if (drawGuardRow("##hp_guard_hf", "保护高频空间定位",
-                         "淡出高频校准，保留空间定位",
-                         &config_.hpCalProtectSpatialHf, config_.hpCalCustomMode)) {
-            applySelectedHeadphoneCalibration(p.hpCalEqEnabled, /*saveToDisk=*/true);
-        }
 
         const bool subBassApplicable = !config_.hpCalCustomMode &&
                                        (config_.hpCalTargetMode == 0) &&
                                        (hpUi_.activeFormFactor == HeadphoneFormFactor::OverEar ||
                                         hpUi_.activeFormFactor == HeadphoneFormFactor::OnEar) &&
                                        hpUi_.activeHasSameRigHd650;
-        if (drawGuardRow("##hp_guard_sub", "保留原耳机低频下潜",
-                         "不削弱 90 Hz 以下低频",
-                         &config_.hpCalKeepSubBass, !subBassApplicable)) {
+
+        // Row 1: 保护高频定位 | 保留低频下潜
+        const float gridRow1Y = ImGui::GetCursorPosY();
+        if (drawGuardCell(0.0f, gridRow1Y, tHalfW, "##hp_guard_hf", "保护高频定位",
+                          "淡出高频校准，保留空间定位",
+                          &config_.hpCalProtectSpatialHf, config_.hpCalCustomMode)) {
+            applySelectedHeadphoneCalibration(p.hpCalEqEnabled, /*saveToDisk=*/true);
+        }
+        if (drawGuardCell(tHalfW + tColGap, gridRow1Y, rw - tHalfW - tColGap, "##hp_guard_sub", "保留低频下潜",
+                          "不削弱 90 Hz 以下低频",
+                          &config_.hpCalKeepSubBass, !subBassApplicable)) {
             applySelectedHeadphoneCalibration(p.hpCalEqEnabled, /*saveToDisk=*/true);
         }
 
-        if (drawGuardRow("##hp_only_spatial", "仅开启空间音效时生效",
-                         nullptr,
-                         &p.hpCalOnlyWhenSpatialOn, false)) {
+        // Row 2: 仅环绕时生效 | 应用全部预设
+        const float gridRow2Y = gridRow1Y + togH + rowGap;
+        if (drawGuardCell(0.0f, gridRow2Y, tHalfW, "##hp_only_spatial", "仅环绕时生效",
+                          "关闭空间音效时自动旁通耳机校准",
+                          &p.hpCalOnlyWhenSpatialOn, false)) {
             pushParamsAndSave(true);
         }
-
-        if (drawGuardRow("##hp_apply_all_scenes", "应用于所有声场预设",
-                         "关闭后可按场景指定耳机",
-                         &config_.hpCalApplyAllScenes, false)) {
-            // Both ON->OFF (seed all scenes smoothly from current headphone) and OFF->ON
-            // (unify all scenes to currently viewed scene's headphone) mirror current live headphone cleanly!
+        if (drawGuardCell(tHalfW + tColGap, gridRow2Y, rw - tHalfW - tColGap, "##hp_apply_all_scenes", "应用全部预设",
+                          "关闭后可按场景分别指定耳机",
+                          &config_.hpCalApplyAllScenes, false)) {
             ConfigStore::mirrorLiveHeadphoneToAllScenes(config_);
             pushParamsAndSave(true);
         }
+        ImGui::SetCursorPos(ImVec2(0.0f, gridRow2Y + togH + dp(4.0f)));
         ImGui::PopFont();
 
         if (!hasSelection) ImGui::EndDisabled();

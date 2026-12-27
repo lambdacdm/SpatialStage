@@ -126,7 +126,6 @@ void SpatialStageApp::renderPageSettings(float width, float height) {
             config_.hotkeyModifiers = MOD_WIN | MOD_ALT;
             config_.hotkeyVk = 'V';
             if (!smokeTestMode_) hotkeyConflict_ = !trayHotkey_.registerHotkey(hwnd_, config_.hotkeyModifiers, config_.hotkeyVk);
-            updatePinnaHotkeyRegistration();
             changed = true;
         }
         ImGui::SameLine(0, hkGap);
@@ -135,7 +134,6 @@ void SpatialStageApp::renderPageSettings(float width, float height) {
             config_.hotkeyModifiers = MOD_WIN | MOD_ALT;
             config_.hotkeyVk = 'S';
             if (!smokeTestMode_) hotkeyConflict_ = !trayHotkey_.registerHotkey(hwnd_, config_.hotkeyModifiers, config_.hotkeyVk);
-            updatePinnaHotkeyRegistration();
             changed = true;
         }
         ImGui::SameLine(0, hkGap);
@@ -144,7 +142,6 @@ void SpatialStageApp::renderPageSettings(float width, float height) {
             config_.hotkeyModifiers = MOD_CONTROL | MOD_ALT;
             config_.hotkeyVk = 'V';
             if (!smokeTestMode_) hotkeyConflict_ = !trayHotkey_.registerHotkey(hwnd_, config_.hotkeyModifiers, config_.hotkeyVk);
-            updatePinnaHotkeyRegistration();
             changed = true;
         }
 

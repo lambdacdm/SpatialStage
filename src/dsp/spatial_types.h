@@ -223,6 +223,7 @@ struct SpatialMeters {
     std::atomic<float> dspCpuPct{0.0f};
     std::atomic<int> activeNativeSurround{0};  // 0 = Stereo Upmix, 1 = Native 5.1/7.1
     std::atomic<int> activePinnaDiscrete{0};   // 1 when Discrete 14ch convolver is rendering
+    std::atomic<int> activeCustom3OA{0};       // 1 when Custom .sofa 3OA MagLS decoder is rendering
     std::atomic<int> workshopActive{0};        // 1 when Spatial Workshop is actively rendering
     std::atomic<int> feedbackTripped{0};
     std::atomic<int> algoLatencySamples{0};

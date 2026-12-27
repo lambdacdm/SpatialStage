@@ -361,37 +361,68 @@ void SpatialStageApp::renderLiveSceneAppStrip(SceneSlot slot, bool isGreen, floa
 }
 
 // =============================================================================
-// GREEN 7.1 COMPACT PINNA QUICK PILL + POPUP (BESIDE "虚拟听音室" / "游戏模式")
+// COMPACT PINNA QUICK PILL + POPUP (BESIDE "虚拟声场" / "虚拟听音室" / "观影风格" / "游戏模式")
 // =============================================================================
-void SpatialStageApp::renderGreenPinnaQuickPill(float rightEdgeX, float topY, float maxPillW) {
+void SpatialStageApp::renderPinnaQuickPill(float rightEdgeX, float topY, float maxPillW,
+                                           const char* idSuffix, bool compactRow,
+                                           const char* customLabel) {
     const int curId = std::clamp(config_.params.pinnaProfileId, 0, static_cast<int>(PinnaProfileId::Count) - 1);
     const auto pid = static_cast<PinnaProfileId>(curId);
-    std::string shortNm = (pid == PinnaProfileId::CustomWav && !config_.pinnaCustomWavName.empty())
-                              ? config_.pinnaCustomWavName
-                              : std::string(Discrete71Convolver::profileShortName(pid));
-    ImGui::PushFont(fonts_.regular, typo::kCaption);
-    const std::string lbl = "耳模：" + TruncateUtf8ToWidth(shortNm, std::max(dp(54.0f), maxPillW - dp(50.0f)));
-    const float pillW = std::min(maxPillW, ImGui::CalcTextSize(lbl.c_str()).x + dp(18.0f));
-    const float pillH = dp(22.0f);
-    ImGui::SetCursorPos(ImVec2(rightEdgeX - pillW, topY - dp(2.0f)));
+    const bool customSupports3OA = engine_.customSofa3OA().supports3OA();
     const bool isCustomOrDiscrete = (pid != PinnaProfileId::ObrDefault);
-    if (DolbyOutlineButton((lbl + "##green_pinna_pill").c_str(), ImVec2(pillW, pillH), dpiScale_, isCustomOrDiscrete)) {
-        ImGui::OpenPopup("##green_pinna_pop");
+    std::string rawLbl;
+    if (customLabel && *customLabel) {
+        rawLbl = customLabel;
+    } else if (pid == PinnaProfileId::ObrDefault) {
+        rawLbl = "耳模：内置 KU100";
+    } else if (pid == PinnaProfileId::CustomWav) {
+        const std::string shortNm = config_.pinnaCustomWavName.empty()
+                                        ? std::string("本地耳模")
+                                        : config_.pinnaCustomWavName;
+        if (customSupports3OA) {
+            rawLbl = "3D 耳模：" + shortNm;
+        } else if (!earUi_.pinnaMetrics.isDryHrir) {
+            rawLbl = "BRIR：" + shortNm;
+        } else {
+            rawLbl = "离散耳模：" + shortNm;
+        }
+    } else {
+        rawLbl = std::string("离散耳模：") + Discrete71Convolver::profileShortName(pid);
+    }
+
+    const char* suf = (idSuffix && *idSuffix) ? idSuffix : "def";
+    char btnId[192];
+    char popId[64];
+    std::snprintf(popId, sizeof(popId), "##pinna_quick_pop_%s", suf);
+
+    ImGui::PushFont(fonts_.regular, typo::kCaption);
+    const std::string lbl = TruncateUtf8ToWidth(rawLbl, std::max(dp(64.0f), maxPillW - dp(18.0f)));
+    std::snprintf(btnId, sizeof(btnId), "%s##pinna_quick_pill_%s", lbl.c_str(), suf);
+    const float pillW = std::min(maxPillW, ImGui::CalcTextSize(lbl.c_str()).x + dp(18.0f));
+    const float pillH = compactRow ? dp(20.0f) : dp(22.0f);
+    ImGui::SetCursorPos(ImVec2(rightEdgeX - pillW, topY - dp(1.5f)));
+    if (DolbyOutlineButton(btnId, ImVec2(pillW, pillH), dpiScale_, isCustomOrDiscrete)) {
+        ImGui::OpenPopup(popId);
     }
 
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(dp(12.0f), dp(10.0f)));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, dp(10.0f));
     ImGui::PushStyleColor(ImGuiCol_PopupBg, ImVec4(0.068f, 0.088f, 0.136f, 0.985f));
     ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.20f, 0.83f, 0.60f, 0.55f));
-    if (ImGui::BeginPopup("##green_pinna_pop")) {
-        const float popW = dp(254.0f);
+    if (ImGui::BeginPopup(popId)) {
+        const float popW = dp(266.0f);
         ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, typo::kBody);
-        ImGui::TextColored(ImVec4(0.32f, 0.88f, 0.68f, 1.0f), "7.1 耳模快速切换");
+        ImGui::TextColored(ImVec4(0.32f, 0.88f, 0.68f, 1.0f), "耳模快速切换");
         ImGui::PopFont();
         ImGui::Dummy(ImVec2(0, dp(4.0f)));
 
         ImGui::PushFont(fonts_.regular, typo::kCaption);
-        for (int i = 0; i < 4; ++i) {
+        if (DolbyOutlineButton("默认空间引擎（内置 KU100 · 全景声）##gpp_0",
+                               ImVec2(popW, dp(26.0f)), dpiScale_, curId == 0)) {
+            applyPinnaSelection(PinnaProfileId::ObrDefault, true, true);
+        }
+        ImGui::Dummy(ImVec2(0, dp(3.0f)));
+        for (int i = 1; i < 4; ++i) {
             const auto pItem = static_cast<PinnaProfileId>(i);
             char bid[64];
             std::snprintf(bid, sizeof(bid), "%s##gpp_%d", Discrete71Convolver::profileDisplayName(pItem), i);
@@ -401,8 +432,13 @@ void SpatialStageApp::renderGreenPinnaQuickPill(float rightEdgeX, float topY, fl
             ImGui::Dummy(ImVec2(0, dp(3.0f)));
         }
         if (engine_.discreteConvolver().hasCustomWav()) {
-            const std::string cLbl = "自定义：" + TruncateUtf8ToWidth(
-                config_.pinnaCustomWavName.empty() ? "BRIR.wav" : config_.pinnaCustomWavName, popW - dp(60.0f));
+            const char* kindTag = customSupports3OA
+                                      ? " [3D]"
+                                      : (!earUi_.pinnaMetrics.isDryHrir ? " [BRIR]" : " [离散]");
+            const float fixW = ImGui::CalcTextSize("本地：").x + ImGui::CalcTextSize(kindTag).x;
+            const std::string cLbl = "本地：" + TruncateUtf8ToWidth(
+                config_.pinnaCustomWavName.empty() ? "本地耳模" : config_.pinnaCustomWavName,
+                std::max(dp(40.0f), popW - fixW - dp(18.0f))) + kindTag;
             if (DolbyOutlineButton((cLbl + "##gpp_c").c_str(), ImVec2(popW, dp(26.0f)), dpiScale_,
                                    curId == static_cast<int>(PinnaProfileId::CustomWav))) {
                 applyPinnaSelection(PinnaProfileId::CustomWav, true, true);
@@ -410,7 +446,10 @@ void SpatialStageApp::renderGreenPinnaQuickPill(float rightEdgeX, float topY, fl
             ImGui::Dummy(ImVec2(0, dp(4.0f)));
         }
 
-        const bool decayEn = (curId != 0) && (!earUi_.pinnaMetrics.isDryHrir || config_.params.pinnaEarlyRefEnabled);
+        const bool active3OA = (pid == PinnaProfileId::CustomWav) && customSupports3OA;
+        const bool decayEn = (curId != 0) &&
+                             (active3OA ? (config_.params.roomProfile != RoomProfile::Direct)
+                                        : (!earUi_.pinnaMetrics.isDryHrir || config_.params.pinnaEarlyRefEnabled));
         ImGui::Separator();
         ImGui::Dummy(ImVec2(0, dp(4.0f)));
         ImGui::TextColored(decayEn ? ImVec4(0.84f, 0.90f, 0.96f, 1.0f) : ImVec4(0.50f, 0.56f, 0.66f, 0.9f),
@@ -426,7 +465,7 @@ void SpatialStageApp::renderGreenPinnaQuickPill(float rightEdgeX, float topY, fl
         if (!decayEn) ImGui::EndDisabled();
 
         ImGui::Dummy(ImVec2(0, dp(6.0f)));
-        if (DolbyOutlineButton("前往「听觉」详细校准 / 导入 WAV >##gpp_go", ImVec2(popW, dp(28.0f)), dpiScale_, true)) {
+        if (DolbyOutlineButton("前往「听觉」管理 / 导入耳模 >##gpp_go", ImVec2(popW, dp(28.0f)), dpiScale_, true)) {
             ImGui::CloseCurrentPopup();
             activePage_ = AppPage::Hearing;
         }
@@ -714,14 +753,27 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
     ImGui::Text("%s", titleStr);
     ImGui::PopFont();
 
+    const int curPinnaId = std::clamp(config_.params.pinnaProfileId, 0, static_cast<int>(PinnaProfileId::Count) - 1);
+    const auto curPinna = static_cast<PinnaProfileId>(curPinnaId);
+    const bool hasCustomOrDiscPinna = !isHt && (curPinna != PinnaProfileId::ObrDefault);
+    const bool hasCustom3OA = hasCustomOrDiscPinna &&
+                              (curPinna == PinnaProfileId::CustomWav) &&
+                              engine_.customSofa3OA().supports3OA();
+    const bool isDiscreteOnlyPinna = hasCustomOrDiscPinna && !hasCustom3OA;
+    const bool isWetBrirActive = hasCustomOrDiscPinna && !earUi_.pinnaMetrics.isDryHrir;
+
     const std::string rawModeTag = missingVirtualSink ? std::string("未检测到虚拟声卡")
                         : (!enabled ? std::string("原声立体声直通")
                         : (isNative ? std::string("原生多声道直通")
                         : (isHt ? std::string("家庭影院多声道")
-                        : (config_.params.engineMode == EngineMode::WideStage71OBR ? std::string("虚拟 7.1 环绕")
-                        : (config_.params.engineMode == EngineMode::EaryRef        ? std::string("虚拟 7.1 · Eary's Spatial Expander")
-                        : (config_.params.engineMode == EngineMode::VirtualStereo20 ? std::string("虚拟 2.0 音箱")
-                                                                                    : std::string("全景空间声场")))))));
+                        : (config_.params.engineMode == EngineMode::WideStage71OBR
+                               ? std::string(hasCustomOrDiscPinna ? "离散 7.1 环绕" : "虚拟 7.1 环绕")
+                        : (config_.params.engineMode == EngineMode::EaryRef
+                               ? std::string("虚拟 7.1 · Eary's Spatial Expander")
+                        : (config_.params.engineMode == EngineMode::VirtualStereo20
+                               ? std::string(hasCustomOrDiscPinna ? "离散 2.0 音箱" : "虚拟 2.0 音箱")
+                               : std::string(hasCustom3OA ? "3D 耳模全景声"
+                                             : (isDiscreteOnlyPinna ? "离散 7.1 环绕" : "全景空间声场"))))))));
 
     float defW = 0.0f;
     float gmTotalW = 0.0f;
@@ -1085,23 +1137,26 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
     ImGui::SetCursorPos(ImVec2(grpPadX, grpStartY + grpPadY));
 
     // Shared helper: Virtual Soundstage selector (Music & Custom-Blue)
+    // Uses identical title->segmented baseline spacing as drawCompactRoomCards!
     auto drawVirtualSoundstageSelector = [&]() {
         const bool modeDisabled = !enabled || isNative || isHt;
+        const float modeLblY = ImGui::GetCursorPosY();
         ImGui::SetCursorPosX(grpPadX);
-        ImGui::PushFont(fonts_.regular, compact ? typo::kControl : typo::kControlStrong);
+        ImGui::PushFont(fonts_.regular, compact ? typo::kBody : typo::kControlStrong);
         ImGui::TextColored(modeDisabled ? ImVec4(0.50f, 0.56f, 0.66f, 1.0f) : ImVec4(0.84f, 0.89f, 0.96f, 1.0f), "虚拟声场");
+        ImGui::PopFont();
         if (enabled && isNative) {
-            ImGui::SameLine();
             ImGui::PushFont(fonts_.regular, typo::kCaption);
             const char* nt = "原生多声道直通中，无需上混";
-            ImGui::SetCursorPosX(grpPadX + grpInnerW - ImGui::CalcTextSize(nt).x);
+            ImGui::SetCursorPos(ImVec2(grpPadX + grpInnerW - ImGui::CalcTextSize(nt).x, modeLblY + dp(1.0f)));
             ImGui::TextColored(ImVec4(0.20f, 0.86f, 0.58f, 1.0f), "%s", nt);
             ImGui::PopFont();
+        } else if (!isHt && !isNative && hasCustomOrDiscPinna) {
+            renderPinnaQuickPill(grpPadX + grpInnerW, modeLblY,
+                                 std::min(dp(220.0f), grpInnerW - dp(84.0f)), "mode", compact);
         }
-        ImGui::PopFont();
-        ImGui::Dummy(ImVec2(0, dp(4)));
+        ImGui::SetCursorPos(ImVec2(grpPadX, modeLblY + (compact ? dp(21.0f) : dp(24.0f))));
         if (modeDisabled) ImGui::BeginDisabled();
-        ImGui::SetCursorPosX(grpPadX);
         ImGui::PushFont(fonts_.regular, compact ? typo::kAction : typo::kControl);
         const char* modeLbls[3] = { "全景声", "虚拟 7.1", "虚拟 2.0 音箱" };
         int modeUiIdx = 0;
@@ -1109,8 +1164,17 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
             modeUiIdx = 1;
         } else if (config_.params.engineMode == EngineMode::VirtualStereo20) {
             modeUiIdx = 2;
+        } else if (isDiscreteOnlyPinna) {
+            modeUiIdx = 1;
         }
-        if (DolbySegmented("##hero_mode_seg", modeLbls, 3, &modeUiIdx, grpInnerW, segBtnH, dpiScale_)) {
+        const uint8_t modeDisMask[3] = { static_cast<uint8_t>(isDiscreteOnlyPinna ? 1 : 0), 0, 0 };
+        const char* modeDisTips[3] = {
+            "当前离散耳模仅支持 7.1 / 2.0，切回默认引擎或导入球面 .sofa 解锁全景声",
+            nullptr, nullptr
+        };
+        if (DolbySegmented("##hero_mode_seg", modeLbls, 3, &modeUiIdx, grpInnerW, segBtnH, dpiScale_,
+                           isDiscreteOnlyPinna ? modeDisMask : nullptr,
+                           isDiscreteOnlyPinna ? modeDisTips : nullptr)) {
             if (modeUiIdx == 0)      config_.params.engineMode = EngineMode::WideStage3OA;
             else if (modeUiIdx == 1) config_.params.engineMode = preferred71Engine_;
             else                     config_.params.engineMode = EngineMode::VirtualStereo20;
@@ -1120,7 +1184,7 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
         if (modeDisabled) ImGui::EndDisabled();
     };
 
-    // Shared helper: Compact 30-36dp Virtual Listening Room Segmented Row (+ Green 7.1 Pinna quick pill!)
+    // Shared helper: Compact 30-36dp Virtual Listening Room Segmented Row (+ right-side room/pinna status!)
     auto drawCompactRoomCards = [&]() {
         const bool roomDisabled = !enabled || isHt;
         const float roomLblY = ImGui::GetCursorPosY();
@@ -1129,14 +1193,32 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
         ImGui::TextColored(roomDisabled ? ImVec4(0.50f, 0.56f, 0.66f, 1.0f) : ImVec4(0.84f, 0.89f, 0.96f, 1.0f), "虚拟听音室");
         ImGui::PopFont();
         if (isGreen) {
-            renderGreenPinnaQuickPill(grpPadX + grpInnerW, roomLblY, dp(164.0f));
+            renderPinnaQuickPill(grpPadX + grpInnerW, roomLblY,
+                                 std::min(dp(210.0f), grpInnerW - dp(92.0f)), "room", compact);
+        } else if (!isHt && hasCustomOrDiscPinna) {
+            ImGui::PushFont(fonts_.regular, typo::kCaption);
+            const char* rTag = isWetBrirActive
+                                   ? "文件自带房间混响"
+                                   : ((hasCustom3OA && config_.params.engineMode == EngineMode::WideStage3OA)
+                                          ? "3D 耳模 · 球谐混响"
+                                          : "干声耳模 · 合成早反射");
+            const std::string rDisp = TruncateUtf8ToWidth(rTag, std::max(dp(72.0f), grpInnerW - dp(96.0f)));
+            ImGui::SetCursorPos(ImVec2(grpPadX + grpInnerW - ImGui::CalcTextSize(rDisp.c_str()).x, roomLblY + dp(1.0f)));
+            ImGui::TextColored(isWetBrirActive ? ImVec4(0.98f, 0.78f, 0.35f, 0.96f)
+                                               : ImVec4(0.52f, 0.80f, 0.95f, 0.92f), "%s", rDisp.c_str());
+            ImGui::PopFont();
         }
-        ImGui::SetCursorPos(ImVec2(grpPadX, roomLblY + (compact ? dp(20.0f) : dp(24.0f))));
+        ImGui::SetCursorPos(ImVec2(grpPadX, roomLblY + (compact ? dp(21.0f) : dp(24.0f))));
         if (roomDisabled) ImGui::BeginDisabled();
         ImGui::PushFont(fonts_.regular, compact ? typo::kAction : typo::kControl);
         const char* roomLbls[3] = { "音乐室", "无反射监听", "混响大厅" };
         int roomUiIdx = static_cast<int>(config_.params.roomProfile);
-        if (DolbySegmented("##hero_room_seg", roomLbls, 3, &roomUiIdx, grpInnerW, segBtnH, dpiScale_)) {
+        const uint8_t brirDisMask[3] = { 1, 1, 1 };
+        const char* brirTip = "当前 BRIR 文件已含真实房间混响，可在「听觉」页调节残响尾长";
+        const char* brirDisTips[3] = { brirTip, brirTip, brirTip };
+        if (DolbySegmented("##hero_room_seg", roomLbls, 3, &roomUiIdx, grpInnerW, segBtnH, dpiScale_,
+                           isWetBrirActive ? brirDisMask : nullptr,
+                           isWetBrirActive ? brirDisTips : nullptr)) {
             config_.params.roomProfile = static_cast<RoomProfile>(roomUiIdx);
             changed = true;
         }
@@ -1216,10 +1298,11 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
         ImGui::PushFont(fonts_.regular, compact ? typo::kBody : typo::kControlStrong);
         ImGui::TextColored(!movStyleDisabled ? ImVec4(0.84f, 0.89f, 0.96f, 1.0f) : ImVec4(0.50f, 0.56f, 0.66f, 1.0f), "观影风格");
         ImGui::PopFont();
-        if (isGreen) {
-            renderGreenPinnaQuickPill(grpPadX + grpInnerW, movLblY, dp(164.0f));
+        if (isGreen || hasCustomOrDiscPinna) {
+            renderPinnaQuickPill(grpPadX + grpInnerW, movLblY,
+                                 std::min(dp(210.0f), grpInnerW - dp(84.0f)), "mov", compact);
         }
-        ImGui::SetCursorPos(ImVec2(grpPadX, movLblY + (compact ? dp(20.0f) : dp(24.0f))));
+        ImGui::SetCursorPos(ImVec2(grpPadX, movLblY + (compact ? dp(21.0f) : dp(24.0f))));
         if (movStyleDisabled) ImGui::BeginDisabled();
         ImGui::PushFont(fonts_.regular, compact ? typo::kAction : typo::kControl);
         const char* movLbls[3] = { "标准影院", "清晰对白", "深夜模式" };
@@ -1289,10 +1372,11 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
         ImGui::PushFont(fonts_.regular, compact ? typo::kBody : typo::kControlStrong);
         ImGui::TextColored(enabled ? ImVec4(0.84f, 0.89f, 0.96f, 1.0f) : ImVec4(0.50f, 0.56f, 0.66f, 1.0f), "游戏模式");
         ImGui::PopFont();
-        if (isGreen) {
-            renderGreenPinnaQuickPill(grpPadX + grpInnerW, gmLblY, dp(164.0f));
+        if (isGreen || hasCustomOrDiscPinna) {
+            renderPinnaQuickPill(grpPadX + grpInnerW, gmLblY,
+                                 std::min(dp(210.0f), grpInnerW - dp(84.0f)), "game", compact);
         }
-        ImGui::SetCursorPos(ImVec2(grpPadX, gmLblY + (compact ? dp(20.0f) : dp(24.0f))));
+        ImGui::SetCursorPos(ImVec2(grpPadX, gmLblY + (compact ? dp(21.0f) : dp(24.0f))));
 
         const bool gameRoomDisabled = !enabled || isHt;
         if (gameRoomDisabled) ImGui::BeginDisabled();
@@ -1300,7 +1384,12 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
         const char* gmLbls[2] = { "竞技定位", "3A 沉浸" };
         int gmIdx = (config_.params.roomProfile == RoomProfile::Direct) ? 0
                   : ((config_.params.roomProfile == RoomProfile::Ambient) ? 1 : -1);
-        if (DolbySegmented("##game_style", gmLbls, 2, &gmIdx, grpInnerW, segBtnH, dpiScale_)) {
+        const uint8_t gameBrirMask[2] = { 1, 1 };
+        const char* gameBrirTip = "当前 BRIR 文件已含真实房间混响，可在「听觉」页调节残响尾长";
+        const char* gameBrirTips[2] = { gameBrirTip, gameBrirTip };
+        if (DolbySegmented("##game_style", gmLbls, 2, &gmIdx, grpInnerW, segBtnH, dpiScale_,
+                           isWetBrirActive ? gameBrirMask : nullptr,
+                           isWetBrirActive ? gameBrirTips : nullptr)) {
             config_.params.roomProfile = (gmIdx == 0) ? RoomProfile::Direct : RoomProfile::Ambient;
             if (!isGreen) {
                 config_.params.latencyMode = LatencyMode::VideoLowLatency;

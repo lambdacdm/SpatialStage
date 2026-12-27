@@ -913,7 +913,9 @@ void WorkshopEngine::processBlock(const float* inL, const float* inR,
                                   const float* const* nativeCh,
                                   int nativeChCount,
                                   bool nativeIs51,
-                                  float* outHtLfe) noexcept {
+                                  float* outHtLfe,
+                                  int overrideBassDelaySamples,
+                                  float overrideDirGainMatch) noexcept {
     const bool hasNative = (nativeCh != nullptr && nativeChCount >= 6);
     const bool isHomeTheater = (outHtLfe != nullptr);
 
@@ -1033,7 +1035,8 @@ void WorkshopEngine::processBlock(const float* inL, const float* inR,
     const int activeStftLat = banks_[static_cast<size_t>(activeBank_)].usesStft ? stftLatency_ : 0;
 
     // 4. LR4 80 Hz split + clickless 15 ms crossfade whenever bassBypass changes dynamically!
-    const int desiredBassDelay = activeStftLat + (includeObrBassDelay ? obrPool.measuredLowFreqDelay() : 0);
+    const int rendererBassDelay = (overrideBassDelaySamples >= 0) ? overrideBassDelaySamples : obrPool.measuredLowFreqDelay();
+    const int desiredBassDelay = activeStftLat + (includeObrBassDelay ? rendererBassDelay : 0);
     const float targetBypass = useBassBypass ? 1.0f : 0.0f;
     if (!bassBypassInited_) {
         bassBypassMix_ = targetBypass;
@@ -1163,7 +1166,9 @@ void WorkshopEngine::processBlock(const float* inL, const float* inR,
     const auto& rCal = obrPool.roomCal(activeRoom);
     const auto& dCal = obrPool.roomCal(RoomProfile::Direct);
     const float dirGainMatch = (activeRoom != RoomProfile::Direct)
-        ? std::clamp(rCal.frontalVocalGain / std::max(dCal.frontalVocalGain, 1e-4f), 0.5f, 2.0f)
+        ? ((overrideDirGainMatch > 0.0f)
+               ? std::clamp(overrideDirGainMatch, 0.5f, 2.0f)
+               : std::clamp(rCal.frontalVocalGain / std::max(dCal.frontalVocalGain, 1e-4f), 0.5f, 2.0f))
         : 1.0f;
 
     // 8. Render active bank (+ outgoing bank during 15 ms script hot-swap crossfade)

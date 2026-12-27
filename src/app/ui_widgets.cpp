@@ -468,7 +468,9 @@ bool DolbyHSlider(const char* id, float width, float* v, float vMin, float vMax,
 }
 
 bool DolbySegmented(const char* id, const char* const* labels, int count, int* selected,
-                    float totalWidth, float height, float s) {
+                    float totalWidth, float height, float s,
+                    const uint8_t* disabledMask,
+                    const char* const* disabledTips) {
     ImGui::PushID(id);
     ImGui::BeginGroup();
     const ImVec2 p0 = ImGui::GetCursorScreenPos();
@@ -482,24 +484,39 @@ bool DolbySegmented(const char* id, const char* const* labels, int count, int* s
     const float segW = totalWidth / static_cast<float>(std::max(1, count));
     const float pad = std::round(3.0f * s);
     for (int i = 0; i < count; ++i) {
+        const bool segDis = (disabledMask != nullptr && disabledMask[i] != 0);
         ImGui::SetCursorScreenPos(ImVec2(p0.x + i * segW, p0.y));
         ImGui::PushID(i);
+        if (segDis && !dis) ImGui::BeginDisabled();
         if (ImGui::InvisibleButton("##seg", ImVec2(segW, height))) {
-            if (*selected != i) { *selected = i; changed = true; }
+            if (!segDis && *selected != i) { *selected = i; changed = true; }
         }
-        const bool hov = !dis && ImGui::IsItemHovered();
-        const bool sel = (*selected == i);
+        if (segDis && !dis) ImGui::EndDisabled();
+
+        const bool hov = !dis && !segDis && ImGui::IsItemHovered();
+        // Per-item disabled tooltip triggers ONLY when outer bar is enabled (Red Team UI-M1!)
+        if (!dis && segDis && disabledTips && disabledTips[i] && *disabledTips[i] &&
+            ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
+            DolbyTooltip(disabledTips[i], s);
+        }
+
+        const bool sel = !segDis && (*selected == i);
         const ImVec2 a(p0.x + i * segW + pad, p0.y + pad);
         const ImVec2 b(p0.x + (i + 1) * segW - pad, p0.y + height - pad);
         if (sel) {
             dl->AddRectFilled(a, b, ApplyStyleAlpha(dis ? IM_COL32(130, 144, 168, 36) : IM_COL32(38, 216, 246, 48)), r - 1.5f);
             dl->AddRect(a, b, ApplyStyleAlpha(dis ? IM_COL32(130, 144, 168, 120) : IM_COL32(38, 216, 246, 185)), r - 1.5f, 0, 1.25f);
+        } else if (segDis && !dis) {
+            dl->AddRectFilled(a, b, ApplyStyleAlpha(IM_COL32(8, 11, 18, 85)), r - 1.5f);
         } else if (hov) {
             dl->AddRectFilled(a, b, ApplyStyleAlpha(IM_COL32(255, 255, 255, 16)), r - 1.5f);
         }
         const ImVec2 ts = ImGui::CalcTextSize(labels[i]);
+        const ImU32 txtCol = segDis
+            ? ApplyStyleAlpha(IM_COL32(98, 110, 134, 155))
+            : ApplyStyleAlpha(sel ? kColTextPrimary : (hov ? kColTextPrimary : kColTextSecondary));
         dl->AddText(ImVec2(a.x + (b.x - a.x - ts.x) * 0.5f, a.y + (b.y - a.y - ts.y) * 0.5f),
-                    ApplyStyleAlpha(sel ? kColTextPrimary : (hov ? kColTextPrimary : kColTextSecondary)), labels[i]);
+                    txtCol, labels[i]);
         ImGui::PopID();
     }
     ImGui::EndGroup();

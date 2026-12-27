@@ -69,28 +69,40 @@ void SpatialStageApp::recomputePersonalHearingFromProfile(bool autoEnable, bool 
     pushParamsAndSave(saveToDisk);
 }
 
-void SpatialStageApp::rebuildActivePinnaSlot(bool publishParams) {
+void SpatialStageApp::rebuildActivePinnaSlot(bool publishParams, RoomProfile* overrideRoom) {
+    const RoomProfile targetRoom = overrideRoom ? *overrideRoom : config_.params.roomProfile;
     const auto pid = static_cast<PinnaProfileId>(
         std::clamp(config_.params.pinnaProfileId, 0, static_cast<int>(PinnaProfileId::Count) - 1));
     if (pid == PinnaProfileId::ObrDefault) {
         earUi_.pinnaMetrics = PinnaSlotMetrics{};
-        earUi_.lastBuiltPinnaRoom = config_.params.roomProfile;
+        earUi_.custom3OAMetrics = CustomSofa3OAMetrics{};
+        earUi_.lastBuiltPinnaRoom = targetRoom;
         if (publishParams) engine_.publishParams(config_.params);
         return;
     }
     if (pid == PinnaProfileId::CustomWav && !engine_.discreteConvolver().hasCustomWav()) {
         config_.params.pinnaProfileId = static_cast<int>(PinnaProfileId::ObrDefault);
         earUi_.pinnaMetrics = PinnaSlotMetrics{};
+        earUi_.custom3OAMetrics = CustomSofa3OAMetrics{};
         if (publishParams) engine_.publishParams(config_.params);
         return;
     }
     PinnaSlotMetrics m{};
     if (engine_.discreteConvolverMut().buildAndPublishSlot(
-            pid, config_.params.roomProfile,
+            pid, targetRoom,
             config_.params.pinnaDecayPct,
             config_.params.pinnaEarlyRefEnabled, &m)) {
         earUi_.pinnaMetrics = m;
-        earUi_.lastBuiltPinnaRoom = config_.params.roomProfile;
+        earUi_.lastBuiltPinnaRoom = targetRoom;
+    }
+    if (pid == PinnaProfileId::CustomWav && engine_.customSofa3OA().supports3OA()) {
+        CustomSofa3OAMetrics c3m{};
+        if (engine_.customSofa3OAMut().buildAndPublishSlot(
+                targetRoom,
+                config_.params.pinnaDecayPct,
+                config_.params.pinnaEarlyRefEnabled, &c3m)) {
+            earUi_.custom3OAMetrics = c3m;
+        }
     }
     if (publishParams) {
         engine_.publishParams(config_.params);
@@ -99,7 +111,7 @@ void SpatialStageApp::rebuildActivePinnaSlot(bool publishParams) {
 
 void SpatialStageApp::applyPinnaSelection(PinnaProfileId id, bool rebuildSlot, bool saveToDisk) {
     if (id == PinnaProfileId::CustomWav && !engine_.discreteConvolver().hasCustomWav()) {
-        setEarToast("请先导入本地 14ch 或 7ch HeSuVi/Impulcifer .wav 文件", kColAmber);
+        setEarToast("请先导入本地 14ch/7ch WAV 或标准 HRIR .sofa 耳模文件", kColAmber);
         return;
     }
     config_.params.pinnaProfileId = static_cast<int>(id);
@@ -112,35 +124,48 @@ void SpatialStageApp::applyPinnaSelection(PinnaProfileId id, bool rebuildSlot, b
 bool SpatialStageApp::openPinnaWavFileDialog() {
     const auto picked = shell_utils::showOpenFileDialog({
         hwnd_,
-        L"导入 14ch / 7ch 离散耳模或房间 BRIR (.wav)",
-        { { L"HeSuVi / Impulcifer WAV (*.wav)", L"*.wav" }, { L"所有文件 (*.*)", L"*.*" } }
+        L"导入耳模或空间 BRIR (.wav / .sofa)",
+        {
+            { L"耳模 / BRIR (*.wav;*.sofa)", L"*.wav;*.sofa" },
+            { L"SOFA 空间耳模 (*.sofa)", L"*.sofa" },
+            { L"HeSuVi / Impulcifer WAV (*.wav)", L"*.wav" },
+            { L"所有文件 (*.*)", L"*.*" }
+        }
     });
     if (!picked) return false;
 
     const std::wstring& wpath = *picked;
-    std::wstring ext = std::filesystem::path(wpath).extension().wstring();
-    for (auto& c : ext) if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c - L'A' + L'a');
-    if (ext == L".sofa") {
-        setEarToast("当前离线版暂不直接解析 HDF5 .sofa，请使用 HeSuVi / SOFA2WAV 导出 14ch .wav 后导入", kColAmber);
-        return false;
-    }
-
-    const auto res = engine_.discreteConvolverMut().loadCustomWavFromPath(wpath);
+    const auto res = engine_.loadCustomPinnaFromPath(wpath);
     if (!res.ok) {
-        setEarToast(res.errorMsg.empty() ? "WAV 导入失败：请确认是 14ch 或 7ch PCM/Float WAV" : res.errorMsg, kColRed);
+        setEarToast(res.errorMsg.empty() ? "耳模导入失败：请确认是 14ch/7ch WAV 或标准 HRIR .sofa" : res.errorMsg, kColRed);
         return false;
     }
 
     config_.pinnaCustomWavPath = wpath;
     config_.pinnaCustomWavName = res.displayName;
+    earUi_.customSupports3OA = res.supports3OA;
     config_.params.pinnaProfileId = static_cast<int>(PinnaProfileId::CustomWav);
     rebuildActivePinnaSlot(false);
     pushParamsAndSave(true);
 
-    char msg[160];
-    std::snprintf(msg, sizeof(msg), "已加载 %s（%dch · %.0f ms）",
-                  res.displayName.c_str(), res.origChannels,
-                  earUi_.pinnaMetrics.origDurationMs);
+    char msg[192];
+    if (res.isSofaFile) {
+        const double rawMs = (res.origSampleRate > 0)
+            ? (static_cast<double>(res.origFrames) * 1000.0 / static_cast<double>(res.origSampleRate))
+            : static_cast<double>(earUi_.pinnaMetrics.origDurationMs);
+        const char* kind = res.supports3OA ? "3D 全景声 SOFA" : (res.isDryHrir ? "离散 7.1 SOFA" : "房间 BRIR SOFA");
+        if (rawMs < 10.0) {
+            std::snprintf(msg, sizeof(msg), "已加载 %s（%s · %d Hz · %.1f ms）",
+                          res.displayName.c_str(), kind, res.origSampleRate, rawMs);
+        } else {
+            std::snprintf(msg, sizeof(msg), "已加载 %s（%s · %d Hz · %.0f ms）",
+                          res.displayName.c_str(), kind, res.origSampleRate, rawMs);
+        }
+    } else {
+        std::snprintf(msg, sizeof(msg), "已加载 %s（%dch WAV · %.0f ms）",
+                      res.displayName.c_str(), res.origChannels,
+                      earUi_.pinnaMetrics.origDurationMs);
+    }
     setEarToast(msg, kColGreen);
     return true;
 }
@@ -206,14 +231,13 @@ void SpatialStageApp::renderEarCalibrationSubPage(float width, float height, flo
     const float availH = std::max(dp(320.0f), height - bodyTopY - dp(12.0f));
     const bool compact = (availH < dp(450.0f));
 
+    // Red Team UI-F2 verified height budget:
+    //   1020x670 (availH=393): botH=221, topCardH=162 (>=162 preserves Score Card Tier 2 with all 4 bars!)
+    //   1320x840 (availH=563): botH=256 (+44 dp taller for 2-tier ear-model card), topCardH=295 (Tier 1!)
     const float gapY = compact ? dp(10.0f) : dp(12.0f);
-    const bool hasCustomWavRow = engine_.discreteConvolver().hasCustomWav();
-    const bool hasImpWarnRow = (config_.params.pinnaProfileId == static_cast<int>(PinnaProfileId::CustomWav)) &&
-                               config_.params.hpCalEqEnabled;
-    const float botDesired = (compact ? dp(192.0f) : dp(212.0f)) +
-                             (hasCustomWavRow ? dp(28.0f) : 0.0f) +
-                             (hasImpWarnRow ? dp(22.0f) : 0.0f);
-    const float botH = std::min(availH * 0.54f, botDesired);
+    const float botDesired = compact ? dp(221.0f) : dp(256.0f);
+    const float maxBotH = std::max(dp(160.0f), availH - dp(136.0f) - gapY);
+    const float botH = std::min(maxBotH, botDesired);
     const float topCardH = std::max(dp(136.0f), availH - botH - gapY);
 
     const bool isHt = (config_.params.outputTarget != OutputTarget::Headphones);
@@ -785,9 +809,9 @@ void SpatialStageApp::renderEarCalibrationSubPage(float width, float height, flo
     ImGui::BeginChild("##ear_left_card", ImVec2(leftW, botH), ImGuiChildFlags_None,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     {
-        const float lp = compact ? dp(12.0f) : dp(16.0f);
+        const float lp = compact ? dp(13.0f) : dp(16.0f);
         const float lw = leftW - lp * 2.0f;
-        float cy = compact ? dp(10.0f) : dp(14.0f);
+        float cy = compact ? dp(10.0f) : dp(13.0f);
 
         // Row 1: Section title + [试听] Audition Preview + [A/B对比] (Master toggle lives in shared top bar!)
         ImGui::SetCursorPos(ImVec2(lp, cy + dp(2.0f)));
@@ -823,16 +847,16 @@ void SpatialStageApp::renderEarCalibrationSubPage(float width, float height, flo
             DolbyTooltip("临时旁通对比原声", dpiScale_);
         }
         ImGui::PopFont();
-        cy += dp(32.0f);
+        cy += compact ? dp(28.0f) : dp(31.0f);
 
-        // Row 2: Primary CTA button — Launch HP/Apple-style Automated Hearing Calibration Wizard!
+        // Row 2: Primary CTA button — aligned horizontally with right card's Default Spatial Engine button!
         ImGui::SetCursorPos(ImVec2(lp, cy));
         ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, typo::kControl);
         if (isHt) ImGui::BeginDisabled();
         const char* ctaLabel = config_.hearingProfile.hasMeasurement
                                    ? "重新进行听音校准##ear_wiz"
                                    : "开始听音校准##ear_wiz";
-        if (DolbyOutlineButton(ctaLabel, ImVec2(lw, compact ? dp(34.0f) : dp(38.0f)), dpiScale_, true)) {
+        if (DolbyOutlineButton(ctaLabel, ImVec2(lw, compact ? dp(30.0f) : dp(34.0f)), dpiScale_, true)) {
             earUi_.auditionPreviewOn = false;
             earUi_.draftThreshL = config_.hearingProfile.rawThreshLDbfs;
             earUi_.draftThreshR = config_.hearingProfile.rawThreshRDbfs;
@@ -863,14 +887,9 @@ void SpatialStageApp::renderEarCalibrationSubPage(float width, float height, flo
             }
         }
         ImGui::PopFont();
-        cy += (compact ? dp(40.0f) : dp(46.0f));
+        cy += compact ? dp(36.0f) : dp(42.0f);
 
-        // Row 3: Side-by-Side 2-Column Sliders — 补偿强度 (0..100%) | 左右平衡 (-6..+6 dB) (1:1 HP Sound Calibration!)
-        const float slGap = dp(14.0f);
-        const float halfW = std::floor((lw - slGap) * 0.5f);
-        const float rx2 = lp + halfW + slGap;
-
-        // Left: 补偿强度
+        // Row 3: Full-Width Slider 1 — 补偿强度 (0..100%)
         ImGui::SetCursorPos(ImVec2(lp, cy));
         ImGui::PushFont(fonts_.regular, compact ? typo::kBody : typo::kControl);
         ImGui::TextColored(ImVec4(0.84f, 0.88f, 0.95f, 1.0f), "补偿强度");
@@ -880,37 +899,14 @@ void SpatialStageApp::renderEarCalibrationSubPage(float width, float height, flo
         std::snprintf(strVal, sizeof(strVal), "%.0f%%", config_.params.personalHearingStrength * 100.0f);
         ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, typo::kCaption);
         const float svW = ImGui::CalcTextSize(strVal).x;
-        ImGui::SetCursorPos(ImVec2(lp + halfW - svW, cy + dp(2.0f)));
+        ImGui::SetCursorPos(ImVec2(lp + lw - svW, cy + dp(1.5f)));
         ImGui::TextColored(ImVec4(0.38f, 0.85f, 1.0f, 1.0f), "%s", strVal);
         ImGui::PopFont();
-
-        // Right: 左右平衡
-        ImGui::SetCursorPos(ImVec2(rx2, cy));
-        ImGui::PushFont(fonts_.regular, compact ? typo::kBody : typo::kControl);
-        ImGui::TextColored(ImVec4(0.84f, 0.88f, 0.95f, 1.0f), "左右平衡");
-        ImGui::PopFont();
-
-        char balVal[24];
-        if (std::abs(config_.params.personalBalanceDb) < 0.05f) {
-            std::snprintf(balVal, sizeof(balVal), "居中");
-        } else if (config_.params.personalBalanceDb < 0.0f) {
-            std::snprintf(balVal, sizeof(balVal), "左 %.1f", -config_.params.personalBalanceDb);
-        } else {
-            std::snprintf(balVal, sizeof(balVal), "右 %.1f", config_.params.personalBalanceDb);
-        }
-        ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, typo::kCaption);
-        const float bvW = ImGui::CalcTextSize(balVal).x;
-        ImGui::SetCursorPos(ImVec2(rx2 + halfW - bvW, cy + dp(2.0f)));
-        ImGui::TextColored(std::abs(config_.params.personalBalanceDb) < 0.05f
-                               ? ImVec4(0.60f, 0.68f, 0.80f, 0.95f)
-                               : ImVec4(0.38f, 0.85f, 1.0f, 1.0f),
-                           "%s", balVal);
-        ImGui::PopFont();
-        cy += dp(20.0f);
+        cy += compact ? dp(18.0f) : dp(20.0f);
 
         ImGui::SetCursorPos(ImVec2(lp, cy));
         float pct = config_.params.personalHearingStrength * 100.0f;
-        if (DolbyHSlider("##ear_str", halfW, &pct, 0.0f, 100.0f, 100.0f, dpiScale_)) {
+        if (DolbyHSlider("##ear_str", lw, &pct, 0.0f, 100.0f, 100.0f, dpiScale_)) {
             config_.params.personalHearingStrength = std::clamp(pct * 0.01f, 0.0f, 1.0f);
             ++config_.params.personalHearingEpoch;
             pushParamsAndSave(false);
@@ -919,10 +915,35 @@ void SpatialStageApp::renderEarCalibrationSubPage(float width, float height, flo
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
             DolbyTooltip("双击重置为 100%", dpiScale_);
         }
+        cy += compact ? dp(31.0f) : dp(35.0f);
 
-        ImGui::SetCursorPos(ImVec2(rx2, cy));
+        // Row 4: Full-Width Slider 2 — 左右平衡 (-6..+6 dB)
+        ImGui::SetCursorPos(ImVec2(lp, cy));
+        ImGui::PushFont(fonts_.regular, compact ? typo::kBody : typo::kControl);
+        ImGui::TextColored(ImVec4(0.84f, 0.88f, 0.95f, 1.0f), "左右平衡");
+        ImGui::PopFont();
+
+        char balVal[24];
+        if (std::abs(config_.params.personalBalanceDb) < 0.05f) {
+            std::snprintf(balVal, sizeof(balVal), "居中");
+        } else if (config_.params.personalBalanceDb < 0.0f) {
+            std::snprintf(balVal, sizeof(balVal), "左 %.1f dB", -config_.params.personalBalanceDb);
+        } else {
+            std::snprintf(balVal, sizeof(balVal), "右 %.1f dB", config_.params.personalBalanceDb);
+        }
+        ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, typo::kCaption);
+        const float bvW = ImGui::CalcTextSize(balVal).x;
+        ImGui::SetCursorPos(ImVec2(lp + lw - bvW, cy + dp(1.5f)));
+        ImGui::TextColored(std::abs(config_.params.personalBalanceDb) < 0.05f
+                               ? ImVec4(0.60f, 0.68f, 0.80f, 0.95f)
+                               : ImVec4(0.38f, 0.85f, 1.0f, 1.0f),
+                           "%s", balVal);
+        ImGui::PopFont();
+        cy += compact ? dp(18.0f) : dp(20.0f);
+
+        ImGui::SetCursorPos(ImVec2(lp, cy));
         float balEdit = config_.params.personalBalanceDb;
-        if (DolbyHSlider("##ear_bal", halfW, &balEdit, -6.0f, 6.0f, 0.0f, dpiScale_)) {
+        if (DolbyHSlider("##ear_bal", lw, &balEdit, -6.0f, 6.0f, 0.0f, dpiScale_)) {
             config_.params.personalBalanceDb = std::clamp(std::round(balEdit * 10.0f) * 0.1f, -6.0f, 6.0f);
             if (!config_.params.personalHearingEnabled && std::abs(config_.params.personalBalanceDb) > 0.05f) {
                 config_.params.personalHearingEnabled = true;
@@ -934,16 +955,16 @@ void SpatialStageApp::renderEarCalibrationSubPage(float width, float height, flo
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
             DolbyTooltip("双击归零居中", dpiScale_);
         }
-        cy += (compact ? dp(28.0f) : dp(34.0f));
+        cy += compact ? dp(30.0f) : dp(34.0f);
 
-        // Row 4: Headphone mismatch guard OR vocal centering hint OR non-medical disclaimer note
+        // Row 5: Headphone mismatch guard OR vocal centering hint OR non-medical disclaimer note
         const bool hpMismatch =
             config_.hearingProfile.hasMeasurement &&
             ((!config_.hearingProfile.boundHpKey.empty() && config_.hearingProfile.boundHpKey != config_.hpCalSelectedKey) ||
              (!config_.hearingProfile.boundPhysicalId.empty() && !uiSnap_.activePhysicalId.empty() &&
               config_.hearingProfile.boundPhysicalId != uiSnap_.activePhysicalId));
 
-        ImGui::SetCursorPos(ImVec2(lp, cy));
+        ImGui::SetCursorPos(ImVec2(lp, cy + dp(compact ? 2.0f : 6.0f)));
         ImGui::PushFont(fonts_.regular, typo::kCaption);
         if (isHt) {
             DrawWrappedTextUtf8("当前为家庭影院模式，个人耳机听力补偿已自动旁通。",
@@ -962,7 +983,7 @@ void SpatialStageApp::renderEarCalibrationSubPage(float width, float height, flo
     }
     ImGui::EndChild();
 
-    // ---- BOTTOM-RIGHT CARD: 7.1 离散耳模 & BRIR Decay + Hot-Swap ----
+    // ---- BOTTOM-RIGHT CARD: 2-Tier Ear-Model & Unified Local File Row (Zero Hotkey Clutter!) ----
     const ImVec2 brP0(blP1.x + colGap, blP0.y);
     const ImVec2 brP1(brP0.x + rightW, blP1.y);
     dl->AddRectFilled(brP0, brP1, kColGlassBg, dp(12.0f));
@@ -972,105 +993,222 @@ void SpatialStageApp::renderEarCalibrationSubPage(float width, float height, flo
     ImGui::BeginChild("##ear_right_card", ImVec2(rightW, botH), ImGuiChildFlags_None,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     {
-        const float rp = compact ? dp(12.0f) : dp(16.0f);
-        const float rw = rightW - rp * 2.0f;
-        float cy = compact ? dp(10.0f) : dp(14.0f);
+        const int curPinna = config_.params.pinnaProfileId;
+        const bool hasLocalFile = engine_.discreteConvolver().hasCustomWav();
+        const bool nonDefaultActive = (curPinna != static_cast<int>(PinnaProfileId::ObrDefault));
+        const bool active3OA = (curPinna == static_cast<int>(PinnaProfileId::CustomWav)) &&
+                               earUi_.customSupports3OA &&
+                               (engine_.meters().activeCustom3OA.load(std::memory_order_relaxed) != 0);
 
-        // Row 1: Title + [导入 .wav] button
+        const float rp = compact ? dp(13.0f) : dp(16.0f);
+        const float rw = rightW - rp * 2.0f;
+        float cy = compact ? dp(10.0f) : dp(13.0f);
+        ImDrawList* rdl = ImGui::GetWindowDrawList();
+
+        // Row 1: Title + Live Active Engine Badge (matches left card Row 1 height for exact Row 2 alignment!)
         ImGui::SetCursorPos(ImVec2(rp, cy + dp(2.0f)));
         ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, typo::kSectionHeader);
-        ImGui::TextColored(ImVec4(0.96f, 0.97f, 1.0f, 1.0f), "7.1 耳模与空间 BRIR");
+        ImGui::TextColored(ImVec4(0.96f, 0.97f, 1.0f, 1.0f), "耳模与空间 BRIR");
         ImGui::PopFont();
 
         ImGui::PushFont(fonts_.regular, typo::kCaption);
-        const float impW = dp(86.0f);
-        ImGui::SetCursorPos(ImVec2(rightW - rp - impW, cy));
-        if (DolbyOutlineButton("导入 .wav##pinna_imp", ImVec2(impW, dp(25.0f)), dpiScale_)) {
-            openPinnaWavFileDialog();
+        const char* activeTag = !nonDefaultActive ? "OBR 3OA 原生"
+                              : (active3OA ? "3D 球谐 MagLS"
+                                           : (earUi_.pinnaMetrics.isDryHrir ? "14ch 离散干声" : "14ch 房间 BRIR"));
+        const float tagW = ImGui::CalcTextSize(activeTag).x;
+        ImGui::SetCursorPos(ImVec2(rightW - rp - tagW, cy + dp(4.0f)));
+        ImGui::TextColored(active3OA ? ImVec4(0.32f, 0.88f, 0.68f, 0.96f)
+                                     : (nonDefaultActive ? ImVec4(0.38f, 0.85f, 1.0f, 0.95f)
+                                                         : ImVec4(0.56f, 0.64f, 0.76f, 0.92f)),
+                           "%s", activeTag);
+        cy += compact ? dp(28.0f) : dp(31.0f);
+
+        // Row 2: Full-width Default Spatial Engine (exact horizontal alignment with left card [开始听音校准]!)
+        const float rowBtnH = compact ? dp(26.0f) : dp(30.0f);
+        const float rowGapP = compact ? dp(5.0f) : dp(7.0f);
+        ImGui::SetCursorPos(ImVec2(rp, cy));
+        const bool isDefaultEngine = (curPinna == static_cast<int>(PinnaProfileId::ObrDefault));
+        if (DolbyOutlineButton("默认空间引擎（内置 KU100 · 全景声）##pinna_0",
+                               ImVec2(rw, rowBtnH), dpiScale_, isDefaultEngine)) {
+            applyPinnaSelection(PinnaProfileId::ObrDefault, true, true);
         }
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-            DolbyTooltip("支持 14ch / 7ch HeSuVi WAV", dpiScale_);
+            DolbyTooltip("关闭自定义耳模覆盖，使用 Google OBR 原生 3OA 全景声引擎与三套内置听音室", dpiScale_, 380.0f);
         }
-        ImGui::PopFont();
-        cy += dp(31.0f);
+        cy += rowBtnH + rowGapP;
 
-        // Row 2: 2x2 Built-in Open-Source Pinna Selector Grid (+ optional compact Custom WAV row)
-        const int curPinna = config_.params.pinnaProfileId;
-        const float tileGap = dp(6.0f);
-        const float tileW = std::floor((rw - tileGap) * 0.5f);
-        const float tileH = compact ? dp(26.0f) : dp(30.0f);
-
-        ImGui::PushFont(fonts_.regular, typo::kCaption);
-        for (int i = 0; i < 4; ++i) {
-            const auto pid = static_cast<PinnaProfileId>(i);
-            const int row = i / 2;
-            const int col = i % 2;
-            ImGui::SetCursorPos(ImVec2(rp + col * (tileW + tileGap), cy + row * (tileH + dp(5.0f))));
-            const bool sel = (curPinna == i);
-            char btnId[64];
-            std::snprintf(btnId, sizeof(btnId), "%s##pinna_%d", Discrete71Convolver::profileDisplayName(pid), i);
-            if (DolbyOutlineButton(btnId, ImVec2(tileW, tileH), dpiScale_, sel)) {
+        // Row 3: 3-column Built-in Discrete Ear-Model row
+        const float gap3 = dp(6.0f);
+        const float col3W = std::floor((rw - gap3 * 2.0f) / 3.0f);
+        static constexpr const char* kBuiltin3Lbls[3] = { "MIT KEMAR", "SADIE II", "SONICOM" };
+        static constexpr const char* kBuiltin3Tips[3] = {
+            "内置离散耳模 · MIT KEMAR（锐利前后定位 · 仅 7.1 / 2.0）",
+            "内置离散耳模 · York SADIE II（开阔自然 · 仅 7.1 / 2.0）",
+            "内置离散耳模 · SONICOM（现代紧凑耳廓 · 仅 7.1 / 2.0）"
+        };
+        for (int i = 0; i < 3; ++i) {
+            const int pidInt = i + 1;
+            const auto pid = static_cast<PinnaProfileId>(pidInt);
+            const float bw = (i == 2) ? (rw - (col3W + gap3) * 2.0f) : col3W;
+            ImGui::SetCursorPos(ImVec2(rp + i * (col3W + gap3), cy));
+            char btnId[48];
+            std::snprintf(btnId, sizeof(btnId), "%s##pinna_%d", kBuiltin3Lbls[i], pidInt);
+            if (DolbyOutlineButton(btnId, ImVec2(bw, rowBtnH), dpiScale_, curPinna == pidInt)) {
                 applyPinnaSelection(pid, true, true);
             }
-        }
-        cy += tileH * 2.0f + dp(10.0f);
-
-        // Optional custom WAV pill row when loaded
-        if (engine_.discreteConvolver().hasCustomWav()) {
-            const bool customSel = (curPinna == static_cast<int>(PinnaProfileId::CustomWav));
-            const float clrW = dp(34.0f);
-            const float wavW = rw - clrW - dp(6.0f);
-            const std::string wavLbl = "自定义：" + TruncateUtf8ToWidth(
-                config_.pinnaCustomWavName.empty() ? "本地 BRIR.wav" : config_.pinnaCustomWavName,
-                wavW - dp(58.0f));
-            ImGui::SetCursorPos(ImVec2(rp, cy));
-            if (DolbyOutlineButton((wavLbl + "##pinna_custom").c_str(), ImVec2(wavW, dp(24.0f)), dpiScale_, customSel)) {
-                applyPinnaSelection(PinnaProfileId::CustomWav, true, true);
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+                DolbyTooltip(kBuiltin3Tips[i], dpiScale_, 360.0f);
             }
-            ImGui::SameLine(0, dp(6.0f));
-            if (DolbyOutlineButton("清除##pinna_clr", ImVec2(clrW + dp(12.0f), dp(24.0f)), dpiScale_)) {
-                engine_.discreteConvolverMut().clearCustomWav();
+        }
+        cy += rowBtnH + (compact ? dp(7.0f) : dp(10.0f));
+
+        // Row 4: Unified Local Ear-Model Row — Non-button status LEFT + Paired [导入耳模] / [启用][替换][×] RIGHT!
+        const float locH = compact ? dp(24.0f) : dp(26.0f);
+        const float textH = ImGui::GetTextLineHeight();
+        const float textY = cy + (locH - textH) * 0.5f;
+        if (!hasLocalFile) {
+            const float impW = dp(82.0f);
+            ImGui::SetCursorPos(ImVec2(rp, textY));
+            const std::string emptyLbl = TruncateUtf8ToWidth("本地耳模：未导入", std::max(dp(64.0f), rw - impW - dp(8.0f)));
+            ImGui::TextColored(ImVec4(0.54f, 0.61f, 0.72f, 0.90f), "%s", emptyLbl.c_str());
+
+            ImGui::SetCursorPos(ImVec2(rightW - rp - impW, cy));
+            if (DolbyOutlineButton("导入耳模##pinna_imp", ImVec2(impW, locH), dpiScale_)) {
+                openPinnaWavFileDialog();
+            }
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+                DolbyTooltip("导入标准 3D/离散 .sofa 或 14ch/7ch WAV\n兼容 SONICOM / SADIE II / KEMAR / CIPIC / Mesh2HRTF",
+                             dpiScale_, 410.0f);
+            }
+        } else {
+            const bool customSel = (curPinna == static_cast<int>(PinnaProfileId::CustomWav));
+            const float clrW = locH;
+            const float repW = dp(48.0f);
+            const float useW = customSel ? 0.0f : dp(48.0f);
+            const float bGap = dp(5.0f);
+            const float rightActsW = clrW + bGap + repW + (customSel ? 0.0f : (bGap + useW));
+            const float leftMaxW = std::max(dp(72.0f), rw - rightActsW - dp(8.0f));
+
+            // Left status dot + truncated filename + preserved mode tag (pure non-button text!)
+            const float dotR = dp(3.2f);
+            const float dotSpan = dp(12.0f);
+            ImGui::SetCursorPos(ImVec2(rp, cy));
+            const ImVec2 rowScr = ImGui::GetCursorScreenPos();
+            const ImVec2 dotC(rowScr.x + dotR + dp(1.0f), rowScr.y + locH * 0.5f);
+            if (customSel) {
+                rdl->AddCircleFilled(dotC, dotR, earUi_.customSupports3OA ? kColGreen : kColCyan, 12);
+            } else {
+                rdl->AddCircle(dotC, dotR, IM_COL32(130, 146, 172, 185), 12, 1.3f);
+            }
+
+            const std::string rawName = config_.pinnaCustomWavName.empty() ? std::string("本地耳模") : config_.pinnaCustomWavName;
+            const char* kindTag = earUi_.customSupports3OA
+                                      ? " · 3D 全景声"
+                                      : (!earUi_.pinnaMetrics.isDryHrir ? " · 房间 BRIR" : " · 离散 7.1");
+            const float tagTxtW = ImGui::CalcTextSize(kindTag).x;
+            const float nameMaxW = std::max(dp(36.0f), leftMaxW - dotSpan - tagTxtW);
+            const std::string shortNm = TruncateUtf8ToWidth(rawName, nameMaxW);
+            const float shortNmW = ImGui::CalcTextSize(shortNm.c_str()).x;
+
+            ImGui::SetCursorPos(ImVec2(rp + dotSpan, textY));
+            ImGui::TextColored(customSel ? ImVec4(0.92f, 0.96f, 1.0f, 1.0f) : ImVec4(0.72f, 0.78f, 0.88f, 0.92f),
+                               "%s", shortNm.c_str());
+            ImGui::SetCursorPos(ImVec2(rp + dotSpan + shortNmW, textY));
+            ImGui::TextColored(earUi_.customSupports3OA ? ImVec4(0.32f, 0.88f, 0.68f, 0.95f)
+                                                        : (!earUi_.pinnaMetrics.isDryHrir
+                                                               ? ImVec4(0.98f, 0.78f, 0.35f, 0.95f)
+                                                               : ImVec4(0.42f, 0.82f, 0.98f, 0.92f)),
+                               "%s", kindTag);
+
+            // Hovering over the filename area shows complete untruncated filename + acoustic metadata
+            if (ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByPopup) &&
+                ImGui::IsMouseHoveringRect(rowScr, ImVec2(rowScr.x + leftMaxW, rowScr.y + locH))) {
+                char fullTip[384];
+                if (earUi_.customSupports3OA) {
+                    std::snprintf(fullTip, sizeof(fullTip), "%s\n模式：3D 全景声（3OA MagLS · 球面覆盖 %.0f%%）",
+                                  rawName.c_str(), earUi_.custom3OAMetrics.sphereCoveragePct);
+                } else if (!earUi_.pinnaMetrics.isDryHrir) {
+                    std::snprintf(fullTip, sizeof(fullTip), "%s\n模式：14ch 离散房间 BRIR（保留文件自带混响）",
+                                  rawName.c_str());
+                } else {
+                    std::snprintf(fullTip, sizeof(fullTip), "%s\n模式：14ch 离散干声 HRIR（适用于 7.1 / 2.0）",
+                                  rawName.c_str());
+                }
+                DolbyTooltip(fullTip, dpiScale_, 420.0f);
+            }
+
+            // Right paired action buttons: [启用] (when inactive) + [替换] + [×]
+            float rx = rightW - rp - clrW;
+            ImGui::SetCursorPos(ImVec2(rx, cy));
+            if (DolbyIconButton("##pinna_clr", VectorIcon::CloseX, ImVec2(clrW, locH), dpiScale_)) {
+                // Red Team DSP-F7: switch to ObrDefault BEFORE clearing custom3OA to avoid 1-block RT bounce!
                 config_.pinnaCustomWavPath.clear();
                 config_.pinnaCustomWavName.clear();
+                earUi_.customSupports3OA = false;
                 if (config_.params.pinnaProfileId == static_cast<int>(PinnaProfileId::CustomWav)) {
                     applyPinnaSelection(PinnaProfileId::ObrDefault, true, true);
                 } else {
                     pushParamsAndSave(true);
                 }
+                engine_.clearCustomPinna();
             }
-            cy += dp(29.0f);
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+                DolbyTooltip("清除本地耳模", dpiScale_);
+            }
+
+            rx -= (bGap + repW);
+            ImGui::SetCursorPos(ImVec2(rx, cy));
+            if (DolbyOutlineButton("替换##pinna_imp", ImVec2(repW, locH), dpiScale_)) {
+                openPinnaWavFileDialog();
+            }
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+                DolbyTooltip("导入新的 .sofa / .wav 替换当前本地耳模", dpiScale_);
+            }
+
+            if (!customSel) {
+                rx -= (bGap + useW);
+                ImGui::SetCursorPos(ImVec2(rx, cy));
+                if (DolbyOutlineButton("启用##pinna_use", ImVec2(useW, locH), dpiScale_, true)) {
+                    applyPinnaSelection(PinnaProfileId::CustomWav, true, true);
+                }
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+                    DolbyTooltip("切换使用此本地耳模", dpiScale_);
+                }
+            }
         }
         ImGui::PopFont();
+        cy += locH + (compact ? dp(8.0f) : dp(12.0f));
 
-        // Row 3: BRIR Decay Slider (20..100%, auto-loudness locked!)
-        const bool discreteActive = (config_.params.pinnaProfileId != static_cast<int>(PinnaProfileId::ObrDefault));
-        const bool decayEnabled = discreteActive && (!earUi_.pinnaMetrics.isDryHrir || config_.params.pinnaEarlyRefEnabled);
+        // Row 5: Room Decay Slider (20..100%, auto-loudness locked; synced to active 3OA or Discrete taps!)
+        const bool decayEnabled = nonDefaultActive &&
+                                  (!earUi_.pinnaMetrics.isDryHrir ||
+                                   config_.params.roomProfile != RoomProfile::Direct ||
+                                   config_.params.pinnaEarlyRefEnabled);
 
         ImGui::SetCursorPos(ImVec2(rp, cy));
-        ImGui::PushFont(fonts_.regular, typo::kControl);
+        ImGui::PushFont(fonts_.regular, compact ? typo::kBody : typo::kControl);
         ImGui::TextColored(decayEnabled ? ImVec4(0.84f, 0.88f, 0.95f, 1.0f) : ImVec4(0.48f, 0.54f, 0.65f, 0.9f),
                            "房间残响尾长");
         ImGui::PopFont();
 
-        char decBuf[40];
-        if (!discreteActive) {
-            std::snprintf(decBuf, sizeof(decBuf), "OBR 原生");
+        char decBuf[44];
+        if (!nonDefaultActive) {
+            std::snprintf(decBuf, sizeof(decBuf), "默认 OBR 原生");
         } else if (!decayEnabled) {
             std::snprintf(decBuf, sizeof(decBuf), "干声直通");
         } else {
-            const float activeMs = (earUi_.pinnaMetrics.sampleRate > 0)
-                                       ? (static_cast<float>(earUi_.pinnaMetrics.activeTapCount) * 1000.0f /
-                                          static_cast<float>(earUi_.pinnaMetrics.sampleRate))
-                                       : 0.0f;
+            const int sr = active3OA ? earUi_.custom3OAMetrics.sampleRate : earUi_.pinnaMetrics.sampleRate;
+            const int taps = active3OA ? earUi_.custom3OAMetrics.roomActiveTaps : earUi_.pinnaMetrics.activeTapCount;
+            const float activeMs = (sr > 0) ? (static_cast<float>(taps) * 1000.0f / static_cast<float>(sr)) : 0.0f;
             std::snprintf(decBuf, sizeof(decBuf), "%.0f%% (%.0fms)", config_.params.pinnaDecayPct * 100.0f, activeMs);
         }
         ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, typo::kCaption);
         const float dbW = ImGui::CalcTextSize(decBuf).x;
-        ImGui::SetCursorPos(ImVec2(rightW - rp - dbW, cy + dp(2.0f)));
+        ImGui::SetCursorPos(ImVec2(rightW - rp - dbW, cy + dp(1.5f)));
         ImGui::TextColored(decayEnabled ? ImVec4(0.38f, 0.85f, 1.0f, 1.0f) : ImVec4(0.48f, 0.54f, 0.65f, 0.9f),
                            "%s", decBuf);
         ImGui::PopFont();
-        cy += dp(20.0f);
+        cy += compact ? dp(18.0f) : dp(20.0f);
 
         ImGui::SetCursorPos(ImVec2(rp, cy));
         if (!decayEnabled) ImGui::BeginDisabled();
@@ -1084,64 +1222,64 @@ void SpatialStageApp::renderEarCalibrationSubPage(float width, float height, flo
         if (!decayEnabled) {
             ImGui::EndDisabled();
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
-                DolbyTooltip(discreteActive ? "开启「早反射外化」后可调" : "切换离散耳模或导入 WAV 后可调", dpiScale_);
+                DolbyTooltip(nonDefaultActive ? "切至音乐室/混响大厅或开启「早反射外化」后可调"
+                                              : "切换内置离散耳模或导入本地耳模后可调", dpiScale_);
             }
         } else if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-            DolbyTooltip("裁剪空间残响（双击重置）", dpiScale_);
+            DolbyTooltip("裁剪空间残响尾长（双击重置）", dpiScale_);
         }
-        cy += (compact ? dp(26.0f) : dp(30.0f));
+        cy += compact ? dp(30.0f) : dp(34.0f);
 
-        // Row 4: Early Reflection Externalization toggle + In-Game Hot-Swap (Win+Alt+H) toggle
+        // Row 6: Footer — Left: 早反射外化 toggle | Right: Impulcifer WAV AutoEq conflict OR transient toast!
         ImGui::PushFont(fonts_.regular, typo::kCaption);
-        const float miniTogW = CalcDolbyToggleWidth("开", "关", dpiScale_);
-
-        // Left: 早反射外化
-        ImGui::SetCursorPos(ImVec2(rp, cy + dp(3.0f)));
-        ImGui::TextColored(ImVec4(0.76f, 0.82f, 0.92f, 1.0f), "早反射外化");
+        const bool erApplicable = nonDefaultActive && earUi_.pinnaMetrics.isDryHrir;
+        ImGui::SetCursorPos(ImVec2(rp, cy + dp(4.0f)));
+        ImGui::TextColored(erApplicable ? ImVec4(0.76f, 0.82f, 0.92f, 1.0f) : ImVec4(0.48f, 0.54f, 0.65f, 0.85f),
+                           "早反射外化");
         const float erLblW = ImGui::CalcTextSize("早反射外化").x;
-        ImGui::SetCursorPos(ImVec2(rp + erLblW + dp(6.0f), cy));
+        const float erTogX = rp + erLblW + dp(6.0f);
+        ImGui::SetCursorPos(ImVec2(erTogX, cy));
+        if (!erApplicable) ImGui::BeginDisabled();
         if (DolbyToggle("##pinna_er", &config_.params.pinnaEarlyRefEnabled, "开", "关", dpiScale_)) {
-            if (discreteActive) rebuildActivePinnaSlot(false);
+            if (nonDefaultActive) rebuildActivePinnaSlot(false);
             pushParamsAndSave(true);
         }
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-            DolbyTooltip("为干声耳模补充空间早反射", dpiScale_);
+        if (!erApplicable) {
+            ImGui::EndDisabled();
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
+                DolbyTooltip(!nonDefaultActive ? "切换干声耳模后可用" : "当前文件已自带房间混响，无需早反射外化", dpiScale_);
+            }
+        } else if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+            DolbyTooltip("在「无反射监听」模式下为干声耳模补充轻度早反射", dpiScale_);
         }
 
-        // Right: 热切热键
-        const std::string hkShort = TrayAndHotkey::formatHotkeyLabel(config_.pinnaHotkeyModifiers, config_.pinnaHotkeyVk);
-        const std::string hkLbl = "热切 " + hkShort;
-        const float hkLblW = ImGui::CalcTextSize(hkLbl.c_str()).x;
-        ImGui::SetCursorPos(ImVec2(rightW - rp - miniTogW - hkLblW - dp(6.0f), cy + dp(3.0f)));
-        ImGui::TextColored(pinnaHotkeyConflict_ ? ImVec4(0.98f, 0.65f, 0.30f, 1.0f) : ImVec4(0.76f, 0.82f, 0.92f, 1.0f),
-                           "%s", hkLbl.c_str());
-        ImGui::SetCursorPos(ImVec2(rightW - rp - miniTogW, cy));
-        if (DolbyToggle("##pinna_hk", &config_.pinnaHotkeyEnabled, "开", "关", dpiScale_)) {
-            updatePinnaHotkeyRegistration();
-            pushParamsAndSave(true);
-        }
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-            DolbyTooltip(pinnaHotkeyConflict_ ? "快捷键与系统热键冲突" : "游戏中快捷键循环切换耳模", dpiScale_);
-        }
-        cy += dp(28.0f);
-
-        // Conditional Impulcifer AutoEq conflict warning OR transient ear toast
+        const float erEndX = erTogX + CalcDolbyToggleWidth("开", "关", dpiScale_) + dp(10.0f);
+        const float rightMsgAvailW = (rightW - rp) - erEndX;
         const bool impulciferConflict =
-            (config_.params.pinnaProfileId == static_cast<int>(PinnaProfileId::CustomWav)) &&
-            config_.params.hpCalEqEnabled;
-        if (impulciferConflict && (cy + dp(20.0f) <= botH)) {
-            const float pauseW = dp(86.0f);
-            ImGui::SetCursorPos(ImVec2(rp, cy + dp(2.0f)));
-            ImGui::TextColored(ImVec4(0.98f, 0.78f, 0.35f, 0.96f), "本地 BRIR 可能已含耳机校准");
-            ImGui::SetCursorPos(ImVec2(rightW - rp - pauseW, cy));
-            if (DolbyOutlineButton("暂停耳机优化##imp_off", ImVec2(pauseW, dp(22.0f)), dpiScale_)) {
+            (curPinna == static_cast<int>(PinnaProfileId::CustomWav)) &&
+            config_.params.hpCalEqEnabled &&
+            !earUi_.pinnaMetrics.isDryHrir &&
+            !earUi_.pinnaMetrics.isSofaFile;
+        if (impulciferConflict && rightMsgAvailW >= dp(90.0f)) {
+            const float pauseW = ImGui::CalcTextSize("暂停耳机优化").x + dp(14.0f);
+            ImGui::SetCursorPos(ImVec2(rightW - rp - pauseW, cy + dp(2.0f)));
+            if (DolbyOutlineButton("暂停耳机优化##imp_off", ImVec2(pauseW, dp(24.0f)), dpiScale_)) {
                 config_.params.hpCalEqEnabled = false;
                 pushParamsAndSave(true);
             }
-        } else if (earUi_.toastTimerSec > 0.0f && !earUi_.toastText.empty() && (cy + dp(18.0f) <= botH)) {
+            const float warnMaxW = rightMsgAvailW - pauseW - dp(6.0f);
+            if (warnMaxW >= dp(60.0f)) {
+                const std::string wTxt = TruncateUtf8ToWidth("可能已含耳机校准", warnMaxW);
+                const float wW = ImGui::CalcTextSize(wTxt.c_str()).x;
+                ImGui::SetCursorPos(ImVec2(rightW - rp - pauseW - dp(6.0f) - wW, cy + dp(5.0f)));
+                ImGui::TextColored(ImVec4(0.98f, 0.78f, 0.35f, 0.96f), "%s", wTxt.c_str());
+            }
+        } else if (earUi_.toastTimerSec > 0.0f && !earUi_.toastText.empty() && rightMsgAvailW >= dp(60.0f)) {
             const ImVec4 tc = ImGui::ColorConvertU32ToFloat4(earUi_.toastCol ? earUi_.toastCol : kColCyan);
-            ImGui::SetCursorPos(ImVec2(rp, cy + dp(2.0f)));
-            ImGui::TextColored(tc, "%s", TruncateUtf8ToWidth(earUi_.toastText, rw).c_str());
+            const std::string tDisp = TruncateUtf8ToWidth(earUi_.toastText, rightMsgAvailW);
+            const float tW = ImGui::CalcTextSize(tDisp.c_str()).x;
+            ImGui::SetCursorPos(ImVec2(rightW - rp - tW, cy + dp(5.0f)));
+            ImGui::TextColored(tc, "%s", tDisp.c_str());
         }
         ImGui::PopFont();
     }

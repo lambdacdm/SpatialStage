@@ -46,7 +46,6 @@ public:
     void tickPeriodic(bool windowVisible = true);
 
     void toggleSpatialEnabled(bool showOsd = true);
-    void cyclePinnaProfileHotkey(bool showOsd = true);
     void abortHearingTest() noexcept;
     void selectScene(SceneSlot slot, bool isManual = true, bool showOsd = true);
     void resetCurrentSceneToDefault();
@@ -167,7 +166,8 @@ private:
                                               int& outState, bool& outHasDetail) const;
     void renderSoundstageHeadphoneQuickBar(float clusterStartX, float topY, float maxPillW, float btnH);
     void renderSceneEqPresetBlock(SceneSlot slot, bool isGreen, float width, bool compact, float peerHeadingSize);
-    void renderGreenPinnaQuickPill(float rightEdgeX, float topY, float maxPillW);
+    void renderPinnaQuickPill(float rightEdgeX, float topY, float maxPillW, const char* idSuffix,
+                              bool compactRow = false, const char* customLabel = nullptr);
     void renderEqualizerProQSubPage(float width, float height, float padX, float contentW,
                                     float topY, bool narrowTopBar);
     void renderEqualizerHeadphoneSubPage(float width, float height, float padX, float contentW,
@@ -186,9 +186,9 @@ private:
     void syncFlavorUiAfterSceneChange() noexcept;
     void syncHeadphoneUiAfterSceneChange();
     void applyPinnaSelection(PinnaProfileId id, bool rebuildSlot, bool saveToDisk);
-    void rebuildActivePinnaSlot(bool publishParams);
+    void rebuildActivePinnaSlot(bool publishParams, RoomProfile* overrideRoom = nullptr);
+    void syncPinnaRoomIfNeeded(RoomProfile targetRoom);
     bool openPinnaWavFileDialog();
-    void updatePinnaHotkeyRegistration();
     void setEarToast(const std::string& msg, ImU32 col);
     void recomputePersonalHearingFromProfile(bool autoEnable, bool saveToDisk);
 
@@ -259,7 +259,6 @@ private:
     bool shellDetached_ = false;
     bool shutdownDone_ = false;
     bool hotkeyConflict_ = false;
-    bool pinnaHotkeyConflict_ = false;
     bool dismissRouterWarn_ = false;
     bool dismissSysFxWarn_ = false;
     bool dismissPolicyWarn_ = false;

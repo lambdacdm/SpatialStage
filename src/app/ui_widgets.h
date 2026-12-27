@@ -65,9 +65,11 @@ bool DolbyVSlider(const char* id, ImVec2 size, float* v, float vMin, float vMax,
 // Sleek thin glowing-track horizontal slider with ◎ ring handle & double-click reset
 bool DolbyHSlider(const char* id, float width, float* v, float vMin, float vMax, float defaultVal, float s);
 
-// Translucent glass segmented pill selector
+// Translucent glass segmented pill selector (optional per-item disabledMask + AllowWhenDisabled tooltips)
 bool DolbySegmented(const char* id, const char* const* labels, int count, int* selected,
-                    float totalWidth, float height, float s);
+                    float totalWidth, float height, float s,
+                    const uint8_t* disabledMask = nullptr,
+                    const char* const* disabledTips = nullptr);
 
 // Custom styled radio row for modals (replaces raw ImGui RadioButton)
 bool DolbyRadioRow(const char* id, const char* primaryText, const char* tagText,

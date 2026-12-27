@@ -14,6 +14,7 @@ out/
 third_party/imgui/
 third_party/oar/
 third_party/lua/
+third_party/libmysofa/
 
 # Python / LaTeX / Editor / OS scratch artifacts
 __pycache__/
@@ -28,6 +29,7 @@ __pycache__/
 *.suo
 *.log
 *.wav
+*.sofa
 *.png
 *.jpg
 Thumbs.db
