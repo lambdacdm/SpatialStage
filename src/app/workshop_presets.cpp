@@ -1556,6 +1556,258 @@ function update(t, dt, meter, out)
     out.add("LFE", 0, -30, 1.0, { lpf = 120, room = 0.15 })
 end
 )DEV30", false
+        },
+
+        // =====================================================================
+        // H. 视频灵感实验室（源自 B 站路径追踪 & HRTF 多场景双视频声学实测）
+        // =====================================================================
+        {
+            "T45", "H. 视频灵感实验室", "声学建筑与材质沙盒（路径追踪灵感）",
+            "按物理声速 343m/s 实时模拟房间尺寸、墙面材质（羊毛吸音/木屋/石窟/紫水晶高频反射）与退至墙外门缝衍射",
+            R"DEV30(-- @ssfx: 1.0
+-- @title: [T45] 声学建筑与材质沙盒
+-- @category: 视频灵感实验室
+-- @desc: 源自路径追踪演示：实时调节房间尺寸(3~40m)、墙面材质(0羊毛吸音→1木屋→2石窟→3紫水晶亮反射)与走出门外隔墙衍射！
+param("size",     "房间尺寸 (米)",        12.0,  3.0,  40.0)
+param("material", "材质 0毛/1木/2石/3晶",  2.0,  0.0,   3.0)
+param("occlude",  "退至墙外 / 门缝衍射",   0.0,  0.0,   1.0)
+param("direct",   "直达声清晰度",          1.0,  0.4,   1.4)
+
+function update(t, dt, meter, out)
+    out.room("hall")
+    local m = math.clamp(p.material, 0.0, 3.0)
+    local rGain, rHpf, rLpf, rWet
+    if m <= 1.0 then
+        rGain = math.lerp(0.0,  0.30, m)
+        rHpf  = math.lerp(120,  150,  m)
+        rLpf  = math.lerp(1200, 2400, m)
+        rWet  = math.lerp(0.0,  0.34, m)
+    elseif m <= 2.0 then
+        local u = m - 1.0
+        rGain = math.lerp(0.30, 0.50, u)
+        rHpf  = math.lerp(150,  230,  u)
+        rLpf  = math.lerp(2400, 6800, u)
+        rWet  = math.lerp(0.34, 0.72, u)
+    else
+        local u = m - 2.0
+        rGain = math.lerp(0.50, 0.58,  u)
+        rHpf  = math.lerp(230,  1050,  u)
+        rLpf  = math.lerp(6800, 17500, u)
+        rWet  = math.lerp(0.72, 0.94,  u)
+    end
+
+    -- 声速 343 m/s 几何声程延时 + 大空间早期反射衰减、后期尾音拉长
+    local dSide  = (p.size * 0.62) / 343.0 * 1000.0
+    local dCeil  = (p.size * 0.52) / 343.0 * 1000.0
+    local dFloor = (p.size * 0.28) / 343.0 * 1000.0
+    local dRearL = (p.size * 1.18) / 343.0 * 1000.0
+    local dRearR = (p.size * 1.37) / 343.0 * 1000.0
+
+    local distAtten = 1.0 / (1.0 + math.max(0.0, p.size - 5.0) * 0.022)
+    local sizeWet   = math.clamp((p.size - 3.0) / 37.0, 0.0, 1.0)
+    local effWet    = math.clamp(rWet * (0.45 + 0.55 * sizeWet), 0.0, 0.98)
+
+    local occ     = math.clamp(p.occlude, 0.0, 1.0)
+    local inside  = 1.0 - 0.72 * occ
+    local g1      = rGain * distAtten * inside
+    local g2      = g1 * math.min(0.85, rGain * 1.25)
+
+    -- 1-2: 前方直达声（退至墙外时高频指数滚降并减弱）
+    local dirGain = p.direct * math.lerp(1.0, 0.22, occ)
+    local dirLpf  = 20000.0 * ((320.0 / 20000.0) ^ occ)
+    local dirRoom = math.lerp(effWet * 0.65, 0.16, occ)
+    out.add("L",  28, 0, dirGain, { id = 1, room = dirRoom, lpf = dirLpf })
+    out.add("R", -28, 0, dirGain, { id = 2, room = dirRoom, lpf = dirLpf })
+
+    -- 3-6: 四面墙与天地一次镜面反射（材质吸音与高频反射直接作用于此）
+    out.add("L",     88,   4, g1,        { id = 3, room = effWet, hpf = rHpf, lpf = rLpf, delayMs = dSide })
+    out.add("R",    -88,   4, g1,        { id = 4, room = effWet, hpf = rHpf, lpf = rLpf, delayMs = dSide * 1.07 })
+    out.add("Mono",   0,  70, g1 * 0.68, { id = 5, room = effWet, hpf = rHpf, lpf = rLpf, delayMs = dCeil })
+    out.add("Mono",   0, -55, g1 * 0.52, { id = 6, room = effWet * 0.75, hpf = rHpf, lpf = math.min(rLpf, 4800), delayMs = dFloor })
+
+    -- 7-8: 脑后双侧二次交叉反射（二次吸音平方衰减 + 更柔和的高频）
+    out.add("R",  142, 14, g2, { id = 7, room = math.min(1.0, effWet + 0.10), hpf = rHpf, lpf = math.max(900, rLpf * 0.68), delayMs = dRearL })
+    out.add("L", -142, 14, g2, { id = 8, room = math.min(1.0, effWet + 0.10), hpf = rHpf, lpf = math.max(900, rLpf * 0.68), delayMs = dRearR })
+
+    -- 9-11: 走出门外时，左侧门缝衍射渗音 + 穿墙低频震动
+    if occ > 0.01 then
+        local doorLpf = math.lerp(4200, 2400, occ)
+        out.add("L",     68,   0, 0.56 * occ, { id = 9,  room = 0.86, hpf = 180, lpf = doorLpf, delayMs = dSide * 0.65 + 14.0 })
+        out.add("R",     54,   0, 0.48 * occ, { id = 10, room = 0.86, hpf = 180, lpf = doorLpf, delayMs = dSide * 0.65 + 21.0 })
+        out.add("Bass",   0, -16, 0.62 * occ, { id = 11, room = 0.18 })
+    end
+end
+)DEV30", false
+        },
+        {
+            "T46", "H. 视频灵感实验室", "强头影 · 呼吸变速 8D（HRTF 实测调校）",
+            "复刻高口碑 HRTF 8D 秘诀：超低频死锁正中、窄声束吃满 ±90° 头影与 ITD、对侧颅外混响光环 + 随副歌能量呼吸变速",
+            R"DEV30(-- @ssfx: 1.0
+-- @title: [T46] 强头影 · 呼吸变速 8D
+-- @category: 视频灵感实验室
+-- @desc: 逆向高口碑 HRTF 8D 调校：超低音死锁居中不晕头，紧凑声束完整扫过 ±90° 吃满头影与时间差，副歌自然呼吸加速！
+param("speed",  "基础巡航速度 (圈/秒)", 0.07, -0.35, 0.35)
+param("spread", "声束聚焦夹角 (度)",    36.0,  10.0, 110.0)
+param("breath", "副歌/鼓点呼吸加速",    0.65,   0.0,   1.5)
+param("halo",   "颅外空间包络感",       0.75,   0.0,   1.2)
+
+local phase = 0
+local env = 0
+
+function update(t, dt, meter, out)
+    out.room("hall")
+    out.bassBypass(true)
+
+    local targetEnv = math.clamp(meter.rms * 1.25 + meter.onset * 0.45, 0.0, 1.2)
+    local alpha = 1.0 - math.exp(-dt / 0.35)
+    env = env + alpha * (targetEnv - env)
+
+    local effSpeed = p.speed * (1.0 + p.breath * env)
+    phase = (phase - dt * effSpeed * 360.0) % 360.0
+
+    -- 脑后方向轻柔耳廓高频柔化，增强前后分辨力
+    local rad = math.rad(phase)
+    local backAmt = math.clamp((-math.cos(rad) + 0.15) / 1.15, 0.0, 1.0)
+    local beamLpf = math.lerp(20000.0, 10800.0, backAmt)
+    local beamEl  = math.lerp(8.0, -4.0, backAmt)
+    local half    = p.spread * 0.5
+    local mainRm  = math.clamp(0.14 + 0.22 * p.halo, 0.0, 0.55)
+
+    -- 紧凑干爽主声束（吃满单耳头影 ILD 与 ITD）
+    out.add("L", phase + half, beamEl, 1.0, { id = 1, room = mainRm, lpf = beamLpf })
+    out.add("R", phase - half, beamEl, 1.0, { id = 2, room = mainRm, lpf = beamLpf })
+
+    -- 对侧去相关延时混响光环（托出颅外空间感，不缩回脑内）
+    local haloG = 0.30 * p.halo
+    if haloG > 0.01 then
+        out.add("R", phase + 142, 16, haloG, { id = 3, room = 1.0, hpf = 240, lpf = 4600, delayMs = 23.0 })
+        out.add("L", phase - 142, 16, haloG, { id = 4, room = 1.0, hpf = 240, lpf = 4600, delayMs = 31.0 })
+    end
+end
+)DEV30", false
+        },
+        {
+            "T47", "H. 视频灵感实验室", "物理多普勒 · 低空呼啸掠过",
+            "利用逐采样分数延时线按真实 3D 距离动态调制声程，让整片声场像赛车或战机般呼啸掠过眼前并产生真实多普勒变调",
+            R"DEV30(-- @ssfx: 1.0
+-- @title: [T47] 物理多普勒 · 低空呼啸掠过
+-- @category: 视频灵感实验室
+-- @desc: 按真实 3D 椭圆飞行距离连续调制分数延时，掠过鼻尖或头顶瞬间触发真物理多普勒音高下滑与空气远近衰减！
+param("speed",   "掠过频率 (圈/秒)",       0.14, 0.04, 0.35)
+param("doppler", "多普勒变调强度",         1.00, 0.00, 2.00)
+param("height",  "掠过高度 (0赛道 1战机)", 0.35, 0.00, 1.00)
+param("width",   "声像紧凑度 (度)",        32.0, 12.0, 90.0)
+
+local th = 0
+
+function update(t, dt, meter, out)
+    out.room("hall")
+    out.bassBypass(true)
+
+    th = (th + dt * p.speed * 2.0 * math.pi) % (2.0 * math.pi)
+
+    -- 闭合偏心椭圆轨迹：th=0 贴脸/头顶 2.2m 呼啸而过，th=pi 退远至 22m
+    local xw = 12.0 * math.sin(th)
+    local yw = -9.9 + 12.1 * math.cos(th)
+    local zw = p.height * (1.2 + 5.5 * (0.5 + 0.5 * math.cos(th)))
+
+    local horiz = math.sqrt(xw * xw + yw * yw)
+    local dist  = math.sqrt(horiz * horiz + zw * zw)
+    local az    = math.deg(math.atan(-xw, yw))
+    local el    = math.deg(math.atan(zw, math.max(horiz, 0.01)))
+
+    -- 真物理声速传播延时：连续光滑变化 -> 自动产生多普勒音高下滑
+    local delayMs = 3.0 + (dist / 343.0) * 1000.0 * p.doppler
+    local prox    = math.clamp(2.4 / math.max(dist, 2.0), 0.0, 1.0)
+    local gain    = math.lerp(0.50, 1.18, prox ^ 0.55)
+    local lpf     = 3800.0 * ((20000.0 / 3800.0) ^ (prox ^ 0.60))
+    local roomMix = math.lerp(0.95, 0.10, prox ^ 0.70)
+
+    -- 透视立体声张角：贴近眼前自然展宽，飞远后收缩成一点
+    local half = p.width * 0.5 * (0.45 + 0.55 * prox)
+    out.add("L", az + half, el, gain, { id = 1, room = roomMix, lpf = lpf, delayMs = delayMs })
+    out.add("R", az - half, el, gain, { id = 2, room = roomMix, lpf = lpf, delayMs = delayMs })
+end
+)DEV30", false
+        },
+        {
+            "T48", "H. 视频灵感实验室", "虚拟理发店 · 贴耳低语与远端乐队",
+            "复刻经典虚拟理发店的极致距离反差：主唱极干零混响贴在椅背耳畔踱步，伴奏乐队推远至右前方厅堂并带延时混响",
+            R"DEV30(-- @ssfx: 1.0
+-- @title: [T48] 虚拟理发店 · 贴耳低语与远端乐队
+-- @category: 视频灵感实验室
+-- @desc: 极致近干 vs 远湿距离反差：极干人声沿椅背在左右耳畔缓慢踱步，伴奏乐队推远至右前大厅，瞬间脱出颅外！
+param("walk_spd",  "绕椅踱步速度 (0固定)", 0.08,   0.0,  0.30)
+param("ear_pos",   "固定方位 (+左/-右)",   88.0, -135.0, 135.0)
+param("band_dist", "远处乐队退远程度",     0.72,   0.1,  1.00)
+param("vocal",     "贴耳人声干度增益",     1.12,   0.6,  1.50)
+
+local walkPhase = 0
+
+function update(t, dt, meter, out)
+    out.room("hall")
+    local vocalAz
+    if p.walk_spd > 0.005 then
+        walkPhase = (walkPhase + dt * p.walk_spd * 2.0 * math.pi) % (2.0 * math.pi)
+        -- 沿脑后椅背在左耳(+92°)与右耳(-92°)间优雅来回踱步
+        vocalAz = 180.0 - 88.0 * math.sin(walkPhase)
+    else
+        vocalAz = p.ear_pos
+    end
+
+    -- 100% 极干零混响贴耳近场人声
+    out.add("C", vocalAz, 4.0, p.vocal, { id = 1, room = 0.0, hpf = 90 })
+
+    -- 远处隔开几米的大厅乐队伴奏（高混响、远距离延时、柔和空气低通）
+    local d         = math.clamp(p.band_dist, 0.1, 1.0)
+    local bandLpf   = 14000.0 * ((2200.0 / 14000.0) ^ d)
+    local bandGain  = math.lerp(0.95, 0.52, d)
+    local bandDelay = math.lerp(8.0, 34.0, d)
+    out.add("SideL", -26, -2, bandGain, { id = 2, room = 0.94, lpf = bandLpf, delayMs = bandDelay })
+    out.add("SideR", -52, -2, bandGain, { id = 3, room = 0.94, lpf = bandLpf, delayMs = bandDelay + 7.0 })
+    out.add("DiffL",  118, 16, 0.36 * d, { id = 4, room = 1.0, hpf = 240, lpf = bandLpf * 0.85, delayMs = bandDelay + 24.0 })
+    out.add("DiffR", -125, 16, 0.42 * d, { id = 5, room = 1.0, hpf = 240, lpf = bandLpf * 0.85, delayMs = bandDelay + 31.0 })
+end
+)DEV30", false
+        },
+        {
+            "T49", "H. 视频灵感实验室", "8 方位声学罗盘巡检（方位自测）",
+            "复刻 8 方位点名演示：让音乐依次在正前/右前/正右/右后/正后/左后/正左/左前清晰驻留，可手动定格并对比消声与大厅外化感",
+            R"DEV30(-- @ssfx: 1.0
+-- @title: [T49] 8 方位声学罗盘巡检
+-- @category: 视频灵感实验室
+-- @desc: 顺时针依次驻留 8 大标准环绕方位（正前→右前→正右→右后→正后→左后→正左→左前），随时用任意歌曲自测耳机 3D 定位！
+param("step_sec",  "每方位驻留 (秒)",     2.0,  0.6,  6.0)
+param("manual",    "手动定格 (0自动 1-8)", 0.0,  0.0,  8.0)
+param("room_mix",  "空间混响 (0消声 1厅)", 0.45, 0.0,  1.0)
+param("lock_bass", "超低音居中锁定",       1.0,  0.0,  1.0)
+
+local timer = 0
+local curAz = 0
+
+function update(t, dt, meter, out)
+    out.room("hall")
+    out.bassBypass(p.lock_bass > 0.5)
+
+    local targetAz
+    if p.manual >= 0.5 then
+        local idx = math.clamp(math.floor(p.manual + 0.5) - 1, 0, 7)
+        targetAz = -idx * 45.0
+    else
+        timer = timer + dt
+        local idx = math.floor(timer / math.max(p.step_sec, 0.2)) % 8
+        targetAz = -idx * 45.0
+    end
+
+    -- 最短弧长丝滑切换至目标方位（0 咔嗒声、不反向甩头）
+    local diff = ((targetAz - curAz + 180.0) % 360.0) - 180.0
+    local alpha = 1.0 - math.exp(-dt / 0.055)
+    curAz = curAz + diff * alpha
+
+    out.add("L", curAz + 14.0, 4.0, 1.0, { id = 1, room = p.room_mix })
+    out.add("R", curAz - 14.0, 4.0, 1.0, { id = 2, room = p.room_mix })
+end
+)DEV30", false
         }
     };
     return kDev;

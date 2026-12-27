@@ -2779,10 +2779,10 @@ end
         CHECK(muteE < 1e-4, "Orb wheel gainMul=0.0 mutes source cleanly (muteE=%.3e)", muteE);
     }
 
-    // 9. All 44/44 Developer Audition Benchmark + Brainstormed Presets (T01-T44) compile, render non-silent finite audio & 0 faults!
+    // 9. All 49/49 Developer Audition Benchmark + Video Lab Presets (T01-T49) compile, render non-silent finite audio & 0 faults!
     {
         const auto& devs = getDevBenchmarkWorkshopPresets();
-        CHECK(devs.size() == 44, "Developer Audition catalog contains all 44 presets T01-T44 (got %zu)", devs.size());
+        CHECK(devs.size() == 49, "Developer Audition catalog contains all 49 presets T01-T49 (got %zu)", devs.size());
         int devPassed = 0;
         for (const auto& d : devs) {
             auto cr = eng.compileAndPublishWorkshopScript(d.code);
@@ -2822,7 +2822,7 @@ end
                             d.id, d.title, finite ? 1 : 0, outE, faulted ? 1 : 0);
             }
         }
-        CHECK(devPassed == 44, "All 44/44 Developer Audition presets (T01-T44) compile & render cleanly (passed=%d/44)", devPassed);
+        CHECK(devPassed == 49, "All 49/49 Developer Audition presets (T01-T49) compile & render cleanly (passed=%d/49)", devPassed);
     }
 
     // 10. Full 360-deg click-free rotation regression on 颅内双箱巡航 (now default flagship builtins[0], 120 deg!)
@@ -2953,9 +2953,16 @@ end
     }
 
     // 13. Native 7.1 & 5.1 Play-B (T44): 0 ms STFT latency, limited=false for 8ch@1.0, true 5.1 ch4->SL mapping!
+    auto findDevPreset = [](const char* id) -> const WorkshopDevPromptEntry* {
+        for (const auto& d : getDevBenchmarkWorkshopPresets()) {
+            if (std::strcmp(d.id, id) == 0) return &d;
+        }
+        return nullptr;
+    };
     {
-        const auto& devs = getDevBenchmarkWorkshopPresets();
-        auto cr = eng.compileAndPublishWorkshopScript(devs.back().code); // T44: 7.1 原生全景旋转影院
+        const auto* t44 = findDevPreset("T44");
+        CHECK(t44 != nullptr, "Play-B T44 found in dev catalog");
+        auto cr = eng.compileAndPublishWorkshopScript(t44 ? t44->code : ""); // T44: 7.1 原生全景旋转影院
         CHECK(cr.ok, "Play-B T44 7.1 discrete script compiles");
 
         SpatialParams p{};
@@ -3018,8 +3025,8 @@ end
 
     // 14. Home Theater 7.1 + Native 7.1 + Workshop Play-B: physical subwoofer outCh[3] active & Win+Alt+V Bypass preserves ch2/ch4!
     {
-        const auto& devs = getDevBenchmarkWorkshopPresets();
-        auto cr = eng.compileAndPublishWorkshopScript(devs.back().code); // T44
+        const auto* t44 = findDevPreset("T44");
+        auto cr = eng.compileAndPublishWorkshopScript(t44 ? t44->code : ""); // T44
         CHECK(cr.ok, "Play-B T44 compiles for HomeTheater 7.1 test");
 
         SpatialParams p{};
@@ -3116,6 +3123,170 @@ end
 
         std::error_code ec;
         std::filesystem::remove(tmpIni, ec);
+    }
+
+    // 16. Video-Inspired Acoustic Lab Presets (T45 Material/Occlusion, T46 Focused Head-Shadow 8D, T47 Smooth Doppler)
+    {
+        // 16a. T45: Wool (material=0) vs Amethyst (material=3) reverb/HF buildup + Occlusion (occlude=1) HF darkening & 0ms STFT!
+        const auto* t45 = findDevPreset("T45");
+        CHECK(t45 != nullptr, "T45 Acoustic Material Sandbox present");
+        auto cr45 = eng.compileAndPublishWorkshopScript(t45 ? t45->code : "");
+        CHECK(cr45.ok, "T45 compiles cleanly");
+
+        auto runT45BandEnergy = [&](float sizeM, float material, float occlude, double& outLowE, double& outHighE, bool& outLimited) {
+            SpatialParams p{};
+            p.spatialEnabled = true;
+            p.workshopEnabled = true;
+            p.workshopParams[0] = sizeM;
+            p.workshopParams[1] = material;
+            p.workshopParams[2] = occlude;
+            p.workshopParams[3] = 1.0f;
+            eng.reset();
+            eng.publishParams(p);
+
+            // Feed short 60ms broadband burst (120Hz + 5500Hz) followed by 200ms silence to measure direct + room tail!
+            outLowE = 0.0;
+            outHighE = 0.0;
+            outLimited = false;
+            float lpStateL = 0.0f, lpStateR = 0.0f;
+            const float lpAlpha = 0.08f; // ~600Hz 1-pole split to separate low vs high energy cleanly
+            g_rtAllocCount = 0;
+            g_forbidRtAlloc = true;
+            for (int b = 0; b < 50; ++b) {
+                const bool burst = (b < 12);
+                for (int i = 0; i < 256; ++i) {
+                    const float t = static_cast<float>(b * 256 + i) / 48000.0f;
+                    const float s = burst
+                        ? (0.28f * std::sin(2.0f * kPi * 120.0f * t) + 0.24f * std::sin(2.0f * kPi * 5500.0f * t))
+                        : 0.0f;
+                    inL[i] = s;
+                    inR[i] = s;
+                }
+                eng.processStereoBlock(inL.data(), inR.data(), outL.data(), outR.data());
+                if (b >= 14) { // Tail region (after direct burst stops!) -> pure reflections & room decay
+                    for (int i = 0; i < 256; ++i) {
+                        lpStateL += lpAlpha * (outL[i] - lpStateL);
+                        lpStateR += lpAlpha * (outR[i] - lpStateR);
+                        const float hiL = outL[i] - lpStateL;
+                        const float hiR = outR[i] - lpStateR;
+                        outLowE  += double(lpStateL) * lpStateL + double(lpStateR) * lpStateR;
+                        outHighE += double(hiL) * hiL + double(hiR) * hiR;
+                    }
+                }
+                if (eng.readWorkshopTelemetryUi().limited) outLimited = true;
+            }
+            g_forbidRtAlloc = false;
+        };
+
+        double woolLo = 0, woolHi = 0, ameLo = 0, ameHi = 0, occLo = 0, occHi = 0;
+        bool limWool = false, limAme = false, limOcc = false;
+        runT45BandEnergy(14.0f, 0.0f, 0.0f, woolLo, woolHi, limWool);
+        const int allocsT45a = g_rtAllocCount;
+        runT45BandEnergy(14.0f, 3.0f, 0.0f, ameLo, ameHi, limAme);
+        const int allocsT45b = g_rtAllocCount;
+        runT45BandEnergy(14.0f, 2.0f, 1.0f, occLo, occHi, limOcc);
+        const double ameOverWoolHiDb = 10.0 * std::log10((ameHi + 1e-12) / (woolHi + 1e-12));
+        const int wsLat45 = eng.workshopEngine().currentLatencySamples(false);
+        CHECK(allocsT45a == 0 && allocsT45b == 0 && wsLat45 == 0 && !limWool && !limAme && ameOverWoolHiDb > 6.0 && occLo > 1e-4,
+              "T45 Wool->Amethyst HF reflection tail lift = %+.1f dB (>+6 dB), wsLat=%d, limited=%d/%d, rtAllocs=%d/%d",
+              ameOverWoolHiDb, wsLat45, limWool ? 1 : 0, limAme ? 1 : 0, allocsT45a, allocsT45b);
+
+        // 16b. T46: Focused Head-Shadow 8D -> center-locked <80Hz sub-bass + strong lateral >3kHz ILD (> 6 dB)!
+        const auto* t46 = findDevPreset("T46");
+        auto cr46 = eng.compileAndPublishWorkshopScript(t46 ? t46->code : "");
+        CHECK(cr46.ok, "T46 Focused Head-Shadow 8D compiles");
+        SpatialParams p46{};
+        p46.spatialEnabled = true;
+        p46.workshopEnabled = true;
+        p46.workshopParams[0] = 0.25f; // 4s/rev so block 188 hits +/-90 deg cleanly
+        p46.workshopParams[1] = 36.0f;
+        p46.workshopParams[2] = 0.0f;
+        p46.workshopParams[3] = 0.75f;
+        eng.reset();
+        eng.publishParams(p46);
+
+        double maxHfIldDb = 0.0;
+        double maxSubIldDb = 0.0;
+        bool t46Finite = true;
+        g_rtAllocCount = 0;
+        g_forbidRtAlloc = true;
+        // Accumulate 55 Hz over 4-block (21.3 ms > 1 full cycle) windows to avoid 0.29-cycle DFT leakage!
+        double reSubL = 0, imSubL = 0, reSubR = 0, imSubR = 0;
+        double reHfL = 0, imHfL = 0, reHfR = 0, imHfR = 0;
+        int winBlocks = 0;
+        for (int b = 0; b < 220; ++b) {
+            for (int i = 0; i < 256; ++i) {
+                const float t = static_cast<float>(b * 256 + i) / 48000.0f;
+                const float s = 0.28f * std::sin(2.0f * kPi * 55.0f * t) + 0.24f * std::sin(2.0f * kPi * 4200.0f * t);
+                inL[i] = inR[i] = s;
+            }
+            eng.processStereoBlock(inL.data(), inR.data(), outL.data(), outR.data());
+            if (b >= 30) {
+                for (int i = 0; i < 256; ++i) {
+                    if (!std::isfinite(outL[i]) || !std::isfinite(outR[i])) t46Finite = false;
+                    const float t = static_cast<float>(b * 256 + i) / 48000.0f;
+                    const double cs = std::cos(2.0 * kPi * 55.0 * t), sn = std::sin(2.0 * kPi * 55.0 * t);
+                    const double ch = std::cos(2.0 * kPi * 4200.0 * t), sh = std::sin(2.0 * kPi * 4200.0 * t);
+                    reSubL += outL[i] * cs; imSubL += outL[i] * sn;
+                    reSubR += outR[i] * cs; imSubR += outR[i] * sn;
+                    reHfL  += outL[i] * ch; imHfL  += outL[i] * sh;
+                    reHfR  += outR[i] * ch; imHfR  += outR[i] * sh;
+                }
+                if (++winBlocks == 4) {
+                    const double pSubL = reSubL * reSubL + imSubL * imSubL + 1e-12;
+                    const double pSubR = reSubR * reSubR + imSubR * imSubR + 1e-12;
+                    const double pHfL  = reHfL  * reHfL  + imHfL  * imHfL  + 1e-12;
+                    const double pHfR  = reHfR  * reHfR  + imHfR  * imHfR  + 1e-12;
+                    maxSubIldDb = std::max(maxSubIldDb, std::abs(10.0 * std::log10(pSubL / pSubR)));
+                    maxHfIldDb  = std::max(maxHfIldDb,  std::abs(10.0 * std::log10(pHfL  / pHfR)));
+                    reSubL = imSubL = reSubR = imSubR = 0.0;
+                    reHfL = imHfL = reHfR = imHfR = 0.0;
+                    winBlocks = 0;
+                }
+            }
+        }
+        g_forbidRtAlloc = false;
+        CHECK(g_rtAllocCount == 0 && t46Finite && maxSubIldDb < 2.2 && maxHfIldDb > 9.0,
+              "T46 Focused 8D: maxSubILD=%.2f dB (<2.2), maxHfILD=%.2f dB (>9.0), rtAllocs=%d",
+              maxSubIldDb, maxHfIldDb, g_rtAllocCount);
+
+        // 16c. T47: Continuous Doppler Flyby -> zero clicks & zero RT allocs across a full 7.2s pass-by orbit!
+        const auto* t47 = findDevPreset("T47");
+        auto cr47 = eng.compileAndPublishWorkshopScript(t47 ? t47->code : "");
+        CHECK(cr47.ok, "T47 Physical Doppler Flyby compiles");
+        SpatialParams p47{};
+        p47.spatialEnabled = true;
+        p47.workshopEnabled = true;
+        for (size_t k = 0; k < cr47.params.size() && k < 8; ++k) p47.workshopParams[k] = cr47.params[k].defaultVal;
+        eng.reset();
+        eng.publishParams(p47);
+
+        float prevL = 0.0f, prevR = 0.0f, maxJump47 = 0.0f;
+        bool t47Finite = true;
+        double e47 = 0.0;
+        g_rtAllocCount = 0;
+        g_forbidRtAlloc = true;
+        for (int b = 0; b < 1380; ++b) { // 7.36s = full closed flyby orbit
+            for (int i = 0; i < 256; ++i) {
+                const float t = static_cast<float>(b * 256 + i) / 48000.0f;
+                const float s = 0.26f * std::sin(2.0f * kPi * 440.0f * t);
+                inL[i] = inR[i] = s;
+            }
+            eng.processStereoBlock(inL.data(), inR.data(), outL.data(), outR.data());
+            for (int i = 0; i < 256; ++i) {
+                if (!std::isfinite(outL[i]) || !std::isfinite(outR[i])) t47Finite = false;
+                if (b >= 25) {
+                    maxJump47 = std::max(maxJump47, std::max(std::abs(outL[i] - prevL), std::abs(outR[i] - prevR)));
+                    e47 += double(outL[i]) * outL[i] + double(outR[i]) * outR[i];
+                }
+                prevL = outL[i];
+                prevR = outR[i];
+            }
+        }
+        g_forbidRtAlloc = false;
+        CHECK(g_rtAllocCount == 0 && t47Finite && e47 > 10.0 && maxJump47 < 0.09f && !eng.readWorkshopTelemetryUi().faulted,
+              "T47 Doppler 7.4s full orbit click-free: maxJump=%.4f (<0.09), E=%.1f, rtAllocs=%d",
+              maxJump47, e47, g_rtAllocCount);
     }
 }
 

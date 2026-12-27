@@ -823,7 +823,9 @@ void SpatialStageApp::renderPageWorkshop(float width, float height) {
                 saveWorkshopSsfxFileDialog();
             }
             ImGui::Separator();
-            if (ImGui::MenuItem("开发者试听模式（全部 44 条提示词）", nullptr, config_.workshopDevMode)) {
+            const std::string devMenuLbl = "开发者试听模式（全部 " +
+                std::to_string(getDevBenchmarkWorkshopPresets().size()) + " 条实验室预设）";
+            if (ImGui::MenuItem(devMenuLbl.c_str(), nullptr, config_.workshopDevMode)) {
                 config_.workshopDevMode = !config_.workshopDevMode;
                 pushParamsAndSave(true);
             }
@@ -896,7 +898,7 @@ void SpatialStageApp::renderPageWorkshop(float width, float height) {
         }
 
         // ---------------------------------------------------------------------
-        // OPTIONAL DEVELOPER AUDITION BAR (ALL 44 BENCHMARK PROMPTS T01-T44!)
+        // OPTIONAL DEVELOPER AUDITION BAR (ALL BENCHMARK & LAB PRESETS!)
         // ---------------------------------------------------------------------
         if (config_.workshopDevMode) {
             const auto& devs = getDevBenchmarkWorkshopPresets();
@@ -907,7 +909,7 @@ void SpatialStageApp::renderPageWorkshop(float width, float height) {
             const float devGap   = dp(6.0f);
             const float devComboW = std::max(dp(140.0f), innerW - badgeW - stepBtnW * 2.0f - devGap * 3.0f);
 
-            std::string devPreview = "开发试听库（44 条全量实现，含 7.1 原生旋转...）";
+            std::string devPreview = "开发试听库（" + std::to_string(nDevs) + " 条全量实现，含最新视频灵感实验室...）";
             if (wsUi_.activeDevPresetIdx >= 0 && wsUi_.activeDevPresetIdx < nDevs) {
                 const auto& curD = devs[static_cast<size_t>(wsUi_.activeDevPresetIdx)];
                 devPreview = std::string(curD.id) + " · " + curD.title +
