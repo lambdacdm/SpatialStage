@@ -96,6 +96,7 @@ private:
     void updateInputDetector(const float* const* inCh, int numInCh, const SpatialParams& p) noexcept;
     void writeDryDelay(const float* inL, const float* inR,
                        float* delL, float* delR, int delaySamples) noexcept;
+    void writeHtDryDelay(int numCh, int delaySamples) noexcept;
     void applyUnifiedEq(float* const* chBufs, int numCh, const SpatialParams& p, bool homeTheaterOut) noexcept;
     static void downmixSurroundBS775(const float* const* ch, int numCh,
                                      float* outL, float* outR, int numSamples) noexcept;
@@ -148,6 +149,7 @@ private:
     LatencyMode lastLatencyMode_ = LatencyMode::MusicBalanced;
     OutputTarget lastOutputTarget_ = OutputTarget::Headphones;
     bool lastNativeSurround_ = false;
+    bool lastDetectedIs51_ = false;
     bool lastNativeLfeDryBypass_ = true;
     bool lastHpCalEffectiveOn_ = false;
     int hpCalActiveBank_ = 0;
@@ -201,9 +203,14 @@ private:
 
     // Delay-matched dry ring buffer for clickless/echoless A/B Bypass crossfade
     static constexpr int kDryDelayMax = 16384;
+    static constexpr int kHtDryDelayMax = 4096;
     std::vector<float> dryRingL_;
     std::vector<float> dryRingR_;
     int dryRingWrite_ = 0;
+    std::array<std::vector<float>, kMaxCh> htDryRing_{};
+    std::array<std::array<float, kBlockSize>, kMaxCh> htDelayedDry_{};
+    std::array<float, kBlockSize> wsHtLfe_{};
+    int htDryRingWrite_ = 0;
 
     // Smoothed RMS meter states
     float inRmsAcc_ = 0.0f;

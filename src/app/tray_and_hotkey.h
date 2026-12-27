@@ -16,6 +16,7 @@ enum TrayMenuCmd : UINT {
     kTrayCmdScene1 = 1011, // Movie
     kTrayCmdScene2 = 1012, // Game
     kTrayCmdScene3 = 1013, // Custom
+    kTrayCmdScene4 = 1014, // Workshop
     kTrayCmdExit = 1099
 };
 

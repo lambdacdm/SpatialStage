@@ -1,9 +1,9 @@
 #pragma once
 
 // =============================================================================
-// SpatialStage Unified Non-Workshop UI Typography Scale
+// SpatialStage Unified UI Typography Scale
 // Pure inline constexpr float tokens so font sizes stay globally consistent
-// across Soundstage, Equalizer, Apps, Advanced, Settings, and Global Chrome
+// across Soundstage, Equalizer, Apps, Workshop, Advanced, Settings, and Global Chrome
 // with 0.0 pt drift on responsive compact/narrow layouts.
 // =============================================================================
 namespace spatial::ui::typo {

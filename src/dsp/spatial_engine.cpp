@@ -51,6 +51,10 @@ bool SpatialEngine::prepare(int sampleRate) {
     dryRingL_.assign(kDryDelayMax, 0.0f);
     dryRingR_.assign(kDryDelayMax, 0.0f);
     dryRingWrite_ = 0;
+    for (int c = 0; c < kMaxCh; ++c) {
+        htDryRing_[c].assign(kHtDryDelayMax, 0.0f);
+    }
+    htDryRingWrite_ = 0;
 
     for (int c = 0; c < kMaxCh; ++c) {
         workInPtrs_[c] = workIn_[c].data();
@@ -91,8 +95,13 @@ void SpatialEngine::reset() noexcept {
     std::fill(dryRingL_.begin(), dryRingL_.end(), 0.0f);
     std::fill(dryRingR_.begin(), dryRingR_.end(), 0.0f);
     dryRingWrite_ = 0;
+    for (int c = 0; c < kMaxCh; ++c) {
+        std::fill(htDryRing_[c].begin(), htDryRing_[c].end(), 0.0f);
+    }
+    htDryRingWrite_ = 0;
     detectedNativeSurround_ = false;
     detectedIs51_ = false;
+    lastDetectedIs51_ = false;
     seen71SideCh_ = false;
     surroundActiveBlocks_ = 0;
     surroundSilentBlocks_ = 0;
@@ -128,9 +137,12 @@ int SpatialEngine::currentAlgoLatencySamples() const noexcept {
     const int limDelay = limiter_.latencySamples();
     if (activeParams_.bypassAllEffects) return limDelay;
 
-    const int obrPeak = obrPool_.measuredDirectPeakDelay();
+    const int obrPeak = (activeParams_.outputTarget == OutputTarget::Headphones)
+        ? obrPool_.measuredDirectPeakDelay() : 0;
+    if (activeParams_.workshopEnabled) {
+        return workshop_.currentLatencySamples(detectedNativeSurround_) + obrPeak + limDelay;
+    }
     if (detectedNativeSurround_) return obrPeak + limDelay;
-    if (activeParams_.workshopEnabled) return workshop_.currentLatencySamples() + obrPeak + limDelay;
 
     switch (activeParams_.engineMode) {
         case EngineMode::VirtualStereo20:
@@ -248,6 +260,22 @@ void SpatialEngine::writeDryDelay(const float* inL, const float* inR,
         if (++w >= kDryDelayMax) w = 0;
     }
     dryRingWrite_ = w;
+}
+
+void SpatialEngine::writeHtDryDelay(int numCh, int delaySamples) noexcept {
+    const int d = std::clamp(delaySamples, 0, kHtDryDelayMax - 1);
+    const int nC = std::clamp(numCh, 1, kMaxCh);
+    int w = htDryRingWrite_;
+    for (int i = 0; i < kBlockSize; ++i) {
+        int r = w - d;
+        if (r < 0) r += kHtDryDelayMax;
+        for (int c = 0; c < nC; ++c) {
+            htDryRing_[c][static_cast<size_t>(w)] = workIn_[c][i];
+            htDelayedDry_[c][i] = htDryRing_[c][static_cast<size_t>(r)];
+        }
+        if (++w >= kHtDryDelayMax) w = 0;
+    }
+    htDryRingWrite_ = w;
 }
 
 void SpatialEngine::applyUnifiedEq(float* const* chBufs, int numCh,
@@ -436,25 +464,26 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
     inRmsAcc_ = 0.85f * inRmsAcc_ + 0.15f * static_cast<float>(sqIn / kBlockSize);
 
     const bool homeTheaterOut = (p.outputTarget != OutputTarget::Headphones && nOut >= 6);
-    const bool workshopActive = p.workshopEnabled && !(detectedNativeSurround_ && !homeTheaterOut);
+    const bool workshopActive = p.workshopEnabled;
     meters_.workshopActive.store(workshopActive ? 1 : 0, std::memory_order_relaxed);
 
     // Detect discrete mode/latency/room/target/LFE-bypass/workshop transitions -> clean fade-in & clear stale tails (0 alloc!)
     // NOTE: hpCalEq transitions are handled strictly inside its dedicated dual-bank 10 ms crossfade
     // (never coupling to transitionFadeSamples_, preventing any -51 dB dropout hole on Win+Alt+V!).
-    const bool nativeLfeToggle = detectedNativeSurround_ && !homeTheaterOut &&
+    const bool nativeLfeToggle = detectedNativeSurround_ && !homeTheaterOut && !workshopActive &&
                                  (p.nativeLfeDryBypass != lastNativeLfeDryBypass_);
     const bool workshopToggle = (workshopActive != lastWorkshopActive_);
+    const bool ws51Swap = workshopActive && detectedNativeSurround_ && (detectedIs51_ != lastDetectedIs51_);
     if (p.engineMode != lastEngineMode_ || p.latencyMode != lastLatencyMode_ ||
         p.roomProfile != lastRoomProfile_ || p.outputTarget != lastOutputTarget_ ||
-        detectedNativeSurround_ != lastNativeSurround_ || nativeLfeToggle || workshopToggle) {
+        detectedNativeSurround_ != lastNativeSurround_ || nativeLfeToggle || workshopToggle || ws51Swap) {
         if (p.roomProfile != lastRoomProfile_) {
             obrPool_.clearProfileState(p.roomProfile);
             bassGainInited_ = false;
         }
         if (workshopToggle) {
             obrPool_.clearAllStates();
-            workshop_.resetDspStateOnly();
+            workshop_.resetDspStateOnly(detectedNativeSurround_);
             const int lm = std::clamp(static_cast<int>(p.latencyMode), 0, 2);
             upmixers_[lm].reset();
             lr4_.reset();
@@ -471,6 +500,10 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
             directDrainBlocks_ = 0;
             nativeDirectDrainBlocks_ = 0;
             bassGainInited_ = false;
+            if (workshopActive && (detectedNativeSurround_ != lastNativeSurround_ || p.outputTarget != lastOutputTarget_)) {
+                workshop_.resetDspStateOnly(detectedNativeSurround_);
+                obrPool_.clearAllStates();
+            }
             if (p.outputTarget != lastOutputTarget_) {
                 hpCalEq_[0].reset();
                 hpCalEq_[1].reset();
@@ -490,6 +523,7 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
         lastRoomProfile_ = p.roomProfile;
         lastOutputTarget_ = p.outputTarget;
         lastNativeSurround_ = detectedNativeSurround_;
+        lastDetectedIs51_ = detectedIs51_;
         lastNativeLfeDryBypass_ = p.nativeLfeDryBypass;
         lastWorkshopActive_ = workshopActive;
     }
@@ -558,7 +592,7 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
     const int obrPeak = homeTheaterOut ? 0 : obrPool_.measuredDirectPeakDelay();
     int upmixLatency = 0;
     if (workshopActive) {
-        upmixLatency = workshop_.currentLatencySamples();
+        upmixLatency = workshop_.currentLatencySamples(detectedNativeSurround_);
     } else if (!detectedNativeSurround_) {
         if (p.engineMode == EngineMode::WideStage3OA || p.engineMode == EngineMode::WideStage71OBR) {
             const int lm = std::clamp(static_cast<int>(p.latencyMode), 0, 2);
@@ -581,24 +615,25 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
         const float targetWetMix = p.spatialEnabled ? 1.0f : 0.0f;
         const float mixStep = 1.0f / static_cast<float>(transitionFadeTotal_);
 
-        if (detectedNativeSurround_) {
-            // Native 5.1/7.1 pass-through directly to physical multi-channel speakers!
-            for (int c = 0; c < nOut; ++c) {
-                if (c < nIn) {
-                    for (int i = 0; i < kBlockSize; ++i) outCh[c][i] = workIn_[c][i] * userGain;
-                } else {
-                    std::memset(outCh[c], 0, sizeof(float) * kBlockSize);
-                }
+        if (workshopActive) {
+            // Spatial Workshop (2.0 Play-A OR 5.1/7.1 Play-A + Play-B!) -> 3OA -> max-rE 5.1/7.1 physical speakers!
+            if (detectedNativeSurround_) {
+                writeHtDryDelay(nIn, spatialTotalDelay);
             }
-        } else if (workshopActive) {
-            // Spatial Workshop -> 3OA -> max-rE 5.1/7.1 physical speakers!
             WorkshopEngine::BlockOutputInfo wsInfo{};
-            workshop_.processBlock(workIn_[0].data(), workIn_[1].data(),
+            workshop_.processBlock(preObrDryL_.data(), preObrDryR_.data(),
                                    p.workshopParams, p.roomProfile,
                                    shAmbPtrs_.data(), shDirPtrs_.data(),
                                    loDelL_.data(), loDelR_.data(),
                                    radar16, wsInfo, obrPool_,
-                                   /*includeObrBassDelay=*/false);
+                                   /*includeObrBassDelay=*/false,
+                                   &p.workshopOrbAzOffsetDeg,
+                                   &p.workshopOrbElOffsetDeg,
+                                   &p.workshopOrbGainMul,
+                                   detectedNativeSurround_ ? workInPtrs_.data() : nullptr,
+                                   detectedNativeSurround_ ? nIn : 0,
+                                   detectedIs51_,
+                                   wsHtLfe_.data());
             for (int q = 0; q < 16; ++q) {
                 for (int i = 0; i < kBlockSize; ++i) shAmb_[q][i] += shDir_[q][i];
             }
@@ -606,14 +641,42 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
                                          wsInfo.useBassBypass ? loDelL_.data() : nullptr,
                                          wsInfo.useBassBypass ? loDelR_.data() : nullptr,
                                          outCh, nOut, kBlockSize, p.lfeTrimMinus10Db);
+            if (!wsInfo.useBassBypass && detectedNativeSurround_ && nOut >= 4) {
+                const float lfeTrim = p.lfeTrimMinus10Db ? 0.31622777f : 1.0f;
+                for (int i = 0; i < kBlockSize; ++i) {
+                    outCh[3][i] = wsHtLfe_[i] * lfeTrim;
+                }
+            }
             for (int i = 0; i < kBlockSize; ++i) {
+                float transG = 1.0f;
+                if (transitionFadeSamples_ > 0) {
+                    transG = 1.0f - static_cast<float>(transitionFadeSamples_) / static_cast<float>(transitionFadeTotal_);
+                    --transitionFadeSamples_;
+                }
                 if (spatialWetMix_ < targetWetMix) spatialWetMix_ = std::min(targetWetMix, spatialWetMix_ + mixStep);
                 else if (spatialWetMix_ > targetWetMix) spatialWetMix_ = std::max(targetWetMix, spatialWetMix_ - mixStep);
 
-                outCh[0][i] = (delayedDryL_[i] + spatialWetMix_ * (outCh[0][i] - delayedDryL_[i])) * userGain;
-                outCh[1][i] = (delayedDryR_[i] + spatialWetMix_ * (outCh[1][i] - delayedDryR_[i])) * userGain;
-                for (int c = 2; c < nOut; ++c) {
-                    outCh[c][i] *= (spatialWetMix_ * userGain);
+                if (detectedNativeSurround_) {
+                    for (int c = 0; c < nOut; ++c) {
+                        const float dryC = (c < nIn) ? htDelayedDry_[c][i] : 0.0f;
+                        const float wetC = outCh[c][i] * transG;
+                        outCh[c][i] = (dryC + spatialWetMix_ * (wetC - dryC)) * userGain;
+                    }
+                } else {
+                    outCh[0][i] = (delayedDryL_[i] + spatialWetMix_ * (outCh[0][i] * transG - delayedDryL_[i])) * userGain;
+                    outCh[1][i] = (delayedDryR_[i] + spatialWetMix_ * (outCh[1][i] * transG - delayedDryR_[i])) * userGain;
+                    for (int c = 2; c < nOut; ++c) {
+                        outCh[c][i] = (outCh[c][i] * transG) * (spatialWetMix_ * userGain);
+                    }
+                }
+            }
+        } else if (detectedNativeSurround_) {
+            // Native 5.1/7.1 pass-through directly to physical multi-channel speakers!
+            for (int c = 0; c < nOut; ++c) {
+                if (c < nIn) {
+                    for (int i = 0; i < kBlockSize; ++i) outCh[c][i] = workIn_[c][i] * userGain;
+                } else {
+                    std::memset(outCh[c], 0, sizeof(float) * kBlockSize);
                 }
             }
         } else {
@@ -692,13 +755,21 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
     const int rIdx = std::clamp(static_cast<int>(p.roomProfile), 0, 2);
 
     if (workshopActive) {
-        // Independent Spatial Workshop 3D Programmable Stage (strictly bypassed when OFF!)
+        // Independent Spatial Workshop 3D Programmable Stage (2.0 Play-A + 5.1/7.1 Play-A/B; strictly bypassed when OFF!)
         WorkshopEngine::BlockOutputInfo wsInfo{};
-        workshop_.processBlock(workIn_[0].data(), workIn_[1].data(),
+        workshop_.processBlock(preObrDryL_.data(), preObrDryR_.data(),
                                p.workshopParams, p.roomProfile,
                                shAmbPtrs_.data(), shDirPtrs_.data(),
                                loDelL_.data(), loDelR_.data(),
-                               radar16, wsInfo, obrPool_);
+                               radar16, wsInfo, obrPool_,
+                               /*includeObrBassDelay=*/true,
+                               &p.workshopOrbAzOffsetDeg,
+                               &p.workshopOrbElOffsetDeg,
+                               &p.workshopOrbGainMul,
+                               detectedNativeSurround_ ? workInPtrs_.data() : nullptr,
+                               detectedNativeSurround_ ? nIn : 0,
+                               detectedIs51_,
+                               nullptr);
 
         if (wsInfo.activeRoom != lastWorkshopRoom_) {
             obrPool_.clearProfileState(wsInfo.activeRoom);

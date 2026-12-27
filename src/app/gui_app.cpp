@@ -670,6 +670,11 @@ bool SpatialStageApp::workerSetGlobalSpatialMode(bool enable, bool showOsd) {
 // =============================================================================
 // GUI-THREAD NON-BLOCKING CONTROL METHODS & BLUE/GREEN PARALLEL STATE MACHINE
 // =============================================================================
+void SpatialStageApp::applyActiveSceneToParams() noexcept {
+    ConfigStore::applySceneProfile(config_.params, activeSceneProfile());
+    config_.params.workshopEnabled = (activeSceneSlot() == SceneSlot::Workshop) && !gameOverlayEngaged_;
+}
+
 void SpatialStageApp::syncActiveParamsToCurrentScene() noexcept {
     // Non-destructive overlay contract (Red Team #3 F3): while a game preset overlay is active,
     // record user tweaks to the per-game memory instead of corrupting global Blue/Green SceneProfiles!
@@ -727,11 +732,11 @@ void SpatialStageApp::toggleSpatialEnabled(bool showOsd) {
     if (showOsd && config_.osdEnabled) {
         if (config_.params.spatialEnabled) {
             wchar_t sub[160];
-            if (engine_.meters().activeNativeSurround.load(std::memory_order_relaxed)) {
-                swprintf_s(sub, L"%ls  |  原生多声道直通", sceneW.c_str());
-            } else if (config_.params.workshopEnabled) {
+            if (config_.params.workshopEnabled) {
                 const std::wstring wsW = AudioDeviceManager::utf8ToWide(activeWorkshopTitle());
                 swprintf_s(sub, L"创意工坊  |  %ls", wsW.c_str());
+            } else if (engine_.meters().activeNativeSurround.load(std::memory_order_relaxed)) {
+                swprintf_s(sub, L"%ls  |  原生多声道直通", sceneW.c_str());
             } else if (config_.params.outputTarget != OutputTarget::Headphones) {
                 swprintf_s(sub, L"%ls  |  家庭影院多声道", sceneW.c_str());
             } else if (config_.params.engineMode == EngineMode::VirtualStereo20) {
@@ -762,13 +767,12 @@ void SpatialStageApp::selectScene(SceneSlot slot, bool isManual, bool showOsd) {
     syncActiveParamsToCurrentScene();
 
     if (isManual && !suppressGameSceneOverride_) {
-        gamePresetResolver_.notifyUserManualSceneChange(appMonotonicMs());
+        if (slot == SceneSlot::Workshop) {
+            gamePresetResolver_.notifyUserManualWorkshopChange(true, appMonotonicMs());
+        } else {
+            gamePresetResolver_.notifyUserManualSceneChange(appMonotonicMs());
+        }
         gameOverlayEngaged_ = false;
-    }
-
-    // Manually choosing a standard scene (Music/Movie/Game/Custom) intuitively yields Workshop control!
-    if (isManual && config_.params.workshopEnabled) {
-        config_.params.workshopEnabled = false;
     }
 
     if (uiIsGreenMode_) {
@@ -778,7 +782,7 @@ void SpatialStageApp::selectScene(SceneSlot slot, bool isManual, bool showOsd) {
         config_.activeBlueScene = slot;
     }
 
-    ConfigStore::applySceneProfile(config_.params, activeSceneProfile());
+    applyActiveSceneToParams();
     ++capsuleEpoch_;
     if (config_.params.engineMode == EngineMode::WideStage71OBR ||
         config_.params.engineMode == EngineMode::EaryRef) {
@@ -797,7 +801,14 @@ void SpatialStageApp::selectScene(SceneSlot slot, bool isManual, bool showOsd) {
 void SpatialStageApp::resetCurrentSceneToDefault() {
     const SceneSlot slot = activeSceneSlot();
     activeSceneProfileMut() = ConfigStore::defaultSceneProfile(uiIsGreenMode_, slot);
-    ConfigStore::applySceneProfile(config_.params, activeSceneProfile());
+    if (slot == SceneSlot::Workshop) {
+        resetWorkshopOrbOffsets();
+        for (size_t i = 0; i < wsUi_.activeParams.size() && i < static_cast<size_t>(kMaxWorkshopParams); ++i) {
+            config_.params.workshopParams[i] = wsUi_.activeParams[i].defaultVal;
+            config_.workshopSavedParams[i]   = wsUi_.activeParams[i].defaultVal;
+        }
+    }
+    applyActiveSceneToParams();
     ++capsuleEpoch_;
     pushParamsAndSave(true);
 }
@@ -871,7 +882,7 @@ void SpatialStageApp::updateBlueGreenStateMachine() {
             if (!primaryExe.empty()) lastGreenPrimaryExe_ = primaryExe;
         }
 
-        ConfigStore::applySceneProfile(config_.params, activeSceneProfile());
+        applyActiveSceneToParams();
         ++capsuleEpoch_;
         engine_.publishParams(config_.params);
         trayHotkey_.updateTrayTooltip(config_.params.spatialEnabled,
@@ -896,7 +907,7 @@ void SpatialStageApp::updateBlueGreenStateMachine() {
         if (!exitingExe.empty()) lastGreenPrimaryExe_ = exitingExe;
 
         uiIsGreenMode_ = false;
-        ConfigStore::applySceneProfile(config_.params, activeSceneProfile());
+        applyActiveSceneToParams();
         ++capsuleEpoch_;
         engine_.publishParams(config_.params);
         configDirty_ = true;
@@ -915,7 +926,7 @@ void SpatialStageApp::updateBlueGreenStateMachine() {
             lastGreenPrimaryExe_ = primaryExe;
             if (detSlot != config_.activeGreenScene) {
                 config_.activeGreenScene = detSlot;
-                ConfigStore::applySceneProfile(config_.params, activeSceneProfile());
+                applyActiveSceneToParams();
                 ++capsuleEpoch_;
                 engine_.publishParams(config_.params);
                 trayHotkey_.updateTrayTooltip(config_.params.spatialEnabled,
@@ -998,7 +1009,11 @@ void SpatialStageApp::updateGamePresetStateMachine() {
     in.currentBridgeLatency = bridge_.latencyProfile();
     in.currentWorkshopEnabled = config_.params.workshopEnabled;
 
+    const bool wasEngaged = lastGameDecision_.isEngaged;
     const GameResolverDecision dec = gamePresetResolver_.tick(in, appMonotonicMs());
+    if (!wasEngaged && dec.isEngaged) {
+        gameEngagedPlaneWasGreen_ = uiIsGreenMode_;
+    }
     lastGameDecision_ = dec;
     gameOverlayEngaged_ = dec.isEngaged && dec.acousticActive;
 
@@ -1022,14 +1037,6 @@ void SpatialStageApp::updateGamePresetStateMachine() {
     bridge_.setExclusiveAllowed(exclSafe);
 
     bool publishNeeded = false;
-    if (dec.shouldSuspendWorkshop && config_.params.workshopEnabled) {
-        config_.params.workshopEnabled = false;
-        publishNeeded = true;
-    } else if (dec.shouldRestoreWorkshop && !config_.params.workshopEnabled) {
-        config_.params.workshopEnabled = true;
-        publishNeeded = true;
-    }
-
     if (dec.acousticChanged) {
         if (dec.acousticActive) {
             applyGameAcousticOverlay(dec.effectiveAcoustic, uiIsGreenMode_);
@@ -1037,14 +1044,23 @@ void SpatialStageApp::updateGamePresetStateMachine() {
             publishNeeded = true;
         } else if (dec.shouldRestorePriorScene) {
             suppressGameSceneOverride_ = true;
-            const auto targetSlot = static_cast<SceneSlot>(std::clamp(dec.restoreSceneSlot, 0, 3));
-            if (uiIsGreenMode_) config_.activeGreenScene = targetSlot;
-            else                config_.activeBlueScene = targetSlot;
-            ConfigStore::applySceneProfile(config_.params, activeSceneProfile());
+            const auto targetSlot = static_cast<SceneSlot>(
+                std::clamp(dec.restoreSceneSlot, 0, static_cast<int>(SceneSlot::Count) - 1));
+            // Restore strictly to the plane recorded on entry (prevents Blue->Green->Exit 4s vs 20s plane bleed!)
+            if (gameEngagedPlaneWasGreen_) config_.activeGreenScene = targetSlot;
+            else                           config_.activeBlueScene = targetSlot;
+            applyActiveSceneToParams();
             ++capsuleEpoch_;
             publishNeeded = true;
             suppressGameSceneOverride_ = false;
         }
+    }
+
+    // Reconcile single-source-of-truth Workshop invariant across game engage/exit & mid-game Off rule flips
+    const bool wantWorkshop = (activeSceneSlot() == SceneSlot::Workshop) && !gameOverlayEngaged_;
+    if (config_.params.workshopEnabled != wantWorkshop) {
+        config_.params.workshopEnabled = wantWorkshop;
+        publishNeeded = true;
     }
 
     if (publishNeeded) {
@@ -1117,8 +1133,9 @@ void SpatialStageApp::onTrayCommand(UINT cmd) {
             break;
         case kTrayCmdScene0: selectScene(SceneSlot::Music,  true, true); break;
         case kTrayCmdScene1: selectScene(SceneSlot::Movie,  true, true); break;
-        case kTrayCmdScene2: selectScene(SceneSlot::Game,   true, true); break;
-        case kTrayCmdScene3: selectScene(SceneSlot::Custom, true, true); break;
+        case kTrayCmdScene2: selectScene(SceneSlot::Game,     true, true); break;
+        case kTrayCmdScene3: selectScene(SceneSlot::Custom,   true, true); break;
+        case kTrayCmdScene4: selectScene(SceneSlot::Workshop, true, true); break;
         case kTrayCmdExit:
             requestExit();
             PostMessageW(hwnd_, WM_CLOSE, 0, 0);
@@ -1228,29 +1245,27 @@ void SpatialStageApp::renderTopHeader() {
     ImGui::PopFont();
 
     const float rightClusterW = dp(20.0f);
-    const char* tabLabels[6] = { "空间声场", "均衡器", "应用", "创意工坊", "高级调音", "设置" };
+    const char* tabLabels[5] = { "空间声场", "均衡器", "应用", "高级调音", "设置" };
     ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, typo::kNavPrimary);
     float pureTabsW = 0.0f;
-    for (int i = 0; i < 6; ++i) pureTabsW += ImGui::CalcTextSize(tabLabels[i]).x + dp(20.0f);
+    for (int i = 0; i < 5; ++i) pureTabsW += ImGui::CalcTextSize(tabLabels[i]).x + dp(20.0f);
     const float minTabStart = dp(216.0f);
     const float availForTabs = std::max(dp(420.0f), winW - minTabStart - rightClusterW - dp(12.0f));
-    const float tabGap = std::clamp((availForTabs - pureTabsW) / 5.0f, dp(6.0f), dp(18.0f));
-    const float totalTabsW = pureTabsW + tabGap * 5.0f;
+    const float tabGap = std::clamp((availForTabs - pureTabsW) / 4.0f, dp(8.0f), dp(24.0f));
+    const float totalTabsW = pureTabsW + tabGap * 4.0f;
 
     const float maxTabEnd = std::max(minTabStart + totalTabsW, winW - rightClusterW - dp(12.0f));
     const float centeredX = std::clamp((winW - totalTabsW) * 0.5f, minTabStart,
                                        std::max(minTabStart, maxTabEnd - totalTabsW));
     const bool missingVirtualSink = uiSnap_.audioInitialized && !uiSnap_.preflight.hasVirtualSink;
-    const bool wsLiveDot = config_.params.workshopEnabled &&
-                           config_.params.spatialEnabled &&
-                           !(engine_.meters().activeNativeSurround.load(std::memory_order_relaxed) != 0 &&
-                             config_.params.outputTarget == OutputTarget::Headphones);
     ImGui::SetCursorPos(ImVec2(centeredX, 0));
-    for (int i = 0; i < 6; ++i) {
-        const bool tabDisabled = missingVirtualSink && (i == 1 || i == 2 || i == 3 || i == 4);
+    for (int i = 0; i < 5; ++i) {
+        const auto nextPage = static_cast<AppPage>(i);
+        const bool tabDisabled = missingVirtualSink &&
+                                 nextPage != AppPage::Soundstage &&
+                                 nextPage != AppPage::Settings;
         if (tabDisabled) ImGui::BeginDisabled();
-        if (DolbyNavTab(tabLabels[i], static_cast<int>(activePage_) == i, h, dpiScale_)) {
-            const auto nextPage = static_cast<AppPage>(i);
+        if (DolbyNavTab(tabLabels[i], activePage_ == nextPage, h, dpiScale_)) {
             if (activePage_ == AppPage::Equalizer && nextPage != AppPage::Equalizer) {
                 commitPendingPreampEdit();
                 commitPendingInspectorEdit();
@@ -1264,21 +1279,13 @@ void SpatialStageApp::renderTopHeader() {
             }
             activePage_ = nextPage;
         }
-        // Subtle aurora violet live indicator dot on "创意工坊" tab whenever Workshop is active
-        if (i == static_cast<int>(AppPage::Workshop) && wsLiveDot) {
-            const ImVec2 rMax = ImGui::GetItemRectMax();
-            const ImVec2 rMin = ImGui::GetItemRectMin();
-            const ImVec2 dotC(rMax.x - dp(4.0f), rMin.y + dp(16.0f));
-            dl->AddCircleFilled(dotC, dp(5.5f), IM_COL32(139, 92, 246, 70), 12);
-            dl->AddCircleFilled(dotC, dp(3.0f), kColViolet, 12);
-        }
         if (tabDisabled) {
             ImGui::EndDisabled();
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
                 DolbyTooltip("需先安装虚拟声卡（如 VB-Cable）后才能使用此功能", dpiScale_);
             }
         }
-        if (i < 5) ImGui::SameLine(0, tabGap);
+        if (i < 4) ImGui::SameLine(0, tabGap);
     }
     ImGui::PopFont();
 
@@ -1793,23 +1800,25 @@ void SpatialStageApp::renderUi(float width, float height) {
     const float bodyTopY = ImGui::GetCursorPosY();
     const float bodyH = std::max(dp(260.0f), height - bodyTopY - footerH);
 
-    if (activePage_ == AppPage::Workshop) {
-        // Workshop owns the full window width (hides 4-scene sidebar -> zero concept confusion & airy 2-column stage!)
-        renderPageWorkshop(width, bodyH);
-    } else {
-        const float sbW = dp(180.0f);
-        const float mainW = std::max(dp(480.0f), width - sbW);
-        renderLeftPresetSidebar(sbW, bodyH);
-        ImGui::SameLine(0, 0);
+    // Left 5-scene preset sidebar is ALWAYS present across all 5 orthogonal top tabs
+    const float sbW = dp(180.0f);
+    const float mainW = std::max(dp(480.0f), width - sbW);
+    renderLeftPresetSidebar(sbW, bodyH);
+    ImGui::SameLine(0, 0);
 
-        switch (activePage_) {
-            case AppPage::Soundstage: renderPageSoundstage(mainW, bodyH); break;
-            case AppPage::Equalizer:  renderPageEqualizer(mainW, bodyH);  break;
-            case AppPage::AppsGlobal: renderPageAppsGlobal(mainW, bodyH); break;
-            case AppPage::Advanced:   renderPageAdvanced(mainW, bodyH);   break;
-            case AppPage::Settings:   renderPageSettings(mainW, bodyH);   break;
-            default:                  renderPageSoundstage(mainW, bodyH); break;
-        }
+    switch (activePage_) {
+        case AppPage::Soundstage:
+            if (!missingVirtualSink && activeSceneSlot() == SceneSlot::Workshop) {
+                renderPageWorkshop(mainW, bodyH);
+            } else {
+                renderPageSoundstage(mainW, bodyH);
+            }
+            break;
+        case AppPage::Equalizer:  renderPageEqualizer(mainW, bodyH);  break;
+        case AppPage::AppsGlobal: renderPageAppsGlobal(mainW, bodyH); break;
+        case AppPage::Advanced:   renderPageAdvanced(mainW, bodyH);   break;
+        case AppPage::Settings:   renderPageSettings(mainW, bodyH);   break;
+        default:                  renderPageSoundstage(mainW, bodyH); break;
     }
 
     ImGui::SetCursorPos(ImVec2(0, height - footerH));

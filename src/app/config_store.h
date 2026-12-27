@@ -16,7 +16,8 @@ enum class SceneSlot : int {
     Movie = 1,
     Game = 2,
     Custom = 3,
-    Count = 4
+    Workshop = 4,
+    Count = 5
 };
 
 // Legacy enum preserved only for v<=8 config.ini migration & tests
@@ -98,10 +99,12 @@ struct AppConfig {
     std::vector<std::wstring> autoRouteApps = { L"spotify.exe" };
     std::vector<std::wstring> gameProfiles71;
 
-    // Spatial Workshop preferences (default OFF; active script/user presets live in workshop*.ssfx)
+    // Spatial Workshop preferences (active script/user presets live in workshop*.ssfx)
     int workshopPresetIndex = 0;      // -1 = auto-saved draft, 0..7 = built-in, >=8 = user library
     bool workshopShowCodeView = false;
+    bool workshopDevMode = false;     // Developer Audition Mode: shows all T01-T44 benchmark implementations
     std::string workshopUserPrompt;
+    std::string workshopParamSig;     // "<title>|<id0>,<id1>,..." guard preventing cross-preset param poisoning!
     std::array<float, 8> workshopSavedParams{};
     bool workshopHasSavedParams = false;
 

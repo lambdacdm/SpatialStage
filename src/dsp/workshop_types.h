@@ -25,13 +25,63 @@ enum class WorkshopSource : uint8_t {
     Diff = 8,
     DiffL = 9,
     DiffR = 10,
-    Count = 11
+    NativeFL = 11,
+    NativeFR = 12,
+    NativeFC = 13,
+    NativeLFE = 14,
+    NativeRL = 15,
+    NativeRR = 16,
+    NativeSL = 17,
+    NativeSR = 18,
+    Count = 19
 };
 
-inline bool workshopSourceNeedsStft(WorkshopSource s) noexcept {
+inline bool workshopSourceIsNativeMultich(WorkshopSource s) noexcept {
     const uint8_t v = static_cast<uint8_t>(s);
-    return v >= static_cast<uint8_t>(WorkshopSource::C) &&
-           v <= static_cast<uint8_t>(WorkshopSource::DiffR);
+    return v >= static_cast<uint8_t>(WorkshopSource::NativeFL) &&
+           v <= static_cast<uint8_t>(WorkshopSource::NativeSR);
+}
+
+inline bool workshopSourceNeedsStft(WorkshopSource s, bool hasNativeSurround = false) noexcept {
+    const uint8_t v = static_cast<uint8_t>(s);
+    if (v >= static_cast<uint8_t>(WorkshopSource::C) &&
+        v <= static_cast<uint8_t>(WorkshopSource::DiffR)) {
+        return true;
+    }
+    if (!hasNativeSurround) {
+        return s == WorkshopSource::NativeFC ||
+               s == WorkshopSource::NativeRL ||
+               s == WorkshopSource::NativeRR ||
+               s == WorkshopSource::NativeSL ||
+               s == WorkshopSource::NativeSR;
+    }
+    return false;
+}
+
+// Human-readable Chinese label for interactive 3D Orbital Sound Dome hover/drag pills
+inline const char* workshopSourceDisplayName(WorkshopSource s) noexcept {
+    switch (s) {
+        case WorkshopSource::L:         return "左声道";
+        case WorkshopSource::R:         return "右声道";
+        case WorkshopSource::Mono:      return "单声道";
+        case WorkshopSource::SideMono:  return "侧向伴奏";
+        case WorkshopSource::Bass:      return "低音";
+        case WorkshopSource::C:         return "中置人声";
+        case WorkshopSource::SideL:     return "左伴奏";
+        case WorkshopSource::SideR:     return "右伴奏";
+        case WorkshopSource::Diff:      return "环境漫射";
+        case WorkshopSource::DiffL:     return "左环绕漫射";
+        case WorkshopSource::DiffR:     return "右环绕漫射";
+        case WorkshopSource::NativeFL:  return "左前 FL";
+        case WorkshopSource::NativeFR:  return "右前 FR";
+        case WorkshopSource::NativeFC:  return "中置 FC";
+        case WorkshopSource::NativeLFE: return "低音炮 LFE";
+        case WorkshopSource::NativeRL:  return "左后 RL";
+        case WorkshopSource::NativeRR:  return "右后 RR";
+        case WorkshopSource::NativeSL:  return "左侧 SL";
+        case WorkshopSource::NativeSR:  return "右侧 SR";
+        default:                        return "声源";
+    }
 }
 
 // Color group for 3D Orbital Sound Dome visualization:
@@ -39,11 +89,13 @@ inline bool workshopSourceNeedsStft(WorkshopSource s) noexcept {
 inline uint8_t workshopSourceColorGroup(WorkshopSource s) noexcept {
     switch (s) {
         case WorkshopSource::C:
+        case WorkshopSource::NativeFC:
             return 0;
         case WorkshopSource::Diff:
         case WorkshopSource::DiffL:
         case WorkshopSource::DiffR:
         case WorkshopSource::Bass:
+        case WorkshopSource::NativeLFE:
             return 2;
         default:
             return 1;
@@ -69,6 +121,7 @@ struct WorkshopMeterSnapshot {
     float onset = 0.0f;
     float dt = 256.0f / 48000.0f;
     float t = 0.0f;
+    int channels = 2; // 2 = stereo, 6 = native 5.1, 8 = native 7.1
 };
 
 struct WorkshopObjectCmd {
@@ -97,7 +150,10 @@ struct WorkshopSceneFrame {
 struct WorkshopLiveObjectVis {
     float azDeg = 0.0f;
     float elDeg = 0.0f;
+    float rawAzDeg = 0.0f;
+    float rawElDeg = 0.0f;
     float gain = 0.0f;
+    uint8_t source = 0;
     uint8_t colorGroup = 1;
     uint8_t active = 0;
 };
@@ -110,6 +166,7 @@ struct WorkshopTelemetrySnapshot {
     bool faulted = false;
     bool limited = false;
     bool usesStft = false;
+    uint8_t inputChannels = 2;
     float evalTimeUs = 0.0f;
     char faultMsg[128] = {};
 };

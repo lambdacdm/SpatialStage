@@ -311,6 +311,9 @@ static int lMeterIndex(lua_State* L) {
         case 'o':
             if (len == 5 && std::memcmp(key, "onset", 5) == 0) { lua_pushnumber(L, m->onset); return 1; }
             break;
+        case 'c':
+            if (len == 8 && std::memcmp(key, "channels", 8) == 0) { lua_pushinteger(L, m->channels); return 1; }
+            break;
         case 'd':
             if (len == 2 && std::memcmp(key, "dt", 2) == 0)   { lua_pushnumber(L, m->dt);   return 1; }
             break;
@@ -320,7 +323,7 @@ static int lMeterIndex(lua_State* L) {
         default:
             break;
     }
-    return luaL_error(L, "meter 不包含字段 \"%s\"（可用: rms, rmsL, rmsR, bass, mid, high, onset）", key);
+    return luaL_error(L, "meter 不包含字段 \"%s\"（可用: rms, rmsL, rmsR, bass, mid, high, onset, channels）", key);
 }
 
 // =============================================================================
@@ -427,10 +430,13 @@ static int lOutAdd(lua_State* L) {
     const char* srcStr = luaL_checklstring(L, 1, &srcLen);
     WorkshopSource src = WorkshopSource::L;
     if (!parseWorkshopSourceName(std::string_view(srcStr, srcLen), src)) {
-        return luaL_error(L, "未知声源 \"%s\"（可用: L, R, Mono, C, SideL, SideR, Diff, DiffL, DiffR, Bass）", srcStr);
+        return luaL_error(L, "未知声源 \"%s\"（可用: L, R, Mono, C, SideL, SideR, Diff, DiffL, DiffR, Bass, FL, FR, FC, LFE, SL, SR, RL, RR）", srcStr);
     }
-    if (workshopSourceNeedsStft(src)) {
-        slot->usesStftStems = true;
+    const bool hasNative = (slot->meterUd && slot->meterUd->channels >= 6);
+    if (hasNative) {
+        if (workshopSourceNeedsStft(src, true)) slot->usesStftSurround = true;
+    } else {
+        if (workshopSourceNeedsStft(src, false)) slot->usesStftStereo = true;
     }
 
     double azDeg = luaL_checknumber(L, 2);
@@ -610,7 +616,8 @@ static bool buildFreshSandboxState(WorkshopVmSlot& slot,
     *reinterpret_cast<WorkshopVmSlot**>(lua_getextraspace(L)) = &slot;
     slot.L = L;
     slot.paramCount = 0;
-    slot.usesStftStems = false;
+    slot.usesStftStereo = false;
+    slot.usesStftSurround = false;
     slot.defaultRoom = RoomProfile::Ambient;
     slot.hasDefaultRoom = false;
     slot.defaultBassBypass = true;
@@ -901,19 +908,37 @@ bool parseWorkshopSourceName(std::string_view name, WorkshopSource& outSource) n
     size_t len = 0;
     if (!normalizeLowerAlphaNumStack(name, buf, len)) return false;
     const std::string_view k(buf, len);
-    if (k == "l" || k == "left" || k == "fl") { outSource = WorkshopSource::L; return true; }
-    if (k == "r" || k == "right" || k == "fr") { outSource = WorkshopSource::R; return true; }
+    // Play-A stereo & STFT sources (canonical backwards-compatible names)
+    if (k == "l" || k == "left") { outSource = WorkshopSource::L; return true; }
+    if (k == "r" || k == "right") { outSource = WorkshopSource::R; return true; }
     if (k == "mono" || k == "m" || k == "sum" || k == "mix") { outSource = WorkshopSource::Mono; return true; }
     if (k == "side" || k == "sides" || k == "s") { outSource = WorkshopSource::SideMono; return true; }
-    if (k == "bass" || k == "sub" || k == "low" || k == "lfe") { outSource = WorkshopSource::Bass; return true; }
+    if (k == "bass" || k == "sub" || k == "low") { outSource = WorkshopSource::Bass; return true; }
     if (k == "c" || k == "center" || k == "centre" || k == "vocal" || k == "vocals" || k == "voice") {
         outSource = WorkshopSource::C; return true;
     }
-    if (k == "sidel" || k == "sl" || k == "leftside") { outSource = WorkshopSource::SideL; return true; }
-    if (k == "sider" || k == "sr" || k == "rightside") { outSource = WorkshopSource::SideR; return true; }
+    if (k == "sidel" || k == "leftside") { outSource = WorkshopSource::SideL; return true; }
+    if (k == "sider" || k == "rightside") { outSource = WorkshopSource::SideR; return true; }
     if (k == "diff" || k == "diffuse" || k == "ambience" || k == "ambient") { outSource = WorkshopSource::Diff; return true; }
     if (k == "diffl" || k == "diffusel") { outSource = WorkshopSource::DiffL; return true; }
     if (k == "diffr" || k == "diffuser") { outSource = WorkshopSource::DiffR; return true; }
+    // Play-B discrete native 5.1/7.1 channels (with graceful 2.0 stereo fallback!)
+    if (k == "fl" || k == "frontl" || k == "frontleft") { outSource = WorkshopSource::NativeFL; return true; }
+    if (k == "fr" || k == "frontr" || k == "frontright") { outSource = WorkshopSource::NativeFR; return true; }
+    if (k == "fc" || k == "nativec" || k == "centerch" || k == "frontcenter") { outSource = WorkshopSource::NativeFC; return true; }
+    if (k == "lfe" || k == "sub71" || k == "nativelfe") { outSource = WorkshopSource::NativeLFE; return true; }
+    if (k == "rl" || k == "bl" || k == "rearl" || k == "rearleft" || k == "backl" || k == "backleft") {
+        outSource = WorkshopSource::NativeRL; return true;
+    }
+    if (k == "rr" || k == "br" || k == "rearr" || k == "rearright" || k == "backr" || k == "backright") {
+        outSource = WorkshopSource::NativeRR; return true;
+    }
+    if (k == "sl" || k == "surrl" || k == "surroundl" || k == "sideleft") {
+        outSource = WorkshopSource::NativeSL; return true;
+    }
+    if (k == "sr" || k == "surrr" || k == "surroundr" || k == "sideright") {
+        outSource = WorkshopSource::NativeSR; return true;
+    }
     return false;
 }
 
@@ -1167,15 +1192,15 @@ WorkshopCompileResult compileWorkshopScriptIntoSlot(WorkshopVmSlot& slot,
     }
 
     const WorkshopMeterSnapshot dryMeters[5] = {
-        { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, static_cast<float>(dt), 0.0f },       // Silence (catches 0/0)
-        { 0.45f, 0.50f, 0.40f, 0.85f, 0.40f, 0.30f, 0.90f, static_cast<float>(dt), 0.1f }, // Beat transient
-        { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, static_cast<float>(dt), 10.0f },       // Full scale
-        { 0.35f, 0.30f, 0.40f, 0.25f, 0.50f, 0.60f, 0.15f, static_cast<float>(dt), 1800.0f }, // All-min params
-        { 0.35f, 0.30f, 0.40f, 0.25f, 0.50f, 0.60f, 0.15f, static_cast<float>(dt), 3600.0f }  // All-max params
+        { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, static_cast<float>(dt), 0.0f, 2 },       // Silence (catches 0/0)
+        { 0.45f, 0.50f, 0.40f, 0.85f, 0.40f, 0.30f, 0.90f, static_cast<float>(dt), 0.1f, 2 }, // Beat transient
+        { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, static_cast<float>(dt), 10.0f, 2 },       // Full scale
+        { 0.35f, 0.30f, 0.40f, 0.25f, 0.50f, 0.60f, 0.15f, static_cast<float>(dt), 1800.0f, 2 }, // All-min params
+        { 0.35f, 0.30f, 0.40f, 0.25f, 0.50f, 0.60f, 0.15f, static_cast<float>(dt), 3600.0f, 2 }  // All-max params
     };
     const double dryTimes[5] = { 0.0, dt, 10.0, 1800.0, 3600.0 };
     WorkshopSceneFrame dryFrame{};
-    bool dryUsesStft = slot.usesStftStems;
+    bool dryUsesStftStereo = slot.usesStftStereo;
 
     for (int b = 0; b < 5; ++b) {
         const auto& pv = (b == 3) ? minParams : ((b == 4) ? maxParams : defParams);
@@ -1186,51 +1211,91 @@ WorkshopCompileResult compileWorkshopScriptIntoSlot(WorkshopVmSlot& slot,
             destroyWorkshopSlotVm(slot);
             return res;
         }
-        dryUsesStft = dryUsesStft || slot.usesStftStems;
+        dryUsesStftStereo = dryUsesStftStereo || slot.usesStftStereo;
     }
 
-    // Case-insensitive scan of comment-stripped code for any STFT stem alias in conditional branches
-    auto codeHasStftHint = [&](const std::string& code) {
-        std::string low;
-        low.reserve(code.size());
+    // Pass 1B: Fresh VM dry-run for native 5.1/7.1 (channels = 6/8) so surround branches are validated
+    // from cold-start state without pushing frame counters past 5 (preserves RT circuit-breaker tests!).
+    if (!buildFreshSandboxState(slot, res.cleanCode, res)) {
+        destroyWorkshopSlotVm(slot);
+        return res;
+    }
+    const WorkshopMeterSnapshot drySurrMeters[4] = {
+        { 0.40f, 0.45f, 0.35f, 0.60f, 0.45f, 0.35f, 0.50f, static_cast<float>(dt), 0.0f, 6 }, // Native 5.1 default
+        { 0.0f,  0.0f,  0.0f,  0.0f,  0.0f,  0.0f,  0.0f,  static_cast<float>(dt), static_cast<float>(dt), 8 }, // Native 7.1 silence
+        { 0.35f, 0.30f, 0.40f, 0.25f, 0.50f, 0.60f, 0.15f, static_cast<float>(dt), 10.0f, 8 }, // Native 7.1 min
+        { 0.35f, 0.30f, 0.40f, 0.25f, 0.50f, 0.60f, 0.15f, static_cast<float>(dt), 20.0f, 8 }  // Native 7.1 max
+    };
+    const double drySurrTimes[4] = { 0.0, dt, 10.0, 20.0 };
+    bool dryUsesStftSurround = slot.usesStftSurround;
+    for (int b = 0; b < 4; ++b) {
+        const auto& pv = (b == 2) ? minParams : ((b == 3) ? maxParams : defParams);
+        if (!evalSlotInternal(slot, drySurrTimes[b], dt, drySurrMeters[b], pv, dryFrame, false)) {
+            res.ok = false;
+            res.errorMsg = slot.lastError[0] ? std::string(slot.lastError) : "脚本多声道预检失败";
+            res.errorLine = parseLuaErrorLine(res.errorMsg);
+            destroyWorkshopSlotVm(slot);
+            return res;
+        }
+        dryUsesStftSurround = dryUsesStftSurround || slot.usesStftSurround;
+    }
+
+    // Case-insensitive scan of comment-stripped code for STFT stem hints in conditional branches
+    std::string lowCode;
+    lowCode.reserve(res.cleanCode.size());
+    {
         size_t pos = 0;
-        while (pos < code.size()) {
-            size_t nl = code.find('\n', pos);
-            if (nl == std::string::npos) nl = code.size();
-            std::string_view line(code.data() + pos, nl - pos);
+        while (pos < res.cleanCode.size()) {
+            size_t nl = res.cleanCode.find('\n', pos);
+            if (nl == std::string::npos) nl = res.cleanCode.size();
+            std::string_view line(res.cleanCode.data() + pos, nl - pos);
             const size_t cmt = line.find("--");
             if (cmt != std::string_view::npos) line = line.substr(0, cmt);
             for (unsigned char c : line) {
-                low.push_back(static_cast<char>((c >= 'A' && c <= 'Z') ? (c - 'A' + 'a') : c));
+                lowCode.push_back(static_cast<char>((c >= 'A' && c <= 'Z') ? (c - 'A' + 'a') : c));
             }
-            low.push_back('\n');
+            lowCode.push_back('\n');
             pos = nl + 1;
         }
-        static constexpr const char* kHints[] = {
-            "\"c\"", "'c'", "\"vocal", "'vocal", "\"voice", "'voice", "\"center", "'center", "\"centre", "'centre",
-            "\"sidel", "'sidel", "\"sider", "'sider", "\"side_l", "'side_l", "\"side_r", "'side_r",
-            "\"sl\"", "'sl'", "\"sr\"", "'sr'", "\"diff", "'diff", "\"ambien", "'ambien"
-        };
-        for (const char* h : kHints) {
-            if (low.find(h) != std::string::npos) return true;
+    }
+    auto hasAnyHint = [&](const char* const* hints, size_t n) {
+        for (size_t i = 0; i < n; ++i) {
+            if (lowCode.find(hints[i]) != std::string::npos) return true;
         }
         return false;
     };
-    const bool finalUsesStft = dryUsesStft || codeHasStftHint(res.cleanCode);
+    static constexpr const char* kPlayAStftHints[] = {
+        "\"c\"", "'c'", "\"vocal", "'vocal", "\"voice", "'voice", "\"center", "'center", "\"centre", "'centre",
+        "\"sidel", "'sidel", "\"sider", "'sider", "\"side_l", "'side_l", "\"side_r", "'side_r",
+        "\"diff", "'diff", "\"ambien", "'ambien"
+    };
+    static constexpr const char* kStereoFallbackStftHints[] = {
+        "\"fc\"", "'fc'", "\"sl\"", "'sl'", "\"sr\"", "'sr'", "\"rl\"", "'rl'", "\"rr\"", "'rr'",
+        "\"bl\"", "'bl'", "\"br\"", "'br'"
+    };
+    const bool checksChannels = (lowCode.find("channels") != std::string::npos);
+    const bool finalUsesStftStereo = dryUsesStftStereo ||
+                                     hasAnyHint(kPlayAStftHints, std::size(kPlayAStftHints)) ||
+                                     hasAnyHint(kStereoFallbackStftHints, std::size(kStereoFallbackStftHints));
+    // In native 5.1/7.1 mode, discrete FL..SR never need STFT; if the script branches on meter.channels,
+    // trust Pass 1B + runtime latch so 7.1 branches keep 0 ms algorithmic latency!
+    const bool finalUsesStftSurround = dryUsesStftSurround ||
+                                       (!checksChannels && hasAnyHint(kPlayAStftHints, std::size(kPlayAStftHints)));
 
     // Pass 2: Rebuild a 100% pristine VM so dry-run (especially t=3600) never pollutes user local state!
     if (!buildFreshSandboxState(slot, res.cleanCode, res)) {
         destroyWorkshopSlotVm(slot);
         return res;
     }
-    slot.usesStftStems = finalUsesStft;
+    slot.usesStftStereo   = finalUsesStftStereo;
+    slot.usesStftSurround = finalUsesStftSurround;
 
     // Collect metadata & freeze generational GC before hand-off to RT audio thread
     res.params.clear();
     for (uint32_t i = 0; i < slot.paramCount; ++i) {
         res.params.push_back(slot.paramSpecs[i]);
     }
-    res.usesStftStems = slot.usesStftStems;
+    res.usesStftStems = slot.usesStftStereo;
 
     lua_gc(slot.L, LUA_GCCOLLECT, 0);
     lua_gc(slot.L, LUA_GCCOLLECT, 0);

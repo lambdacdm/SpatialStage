@@ -36,6 +36,35 @@ constexpr float kWorkshopRoomTrimDb[3] = {
    -2.08f   // Reverberant
 };
 
+// Exact native 7.1 OBR vs Workshop room trim parity (+1.62 dB across all 3 rooms, 10^(1.62/20))
+constexpr float kNativeHeadphoneCalGain = 1.205036f;
+
+// Map WorkshopSource to its resolved physical ring index [0..17] (handles graceful 2.0 stereo fallback!)
+// In 2.0 stereo fallback, RL/RR map to DiffL/DiffR (never duplicating SideL/SideR!) to prevent comb filtering.
+inline int resolveWorkshopRingCh(WorkshopSource s, bool hasNativeSurround) noexcept {
+    switch (s) {
+        case WorkshopSource::L:         return 0;
+        case WorkshopSource::R:         return 1;
+        case WorkshopSource::Mono:      return 2;
+        case WorkshopSource::SideMono:  return 3;
+        case WorkshopSource::Bass:      return 4;
+        case WorkshopSource::C:         return 5;
+        case WorkshopSource::SideL:     return 6;
+        case WorkshopSource::SideR:     return 7;
+        case WorkshopSource::DiffL:     return 8;
+        case WorkshopSource::DiffR:     return 9;
+        case WorkshopSource::NativeFL:  return hasNativeSurround ? 10 : 0;
+        case WorkshopSource::NativeFR:  return hasNativeSurround ? 11 : 1;
+        case WorkshopSource::NativeFC:  return hasNativeSurround ? 12 : 5;
+        case WorkshopSource::NativeLFE: return hasNativeSurround ? 13 : 4;
+        case WorkshopSource::NativeRL:  return hasNativeSurround ? 14 : 8;
+        case WorkshopSource::NativeRR:  return hasNativeSurround ? 15 : 9;
+        case WorkshopSource::NativeSL:  return hasNativeSurround ? 16 : 6;
+        case WorkshopSource::NativeSR:  return hasNativeSurround ? 17 : 7;
+        default:                        return 0;
+    }
+}
+
 }  // namespace
 
 // =============================================================================
@@ -256,24 +285,28 @@ void WorkshopEngine::resetStft() noexcept {
     stftWasActive_ = false;
 }
 
-void WorkshopEngine::resetDspStateOnly() noexcept {
+void WorkshopEngine::resetDspStateOnly(bool nativeSurround) noexcept {
     resetStft();
     wsLr4_.reset();
     bassLp4_.reset();
     meterDet_.reset();
-    for (int c = 0; c < kNumRingCh; ++c) {
-        std::fill(ring_[static_cast<size_t>(c)].begin(), ring_[static_cast<size_t>(c)].end(), 0.0f);
-    }
+    bassBypassMix_ = 1.0f;
+    bassBypassInited_ = false;
+    lastBassDelaySamp_ = 0;
+    // O(1) logical ring reset (avoids 9-18 MB RT memset stall at 96/192 kHz!)
     ringWrite_ = 0;
+    ringValidSamples_ = 0;
     banks_[0].reset();
     banks_[1].reset();
     xfadeSamplesLeft_ = 0;
     std::memset(radarSmooth_, 0, sizeof(radarSmooth_));
-    // Preserve active slot's STFT requirement across Workshop OFF->ON toggle & headphone hot-plug!
+    // Preserve active slot's mode-aware STFT requirement across OFF->ON toggles & 2.0 <-> 7.1 flips!
     if (slots_ && rtSlot_ >= 0) {
-        const bool u = (*slots_)[static_cast<size_t>(rtSlot_)].usesStftStems;
+        const auto& sl = (*slots_)[static_cast<size_t>(rtSlot_)];
+        const bool u = nativeSurround ? sl.usesStftSurround : sl.usesStftStereo;
         banks_[static_cast<size_t>(activeBank_)].usesStft = u;
-        activeUsesStft_.store(u, std::memory_order_relaxed);
+        activeUsesStftStereo_.store(sl.usesStftStereo, std::memory_order_relaxed);
+        activeUsesStftSurround_.store(sl.usesStftSurround, std::memory_order_relaxed);
     }
 }
 
@@ -529,19 +562,37 @@ void WorkshopEngine::updateBankTargets(DspBank& bank,
                                        const WorkshopSceneFrame& frame,
                                        RoomProfile activeRoom,
                                        float dirGainMatch,
+                                       bool hasNativeSurround,
+                                       bool isHomeTheater,
+                                       bool snapNonStftDelay,
                                        bool /*isReusingFrozenFrame*/) noexcept {
-    // 1. Multi-object soft energy guard (never alters normal 1..6 partitioned-stem scripts!)
-    float stemStack[static_cast<size_t>(WorkshopSource::Count)] = {};
-    float totalSq = 0.0f;
+    // 1. Multi-object soft energy guard:
+    //    - Bucket per-stem stack by resolved physical ring channel (catches duplicate stacking in 2.0 fallback & 7.1!)
+    //    - Weight 8 discrete orthogonal native 5.1/7.1 channels by 0.25 (8 * 0.25 = 2.0 <= 2.5 -> exact 1.0x unity, no false limited!)
+    float stemStack[kNumRingCh] = {};
+    float stereoTotalSq = 0.0f;
+    float nativeTotalSq = 0.0f;
     for (uint32_t m = 0; m < frame.objectCount; ++m) {
         const auto& cmd = frame.objects[m];
         const float g2 = cmd.gain * cmd.gain;
-        stemStack[static_cast<size_t>(cmd.source)] += g2;
-        totalSq += g2;
+        if (cmd.source == WorkshopSource::Diff) {
+            stemStack[8] += 0.5f * g2;
+            stemStack[9] += 0.5f * g2;
+            stereoTotalSq += g2;
+        } else {
+            const int rch = resolveWorkshopRingCh(cmd.source, hasNativeSurround);
+            stemStack[rch] += g2;
+            if (hasNativeSurround && workshopSourceIsNativeMultich(cmd.source)) {
+                nativeTotalSq += g2;
+            } else {
+                stereoTotalSq += g2;
+            }
+        }
     }
     float maxStack = 0.0f;
     for (float v : stemStack) maxStack = std::max(maxStack, v);
-    const float effectiveStack = std::max(maxStack, 0.5f * totalSq);
+    const float weightedTotal = 0.5f * stereoTotalSq + 0.25f * nativeTotalSq;
+    const float effectiveStack = std::max(maxStack, weightedTotal);
     const float tgtGuard = (effectiveStack > 2.5f)
         ? std::sqrt(2.5f / (2.5f + 0.5f * (effectiveStack - 2.5f)))
         : 1.0f;
@@ -580,6 +631,7 @@ void WorkshopEngine::updateBankTargets(DspBank& bank,
         }
         if (!voiceClaimed[v]) {
             vc.fadingOut = true;
+            vc.tgtLfeGain = 0.0f;
             for (int q = 0; q < kNumSH; ++q) {
                 vc.tgtShAmb[q] = 0.0f;
                 vc.tgtShDir[q] = 0.0f;
@@ -613,12 +665,18 @@ void WorkshopEngine::updateBankTargets(DspBank& bank,
         float shUnit[kNumSH];
         WideStage3OAUpmixer::computeFullSH3(azRad, elRad, shUnit);
 
-        const float effGain = cmd.gain * energyScale;
-        const float rm = (activeRoom == RoomProfile::Direct) ? 0.0f : std::clamp(cmd.room, 0.0f, 1.0f);
-        const float wAmb = effGain * rm;
-        const float wDir = effGain * (1.0f - rm) * ((activeRoom == RoomProfile::Direct) ? 1.0f : dirGainMatch);
+        // Exact +1.62 dB parity on Headphone Play-B native sources; 1.0x unity on Home Theater & Play-A
+        const float nativeCal = (!isHomeTheater && hasNativeSurround && workshopSourceIsNativeMultich(cmd.source))
+            ? kNativeHeadphoneCalGain : 1.0f;
+        const float effGain = cmd.gain * energyScale * nativeCal;
+        const bool routeToHtLfe = (isHomeTheater && hasNativeSurround && cmd.source == WorkshopSource::NativeLFE);
 
-        const float baseOff = workshopSourceNeedsStft(cmd.source) ? 0.0f : baseStftDelay;
+        const float rm = (activeRoom == RoomProfile::Direct) ? 0.0f : std::clamp(cmd.room, 0.0f, 1.0f);
+        const float wAmb = routeToHtLfe ? 0.0f : (effGain * rm);
+        const float wDir = routeToHtLfe ? 0.0f : (effGain * (1.0f - rm) * ((activeRoom == RoomProfile::Direct) ? 1.0f : dirGainMatch));
+
+        const bool srcIsStft = workshopSourceNeedsStft(cmd.source, hasNativeSurround);
+        const float baseOff = srcIsStft ? 0.0f : baseStftDelay;
         const float tgtDel = std::clamp(baseOff + cmd.delayMs * 0.001f * fs, 0.0f, maxAllowedDelay);
 
         const float diffTheta = 0.78539816f * (1.0f - std::sin(azRad));
@@ -636,11 +694,14 @@ void WorkshopEngine::updateBankTargets(DspBank& bank,
             vc.tgtDelaySamples = tgtDel;
             vc.curDiffCos = dCos;
             vc.curDiffSin = dSin;
-            // curSh starts at 0 -> smooth 1-block linear fade-in!
+            // curSh & curLfeGain start at 0 -> smooth 1-block linear fade-in!
         } else {
             vc.slotIdx = static_cast<int>(m);
             vc.optId = cmd.id;
             vc.tgtDelaySamples = tgtDel;
+            if (snapNonStftDelay && !srcIsStft) {
+                vc.curDelaySamples = tgtDel; // Avoid 75 ms Doppler pitch-drop if STFT activates mid-stream
+            }
             vc.curDiffCos = dCos;
             vc.curDiffSin = dSin;
         }
@@ -649,6 +710,7 @@ void WorkshopEngine::updateBankTargets(DspBank& bank,
         vc.useHpf  = (cmd.hpfHz > 20.5f);
         vc.curLpfG = vc.useLpf ? tptGFromHz(cmd.lpfHz, fs) : 1.0f;
         vc.curHpfG = vc.useHpf ? tptGFromHz(cmd.hpfHz, fs) : 0.0f;
+        vc.tgtLfeGain = routeToHtLfe ? effGain : 0.0f;
 
         for (int q = 0; q < kNumSH; ++q) {
             vc.tgtShAmb[q] = shUnit[q] * wAmb;
@@ -659,8 +721,11 @@ void WorkshopEngine::updateBankTargets(DspBank& bank,
 
 bool WorkshopEngine::renderBankToSH(DspBank& bank,
                                     int ringWriteAtBlockStart,
+                                    int ringValidAtBlockStart,
+                                    bool hasNativeSurround,
                                     float* const* shAmb,
                                     float* const* shDir,
+                                    float* outHtLfe,
                                     bool accumulate,
                                     bool applyXfade,
                                     bool isFadeIn,
@@ -670,12 +735,16 @@ bool WorkshopEngine::renderBankToSH(DspBank& bank,
             std::memset(shAmb[q], 0, sizeof(float) * kBlockSize);
             std::memset(shDir[q], 0, sizeof(float) * kBlockSize);
         }
+        if (outHtLfe) {
+            std::memset(outHtLfe, 0, sizeof(float) * kBlockSize);
+        }
     }
     bool wroteAnyDir = false;
 
     constexpr float kInvBlock = 1.0f / static_cast<float>(kBlockSize);
     const float aDel = delaySmoothAlpha_;
     const int mask = ringMask_;
+    const bool ringFull = (ringValidAtBlockStart >= ringCap_);
     const float invXfade = 1.0f / static_cast<float>(std::max(1, xfadeTotalSamples_));
 
     float xfadeEnv[kBlockSize];
@@ -692,11 +761,18 @@ bool WorkshopEngine::renderBankToSH(DspBank& bank,
         }
     }
 
-    auto readRingFrac = [&](const float* buf, int writePos, float delaySamp) noexcept -> float {
+    auto readRingFracFast = [&](const float* buf, int writePos, float delaySamp) noexcept -> float {
         const int dInt = static_cast<int>(delaySamp);
         const float frac = delaySamp - static_cast<float>(dInt);
         const float s0 = buf[(writePos - dInt) & mask];
         const float s1 = buf[(writePos - dInt - 1) & mask];
+        return s0 + frac * (s1 - s0);
+    };
+    auto readRingFracGuarded = [&](const float* buf, int writePos, float delaySamp, int avail) noexcept -> float {
+        const int dInt = static_cast<int>(delaySamp);
+        const float frac = delaySamp - static_cast<float>(dInt);
+        const float s0 = (dInt <= avail) ? buf[(writePos - dInt) & mask] : 0.0f;
+        const float s1 = (dInt + 1 <= avail) ? buf[(writePos - dInt - 1) & mask] : 0.0f;
         return s0 + frac * (s1 - s0);
     };
 
@@ -713,20 +789,7 @@ bool WorkshopEngine::renderBankToSH(DspBank& bank,
             srcA = ring_[8].data(); // DiffL
             srcB = ring_[9].data(); // DiffR
         } else {
-            int chIdx = 0;
-            switch (vc.source) {
-                case WorkshopSource::L:        chIdx = 0; break;
-                case WorkshopSource::R:        chIdx = 1; break;
-                case WorkshopSource::Mono:     chIdx = 2; break;
-                case WorkshopSource::SideMono: chIdx = 3; break;
-                case WorkshopSource::Bass:     chIdx = 4; break;
-                case WorkshopSource::C:        chIdx = 5; break;
-                case WorkshopSource::SideL:    chIdx = 6; break;
-                case WorkshopSource::SideR:    chIdx = 7; break;
-                case WorkshopSource::DiffL:    chIdx = 8; break;
-                case WorkshopSource::DiffR:    chIdx = 9; break;
-                default:                       chIdx = 0; break;
-            }
+            const int chIdx = resolveWorkshopRingCh(vc.source, hasNativeSurround);
             srcA = ring_[static_cast<size_t>(chIdx)].data();
         }
 
@@ -739,29 +802,64 @@ bool WorkshopEngine::renderBankToSH(DspBank& bank,
         float curDel = vc.curDelaySamples;
         const float tgtDel = vc.tgtDelaySamples;
 
-        for (int i = 0; i < kBlockSize; ++i) {
-            curDel += aDel * (tgtDel - curDel);
-            const int wp = (ringWriteAtBlockStart + i) & mask;
-            float x = isDiff
-                ? (dCos * readRingFrac(srcA, wp, curDel) + dSin * readRingFrac(srcB, wp, curDel))
-                : readRingFrac(srcA, wp, curDel);
+        if (ringFull) {
+            for (int i = 0; i < kBlockSize; ++i) {
+                curDel += aDel * (tgtDel - curDel);
+                const int wp = (ringWriteAtBlockStart + i) & mask;
+                float x = isDiff
+                    ? (dCos * readRingFracFast(srcA, wp, curDel) + dSin * readRingFracFast(srcB, wp, curDel))
+                    : readRingFracFast(srcA, wp, curDel);
 
-            if (useHpf) {
-                float lp, hp;
-                vc.hpf.tick(x, gHpf, lp, hp);
-                x = hp;
+                if (useHpf) {
+                    float lp, hp;
+                    vc.hpf.tick(x, gHpf, lp, hp);
+                    x = hp;
+                }
+                if (useLpf) {
+                    float lp, hp;
+                    vc.lpf.tick(x, gLpf, lp, hp);
+                    x = lp;
+                }
+                if (applyXfade) x *= xfadeEnv[i];
+                voiceBuf[i] = x;
             }
-            if (useLpf) {
-                float lp, hp;
-                vc.lpf.tick(x, gLpf, lp, hp);
-                x = lp;
+        } else {
+            for (int i = 0; i < kBlockSize; ++i) {
+                curDel += aDel * (tgtDel - curDel);
+                const int wp = (ringWriteAtBlockStart + i) & mask;
+                const int avail = ringValidAtBlockStart + i;
+                float x = isDiff
+                    ? (dCos * readRingFracGuarded(srcA, wp, curDel, avail) + dSin * readRingFracGuarded(srcB, wp, curDel, avail))
+                    : readRingFracGuarded(srcA, wp, curDel, avail);
+
+                if (useHpf) {
+                    float lp, hp;
+                    vc.hpf.tick(x, gHpf, lp, hp);
+                    x = hp;
+                }
+                if (useLpf) {
+                    float lp, hp;
+                    vc.lpf.tick(x, gLpf, lp, hp);
+                    x = lp;
+                }
+                if (applyXfade) x *= xfadeEnv[i];
+                voiceBuf[i] = x;
             }
-            if (applyXfade) x *= xfadeEnv[i];
-            voiceBuf[i] = x;
         }
         vc.curDelaySamples = curDel;
 
-        // 2. Accumulate into 16-ch shAmb & shDir with per-sample linear SH weight interpolation
+        // 2a. Optional Home Theater physical subwoofer discrete LFE feed
+        if (outHtLfe && (std::abs(vc.curLfeGain) > 1e-7f || std::abs(vc.tgtLfeGain) > 1e-7f)) {
+            const float step = (vc.tgtLfeGain - vc.curLfeGain) * kInvBlock;
+            float w = vc.curLfeGain;
+            for (int i = 0; i < kBlockSize; ++i) {
+                outHtLfe[i] += voiceBuf[i] * w;
+                w += step;
+            }
+        }
+        vc.curLfeGain = vc.tgtLfeGain;
+
+        // 2b. Accumulate into 16-ch shAmb & shDir with per-sample linear SH weight interpolation
         for (int q = 0; q < kNumSH; ++q) {
             const float a0 = vc.curShAmb[q];
             const float a1 = vc.tgtShAmb[q];
@@ -808,7 +906,17 @@ void WorkshopEngine::processBlock(const float* inL, const float* inR,
                                   float* outRadar32,
                                   BlockOutputInfo& outInfo,
                                   const Obr3OAPool& obrPool,
-                                  bool includeObrBassDelay) noexcept {
+                                  bool includeObrBassDelay,
+                                  const std::array<float, kMaxWorkshopObjects>* orbAzOffsetDeg,
+                                  const std::array<float, kMaxWorkshopObjects>* orbElOffsetDeg,
+                                  const std::array<float, kMaxWorkshopObjects>* orbGainMul,
+                                  const float* const* nativeCh,
+                                  int nativeChCount,
+                                  bool nativeIs51,
+                                  float* outHtLfe) noexcept {
+    const bool hasNative = (nativeCh != nullptr && nativeChCount >= 6);
+    const bool isHomeTheater = (outHtLfe != nullptr);
+
     // 1. Wait-free pickup of any newly compiled Lua VM slot
     const int nextSlot = pendingSlot_.exchange(-1, std::memory_order_acq_rel);
     if (nextSlot >= 0 && slots_) {
@@ -818,21 +926,25 @@ void WorkshopEngine::processBlock(const float* inL, const float* inR,
         }
         slots[static_cast<size_t>(nextSlot)].state.store(WorkshopSlotState::RtOwned, std::memory_order_relaxed);
         rtSlot_ = nextSlot;
-        activeUsesStft_.store(slots[static_cast<size_t>(rtSlot_)].usesStftStems, std::memory_order_relaxed);
+        const auto& sl = slots[static_cast<size_t>(rtSlot_)];
+        activeUsesStftStereo_.store(sl.usesStftStereo, std::memory_order_relaxed);
+        activeUsesStftSurround_.store(sl.usesStftSurround, std::memory_order_relaxed);
 
         // Flip DSP bank for 15 ms equal-power crossfade! Outgoing bank stays intact with frozen lastFrame.
         activeBank_ ^= 1;
         banks_[static_cast<size_t>(activeBank_)].reset();
-        banks_[static_cast<size_t>(activeBank_)].usesStft = slots[static_cast<size_t>(rtSlot_)].usesStftStems;
+        banks_[static_cast<size_t>(activeBank_)].usesStft = hasNative ? sl.usesStftSurround : sl.usesStftStereo;
         xfadeSamplesLeft_ = xfadeTotalSamples_;
     }
 
     const double dtSec = static_cast<double>(kBlockSize) / static_cast<double>(sampleRate_);
-    const WorkshopMeterSnapshot meterSnap = meterDet_.process(inL, inR, kBlockSize, static_cast<float>(dtSec));
+    WorkshopMeterSnapshot meterSnap = meterDet_.process(inL, inR, kBlockSize, static_cast<float>(dtSec));
+    meterSnap.channels = hasNative ? (nativeIs51 ? 6 : 8) : 2;
 
     // 2. Evaluate active Lua VM once (strictly <= 1500 instructions, ~2-12 us)
     float evalUs = 0.0f;
     bool slotFaulted = false;
+    bool snapNonStftDelay = false;
     const char* faultMsg = "";
     if (slots_ && rtSlot_ >= 0) {
         WorkshopVmSlot& slot = (*slots_)[static_cast<size_t>(rtSlot_)];
@@ -849,10 +961,13 @@ void WorkshopEngine::processBlock(const float* inL, const float* inR,
         }
         slotFaulted = slot.faulted;
         faultMsg = slot.lastError;
-        // Re-sync runtime conditional STFT activation if script dynamically toggled into C/SideL/SideR/Diff
-        if (slot.usesStftStems && !banks_[static_cast<size_t>(activeBank_)].usesStft) {
+        // Re-sync runtime conditional STFT activation per channel plane
+        const bool slotNeedsStft = hasNative ? slot.usesStftSurround : slot.usesStftStereo;
+        if (slotNeedsStft && !banks_[static_cast<size_t>(activeBank_)].usesStft) {
             banks_[static_cast<size_t>(activeBank_)].usesStft = true;
-            activeUsesStft_.store(true, std::memory_order_relaxed);
+            snapNonStftDelay = true;
+            if (hasNative) activeUsesStftSurround_.store(true, std::memory_order_relaxed);
+            else           activeUsesStftStereo_.store(true, std::memory_order_relaxed);
         }
     } else {
         // Defensive fallback if no script has been published yet: clean virtual stereo +-30 deg
@@ -864,44 +979,112 @@ void WorkshopEngine::processBlock(const float* inL, const float* inR,
         banks_[static_cast<size_t>(activeBank_)].lastFrame = liveFrame_;
     }
 
-    const WorkshopSceneFrame& curFrame = banks_[static_cast<size_t>(activeBank_)].lastFrame;
+    const WorkshopSceneFrame& rawFrame = banks_[static_cast<size_t>(activeBank_)].lastFrame;
 
-    // 3. Smart bassBypass inference (if script did NOT explicitly call out.bassBypass(...))
+    // Apply lock-free interactive 3D dome orb offsets onto a stack copy (never mutates lastFrame!)
+    WorkshopSceneFrame effFrame = rawFrame;
+    if (orbAzOffsetDeg || orbElOffsetDeg || orbGainMul) {
+        const uint32_t objN = std::min<uint32_t>(effFrame.objectCount, static_cast<uint32_t>(kMaxWorkshopObjects));
+        for (uint32_t m = 0; m < objN; ++m) {
+            auto& obj = effFrame.objects[m];
+            if (orbAzOffsetDeg) {
+                const float dAz = (*orbAzOffsetDeg)[m];
+                if (std::isfinite(dAz) && dAz != 0.0f) {
+                    obj.azDeg = std::remainder(obj.azDeg + dAz, 360.0f);
+                }
+            }
+            if (orbElOffsetDeg) {
+                const float dEl = (*orbElOffsetDeg)[m];
+                if (std::isfinite(dEl) && dEl != 0.0f) {
+                    obj.elDeg = std::clamp(obj.elDeg + dEl, -90.0f, 90.0f);
+                }
+            }
+            if (orbGainMul) {
+                const float gMul = (*orbGainMul)[m];
+                if (std::isfinite(gMul) && gMul != 1.0f) {
+                    obj.gain = std::clamp(obj.gain * std::clamp(gMul, 0.0f, 2.0f), 0.0f, 2.0f);
+                }
+            }
+        }
+    }
+
+    // 3. Smart bassBypass inference (never infer from instantaneous azDeg, and ALWAYS disable for discrete
+    //    native 5.1/7.1 Play-B sources to prevent +6..9 dB double bass!).
+    bool anyUsesNativeSrc = false;
+    bool anyUsesBass      = false;
+    bool allHaveHpf       = (effFrame.objectCount > 0);
+    for (uint32_t m = 0; m < effFrame.objectCount; ++m) {
+        const auto& c = effFrame.objects[m];
+        if (workshopSourceIsNativeMultich(c.source)) anyUsesNativeSrc = true;
+        if (c.source == WorkshopSource::Bass || c.source == WorkshopSource::NativeLFE) anyUsesBass = true;
+        if (c.hpfHz < 80.0f) allHaveHpf = false;
+    }
     bool useBassBypass = true;
-    if (curFrame.hasExplicitBassBypass) {
-        useBassBypass = curFrame.bassBypass;
-    } else if (curFrame.objectCount > 0) {
-        bool anyUsesBass = false;
-        bool allHaveHpf  = true;
-        bool allLeft     = true;
-        bool allRight    = true;
-        for (uint32_t m = 0; m < curFrame.objectCount; ++m) {
-            const auto& c = curFrame.objects[m];
-            if (c.source == WorkshopSource::Bass) anyUsesBass = true;
-            if (c.hpfHz < 80.0f) allHaveHpf = false;
-            if (c.azDeg <= 15.0f)  allLeft  = false;
-            if (c.azDeg >= -15.0f) allRight = false;
-        }
-        if (anyUsesBass || allHaveHpf || allLeft || allRight) {
-            useBassBypass = false;
-        }
+    if (hasNative && anyUsesNativeSrc) {
+        useBassBypass = false;
+    } else if (effFrame.hasExplicitBassBypass) {
+        useBassBypass = effFrame.bassBypass;
+    } else if (effFrame.objectCount > 0 && (anyUsesBass || allHaveHpf)) {
+        useBassBypass = false;
     }
 
     const bool needStft = banks_[static_cast<size_t>(activeBank_)].usesStft ||
                           (xfadeSamplesLeft_ > 0 && banks_[static_cast<size_t>(activeBank_ ^ 1)].usesStft);
     const int activeStftLat = banks_[static_cast<size_t>(activeBank_)].usesStft ? stftLatency_ : 0;
 
-    // 4. LR4 80 Hz split (for optional phase-aligned <80 Hz stereo bypass; Home Theater skips OBR delay!)
-    const int bassDelaySamp = activeStftLat + (includeObrBassDelay ? obrPool.measuredLowFreqDelay() : 0);
+    // 4. LR4 80 Hz split + clickless 15 ms crossfade whenever bassBypass changes dynamically!
+    const int desiredBassDelay = activeStftLat + (includeObrBassDelay ? obrPool.measuredLowFreqDelay() : 0);
+    const float targetBypass = useBassBypass ? 1.0f : 0.0f;
+    if (!bassBypassInited_) {
+        bassBypassMix_ = targetBypass;
+        bassBypassInited_ = true;
+        lastBassDelaySamp_ = desiredBassDelay;
+    }
+    // Hold bass delay tap steady while ramping bassBypass OFF (prevents 960-sample read-pointer click mid-fade!)
+    const int bassDelaySamp = (targetBypass == 0.0f && bassBypassMix_ > 0.0f) ? lastBassDelaySamp_ : desiredBassDelay;
+    if (targetBypass > 0.0f || bassBypassMix_ <= 0.0f) {
+        lastBassDelaySamp_ = desiredBassDelay;
+    }
     wsLr4_.processSplit(inL, inR, hiL_.data(), hiR_.data(), loL_.data(), loR_.data(),
                         kBlockSize, bassDelaySamp);
 
-    // When bassBypass is enabled, feed high-passed stereo (>80 Hz) into spatial stems to avoid double bass!
-    // When bassBypass is disabled, feed full-range stereo into spatial stems (so vintage radio / moving bass works fully).
-    const float* feedL = useBassBypass ? hiL_.data() : inL;
-    const float* feedR = useBassBypass ? hiR_.data() : inR;
+    const float stepBypass = 1.0f / static_cast<float>(std::max(64, xfadeTotalSamples_));
+    bool anyBassBypassOut = false;
+    const float* feedL = nullptr;
+    const float* feedR = nullptr;
 
-    // 5. Run 5-stem STFT extractor ONLY when needed (0 FFT CPU for pure L/R/Mono scripts!)
+    if (bassBypassMix_ == targetBypass) {
+        feedL = useBassBypass ? hiL_.data() : inL;
+        feedR = useBassBypass ? hiR_.data() : inR;
+        anyBassBypassOut = useBassBypass;
+        if (outLoDelL && outLoDelR) {
+            if (useBassBypass) {
+                std::memcpy(outLoDelL, loL_.data(), sizeof(float) * kBlockSize);
+                std::memcpy(outLoDelR, loR_.data(), sizeof(float) * kBlockSize);
+            } else {
+                std::memset(outLoDelL, 0, sizeof(float) * kBlockSize);
+                std::memset(outLoDelR, 0, sizeof(float) * kBlockSize);
+            }
+        }
+    } else {
+        float m = bassBypassMix_;
+        for (int i = 0; i < kBlockSize; ++i) {
+            if (m < targetBypass) m = std::min(targetBypass, m + stepBypass);
+            else if (m > targetBypass) m = std::max(targetBypass, m - stepBypass);
+            feedL_[i] = inL[i] + m * (hiL_[i] - inL[i]);
+            feedR_[i] = inR[i] + m * (hiR_[i] - inR[i]);
+            if (outLoDelL && outLoDelR) {
+                outLoDelL[i] = loL_[i] * m;
+                outLoDelR[i] = loR_[i] * m;
+            }
+            if (m > 1e-6f) anyBassBypassOut = true;
+        }
+        bassBypassMix_ = m;
+        feedL = feedL_.data();
+        feedR = feedR_.data();
+    }
+
+    // 5. Run 5-stem STFT extractor ONLY when needed (0 FFT CPU for pure L/R/Mono & native 7.1 Play-B scripts!)
     if (needStft) {
         if (!stftWasActive_) {
             resetStft();
@@ -912,8 +1095,9 @@ void WorkshopEngine::processBlock(const float* inL, const float* inR,
         resetStft();
     }
 
-    // 6. Write all 10 source channels into shared circular delay ring
+    // 6. Write stereo/STFT channels (0..9) + layout-aware discrete 5.1/7.1 channels (10..17 when active)
     const int blockWriteStart = ringWrite_;
+    const int blockValidStart = ringValidSamples_;
     const float monoScale = 0.5f * centerScale_;
     const float cScale    = centerScale_;
     for (int i = 0; i < kBlockSize; ++i) {
@@ -940,10 +1124,41 @@ void WorkshopEngine::processBlock(const float* inL, const float* inR,
             ring_[9][static_cast<size_t>(wp)] = 0.0f;
         }
     }
+    if (hasNative) {
+        // Windows 5.1 puts surrounds in ch4/ch5 (map to SL/SR, RL/RR=0); 7.1 puts RL/RR in ch4/5 and SL/SR in ch6/7.
+        // Stored at exact 1.0x unity (never apply stereo centerScale_ to discrete NativeFC!).
+        const float* ch0 = nativeCh[0];
+        const float* ch1 = nativeCh[1];
+        const float* ch2 = nativeCh[2];
+        const float* ch3 = nativeCh[3];
+        const float* ch4 = nativeCh[4];
+        const float* ch5 = nativeCh[5];
+        const float* ch6 = (!nativeIs51 && nativeChCount > 6) ? nativeCh[6] : nullptr;
+        const float* ch7 = (!nativeIs51 && nativeChCount > 7) ? nativeCh[7] : nullptr;
+        for (int i = 0; i < kBlockSize; ++i) {
+            const int wp = (blockWriteStart + i) & ringMask_;
+            ring_[10][static_cast<size_t>(wp)] = ch0[i];
+            ring_[11][static_cast<size_t>(wp)] = ch1[i];
+            ring_[12][static_cast<size_t>(wp)] = ch2[i];
+            ring_[13][static_cast<size_t>(wp)] = ch3[i];
+            if (nativeIs51) {
+                ring_[14][static_cast<size_t>(wp)] = 0.0f;
+                ring_[15][static_cast<size_t>(wp)] = 0.0f;
+                ring_[16][static_cast<size_t>(wp)] = ch4[i];
+                ring_[17][static_cast<size_t>(wp)] = ch5[i];
+            } else {
+                ring_[14][static_cast<size_t>(wp)] = ch4[i];
+                ring_[15][static_cast<size_t>(wp)] = ch5[i];
+                ring_[16][static_cast<size_t>(wp)] = ch6 ? ch6[i] : 0.0f;
+                ring_[17][static_cast<size_t>(wp)] = ch7 ? ch7[i] : 0.0f;
+            }
+        }
+    }
     ringWrite_ = (blockWriteStart + kBlockSize) & ringMask_;
+    ringValidSamples_ = std::min(ringCap_, ringValidSamples_ + kBlockSize);
 
     // 7. Resolve active room & direct gain matching
-    const RoomProfile activeRoom = curFrame.hasExplicitRoom ? curFrame.roomProfile : fallbackRoom;
+    const RoomProfile activeRoom = effFrame.hasExplicitRoom ? effFrame.roomProfile : fallbackRoom;
     const int rIdx = std::clamp(static_cast<int>(activeRoom), 0, 2);
     const auto& rCal = obrPool.roomCal(activeRoom);
     const auto& dCal = obrPool.roomCal(RoomProfile::Direct);
@@ -953,16 +1168,18 @@ void WorkshopEngine::processBlock(const float* inL, const float* inR,
 
     // 8. Render active bank (+ outgoing bank during 15 ms script hot-swap crossfade)
     DspBank& curBank = banks_[static_cast<size_t>(activeBank_)];
-    updateBankTargets(curBank, curFrame, activeRoom, dirGainMatch, false);
+    updateBankTargets(curBank, effFrame, activeRoom, dirGainMatch, hasNative, isHomeTheater, snapNonStftDelay, false);
 
     const bool inXfade = (xfadeSamplesLeft_ > 0);
-    bool wroteDir = renderBankToSH(curBank, blockWriteStart, outShAmb, outShDir,
+    bool wroteDir = renderBankToSH(curBank, blockWriteStart, blockValidStart, hasNative,
+                                   outShAmb, outShDir, outHtLfe,
                                    /*accumulate=*/false, /*applyXfade=*/inXfade, /*isFadeIn=*/true, xfadeSamplesLeft_);
 
     if (inXfade) {
         DspBank& outBank = banks_[static_cast<size_t>(activeBank_ ^ 1)];
-        updateBankTargets(outBank, outBank.lastFrame, activeRoom, dirGainMatch, true);
-        if (renderBankToSH(outBank, blockWriteStart, outShAmb, outShDir,
+        updateBankTargets(outBank, outBank.lastFrame, activeRoom, dirGainMatch, hasNative, isHomeTheater, false, true);
+        if (renderBankToSH(outBank, blockWriteStart, blockValidStart, hasNative,
+                           outShAmb, outShDir, outHtLfe,
                            /*accumulate=*/true, /*applyXfade=*/true, /*isFadeIn=*/false, xfadeSamplesLeft_)) {
             wroteDir = true;
         }
@@ -971,17 +1188,6 @@ void WorkshopEngine::processBlock(const float* inL, const float* inR,
 
     // 9. Accurate shDir activity detection (covers active voices, fading-out voices, and hot-swap tails!)
     const bool hasDir = (activeRoom == RoomProfile::Direct) || wroteDir;
-
-    // Copy delayed <80 Hz stereo bass bypass buffers out if requested
-    if (outLoDelL && outLoDelR) {
-        if (useBassBypass) {
-            std::memcpy(outLoDelL, loL_.data(), sizeof(float) * kBlockSize);
-            std::memcpy(outLoDelR, loR_.data(), sizeof(float) * kBlockSize);
-        } else {
-            std::memset(outLoDelL, 0, sizeof(float) * kBlockSize);
-            std::memset(outLoDelR, 0, sizeof(float) * kBlockSize);
-        }
-    }
 
     // 10. Compute 32-sector 3OA max-rE polar radar for seamless UI dome integration
     if (outRadar32) {
@@ -995,23 +1201,28 @@ void WorkshopEngine::processBlock(const float* inL, const float* inR,
         }
     }
 
-    // 11. Publish lock-free UI telemetry snapshot (live 3D object coordinates + 4-band pulse meters)
+    // 11. Publish lock-free UI telemetry snapshot (live 3D object coordinates + raw script coords + 4-band meters)
     WorkshopTelemetrySnapshot tel{};
-    tel.objectCount = curFrame.objectCount;
-    for (uint32_t m = 0; m < curFrame.objectCount; ++m) {
-        const auto& c = curFrame.objects[m];
+    tel.objectCount = effFrame.objectCount;
+    for (uint32_t m = 0; m < effFrame.objectCount; ++m) {
+        const auto& c = effFrame.objects[m];
+        const auto& rc = rawFrame.objects[m];
         tel.objects[m].azDeg      = c.azDeg;
         tel.objects[m].elDeg      = c.elDeg;
+        tel.objects[m].rawAzDeg   = rc.azDeg;
+        tel.objects[m].rawElDeg   = rc.elDeg;
         tel.objects[m].gain       = c.gain;
+        tel.objects[m].source     = static_cast<uint8_t>(c.source);
         tel.objects[m].colorGroup = workshopSourceColorGroup(c.source);
         tel.objects[m].active     = 1;
     }
-    tel.meter      = meterSnap;
-    tel.activeRoom = activeRoom;
-    tel.faulted    = slotFaulted;
-    tel.limited    = curFrame.objectsTruncated || (curBank.smoothEnergyGuard < 0.98f);
-    tel.usesStft   = curBank.usesStft;
-    tel.evalTimeUs = evalUs;
+    tel.meter         = meterSnap;
+    tel.activeRoom    = activeRoom;
+    tel.faulted       = slotFaulted;
+    tel.limited       = effFrame.objectsTruncated || (curBank.smoothEnergyGuard < 0.98f);
+    tel.usesStft      = curBank.usesStft;
+    tel.inputChannels = static_cast<uint8_t>(meterSnap.channels);
+    tel.evalTimeUs    = evalUs;
     if (slotFaulted && faultMsg && *faultMsg) {
         std::strncpy(tel.faultMsg, faultMsg, sizeof(tel.faultMsg) - 1);
         tel.faultMsg[sizeof(tel.faultMsg) - 1] = '\0';
@@ -1020,7 +1231,7 @@ void WorkshopEngine::processBlock(const float* inL, const float* inR,
 
     // 12. Fill output info
     outInfo.activeRoom        = activeRoom;
-    outInfo.useBassBypass     = useBassBypass;
+    outInfo.useBassBypass     = anyBassBypassOut;
     outInfo.hasDirectSignal   = hasDir;
     outInfo.roomTrimDb        = kWorkshopRoomTrimDb[rIdx];
     outInfo.dirGainMatch      = dirGainMatch;

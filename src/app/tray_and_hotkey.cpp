@@ -115,11 +115,12 @@ void TrayAndHotkey::showContextMenu(HWND hwnd, bool spatialEnabled, int activeSc
                 isGreenMode ? L"当前信号：原生 5.1/7.1 多声道" : L"当前信号：立体声 2.0 虚拟环绕");
 
     struct TraySceneItem { UINT cmd; int id; const wchar_t* label; };
-    const TraySceneItem scenes[4] = {
+    const TraySceneItem scenes[5] = {
         { kTrayCmdScene0, 0, L"场景：音乐" },
         { kTrayCmdScene1, 1, L"场景：电影" },
         { kTrayCmdScene2, 2, L"场景：游戏" },
-        { kTrayCmdScene3, 3, L"场景：自定义" }
+        { kTrayCmdScene3, 3, L"场景：自定义" },
+        { kTrayCmdScene4, 4, L"场景：创意工坊" }
     };
     for (const auto& s : scenes) {
         AppendMenuW(menu, MF_STRING | (activeSceneIdx == s.id ? MF_CHECKED : 0), s.cmd, s.label);

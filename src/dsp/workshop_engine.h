@@ -35,8 +35,8 @@ public:
     void prepare(int sampleRate, const Obr3OAPool& obrPool);
 
     // Clears audio/filter/delay/STFT/crossfade DSP states ONLY — preserves compiled Lua VM slot!
-    // Safe to call when headphones hot-plug or WasapiBridge restarts.
-    void resetDspStateOnly() noexcept;
+    // O(1) ring clear (zero RT memset stall); safe to call on headphone hot-plug or 2.0 <-> 7.1 flips.
+    void resetDspStateOnly(bool nativeSurround = false) noexcept;
 
     // UI/Control thread compiles a Lua script into a free VM slot (4-block dry-run + pristine rebuild)
     // and publishes atomically to the RT thread. Never blocks RT, never disturbs active script on error.
@@ -64,11 +64,21 @@ public:
                       float* outRadar32,
                       BlockOutputInfo& outInfo,
                       const Obr3OAPool& obrPool,
-                      bool includeObrBassDelay = true) noexcept;
+                      bool includeObrBassDelay = true,
+                      const std::array<float, kMaxWorkshopObjects>* orbAzOffsetDeg = nullptr,
+                      const std::array<float, kMaxWorkshopObjects>* orbElOffsetDeg = nullptr,
+                      const std::array<float, kMaxWorkshopObjects>* orbGainMul = nullptr,
+                      const float* const* nativeCh = nullptr,
+                      int nativeChCount = 0,
+                      bool nativeIs51 = false,
+                      float* outHtLfe = nullptr) noexcept;
 
-    // Current algorithmic STFT latency of the active workshop script (0 if pure time-domain stems).
-    int currentLatencySamples() const noexcept {
-        return activeUsesStft_.load(std::memory_order_relaxed) ? stftLatency_ : 0;
+    // Current algorithmic STFT latency of the active workshop script (0 if pure time-domain stems or native 7.1 Play-B).
+    int currentLatencySamples(bool nativeSurround = false) const noexcept {
+        const bool u = nativeSurround
+            ? activeUsesStftSurround_.load(std::memory_order_relaxed)
+            : activeUsesStftStereo_.load(std::memory_order_relaxed);
+        return u ? stftLatency_ : 0;
     }
 
     // Lock-free telemetry snapshot for UI 3D Orbital Sound Dome & 4-band pulse meters.
@@ -124,6 +134,8 @@ private:
         float tgtShAmb[kNumSH] = {};
         float curShDir[kNumSH] = {};
         float tgtShDir[kNumSH] = {};
+        float curLfeGain = 0.0f;
+        float tgtLfeGain = 0.0f;
 
         void reset() noexcept {
             active = false;
@@ -137,6 +149,7 @@ private:
             lpf.reset();
             hpf.reset();
             curDiffCos = curDiffSin = 0.70710678f;
+            curLfeGain = tgtLfeGain = 0.0f;
             for (int q = 0; q < kNumSH; ++q) {
                 curShAmb[q] = tgtShAmb[q] = 0.0f;
                 curShDir[q] = tgtShDir[q] = 0.0f;
@@ -181,7 +194,9 @@ private:
 
     // Independent 5-stem phase-intact STFT extractor (C, SideL, SideR, DiffL, DiffR)
     static constexpr int kNumStftStems = 5;
-    static constexpr int kNumRingCh    = 10; // 0:L, 1:R, 2:Mono, 3:SideMono, 4:Bass, 5:C, 6:SideL, 7:SideR, 8:DiffL, 9:DiffR
+    // 0:L, 1:R, 2:Mono, 3:SideMono, 4:Bass, 5:C, 6:SideL, 7:SideR, 8:DiffL, 9:DiffR,
+    // 10:FL, 11:FR, 12:FC, 13:LFE, 14:RL, 15:RR, 16:SL, 17:SR
+    static constexpr int kNumRingCh    = 18;
 
     void prepareStft(int sampleRate);
     void resetStft() noexcept;
@@ -194,6 +209,9 @@ private:
                            const WorkshopSceneFrame& frame,
                            RoomProfile activeRoom,
                            float dirGainMatch,
+                           bool hasNativeSurround,
+                           bool isHomeTheater,
+                           bool snapNonStftDelay,
                            bool isReusingFrozenFrame) noexcept;
 
     // Self-contained zero-alloc 4th-order Linkwitz-Riley (24 dB/oct) 80 Hz LP4 for pure "Bass" stem
@@ -232,8 +250,11 @@ private:
 
     bool renderBankToSH(DspBank& bank,
                         int ringWriteAtBlockStart,
+                        int ringValidAtBlockStart,
+                        bool hasNativeSurround,
                         float* const* shAmb,
                         float* const* shDir,
+                        float* outHtLfe,
                         bool accumulate,
                         bool applyXfade,
                         bool isFadeIn,
@@ -249,7 +270,8 @@ private:
     std::unique_ptr<std::array<WorkshopVmSlot, 3>> slots_;
     std::atomic<int> pendingSlot_{-1};
     int rtSlot_ = -1;
-    std::atomic<bool> activeUsesStft_{false};
+    std::atomic<bool> activeUsesStftStereo_{false};
+    std::atomic<bool> activeUsesStftSurround_{false};
 
     // Dual ping-pong audio banks for clickless 15 ms equal-power script hot-swap
     std::array<DspBank, 2> banks_{};
@@ -261,11 +283,15 @@ private:
     LR4Crossover wsLr4_;
     BassLp4 bassLp4_;
     MeterDetector meterDet_;
+    float bassBypassMix_ = 1.0f;
+    bool bassBypassInited_ = false;
+    int lastBassDelaySamp_ = 0;
 
-    // 10-channel shared circular delay ring (0..1000 ms fractional delay)
+    // 18-channel shared circular delay ring (0..1000 ms fractional delay) with O(1) validity reset
     int ringCap_ = 65536;
     int ringMask_ = 65535;
     int ringWrite_ = 0;
+    int ringValidSamples_ = 0;
     std::array<std::vector<float>, kNumRingCh> ring_{};
 
     // Pre-allocated RT block scratch buffers (0 heap allocs!)
@@ -273,6 +299,8 @@ private:
     std::array<float, kBlockSize> hiR_{};
     std::array<float, kBlockSize> loL_{};
     std::array<float, kBlockSize> loR_{};
+    std::array<float, kBlockSize> feedL_{};
+    std::array<float, kBlockSize> feedR_{};
     std::array<float, kBlockSize> stftC_{};
     std::array<float, kBlockSize> stftSL_{};
     std::array<float, kBlockSize> stftSR_{};

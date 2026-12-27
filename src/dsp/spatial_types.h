@@ -175,6 +175,11 @@ struct SpatialParams {
     // Spatial Workshop (independent opt-in programmable 3D stage; default OFF -> 0.000e+00 bit-exact v1.1.0!)
     bool workshopEnabled = false;
     std::array<float, 8> workshopParams{};
+    std::array<float, 12> workshopOrbAzOffsetDeg{};
+    std::array<float, 12> workshopOrbElOffsetDeg{};
+    std::array<float, 12> workshopOrbGainMul{
+        1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f
+    };
 };
 
 static constexpr int kRadarSectors = 32;  // 32 angular sectors around 360 deg (11.25 deg/sector, 0 = front, CCW)

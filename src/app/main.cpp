@@ -242,12 +242,16 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
         spatial::ConfigStore::setSmokeTestMode(true);
     }
     int cliStartPage = 0;
+    int cliStartScene = -1;
     int cliEqTab = 0;
     std::wstring cliSmokeShot;
     std::string cliSmokeHp;
     if (lpCmdLine) {
         if (const wchar_t* p = wcsstr(lpCmdLine, L"--page=")) {
             cliStartPage = std::clamp(_wtoi(p + 7), 0, static_cast<int>(spatial::AppPage::Count) - 1);
+        }
+        if (const wchar_t* p = wcsstr(lpCmdLine, L"--scene=")) {
+            cliStartScene = std::clamp(_wtoi(p + 8), 0, static_cast<int>(spatial::SceneSlot::Count) - 1);
         }
         if (const wchar_t* p = wcsstr(lpCmdLine, L"--eq-tab=")) {
             cliEqTab = std::clamp(_wtoi(p + 9), 0, 1);
@@ -378,6 +382,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
     spatial::SpatialStageApp app;
     g_app = &app;
     app.initialize(hwnd, hInstance, g_currentDpiScale, fonts, cliSmokeTest);
+    if (cliStartScene >= 0) app.selectScene(static_cast<spatial::SceneSlot>(cliStartScene), false, false);
     if (cliStartPage > 0) app.setActivePage(static_cast<spatial::AppPage>(cliStartPage));
     if (cliEqTab > 0) app.setEqSubTab(cliEqTab);
     if (cliSmokeTest && !cliSmokeHp.empty()) app.smokeSelectHeadphoneByQuery(cliSmokeHp);

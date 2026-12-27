@@ -124,11 +124,12 @@ std::wstring ConfigStore::getConfigPath() {
 
 const char* ConfigStore::sceneDisplayName(SceneSlot slot) noexcept {
     switch (slot) {
-        case SceneSlot::Music:  return "音乐";
-        case SceneSlot::Movie:  return "电影";
-        case SceneSlot::Game:   return "游戏";
+        case SceneSlot::Music:    return "音乐";
+        case SceneSlot::Movie:    return "电影";
+        case SceneSlot::Game:     return "游戏";
+        case SceneSlot::Workshop: return "创意工坊";
         case SceneSlot::Custom:
-        default:                return "自定义";
+        default:                  return "自定义";
     }
 }
 
@@ -202,6 +203,7 @@ SceneProfile ConfigStore::defaultSceneProfile(bool isGreen, SceneSlot slot) noex
             s.bassBypassHz = 80.0f;
             break;
 
+        case SceneSlot::Workshop:
         case SceneSlot::Custom:
         default:
             s.engineMode = EngineMode::WideStage3OA;
@@ -286,6 +288,10 @@ bool ConfigStore::isSceneAtDefault(bool isGreen, SceneSlot slot, const SceneProf
     const SceneProfile def = defaultSceneProfile(isGreen, slot);
     auto nearF = [](float a, float b, float eps) noexcept { return std::abs(a - b) <= eps; };
 
+    if (slot == SceneSlot::Workshop) {
+        return cur.roomProfile == def.roomProfile && cur.levelerStrength == def.levelerStrength;
+    }
+
     if (cur.roomProfile != def.roomProfile) return false;
     if (cur.levelerStrength != def.levelerStrength) return false;
     if (cur.eqEnabled != def.eqEnabled) return false;
@@ -337,7 +343,7 @@ bool ConfigStore::saveToPath(const std::wstring& path, const AppConfig& cfg) {
     if (!f) return false;
     const auto& p = cfg.params;
 
-    f << "dspTuningVersion=12\n";
+    f << "dspTuningVersion=13\n";
     f << "activeBlueScene=" << static_cast<int>(cfg.activeBlueScene) << "\n";
     f << "activeGreenScene=" << static_cast<int>(cfg.activeGreenScene) << "\n";
     f << "spatialEnabled=" << (p.spatialEnabled ? 1 : 0) << "\n";
@@ -372,20 +378,43 @@ bool ConfigStore::saveToPath(const std::wstring& path, const AppConfig& cfg) {
     f << "autoRouteApps=" << joinWList(cfg.autoRouteApps) << "\n";
     f << "gameProfiles71=" << joinWList(cfg.gameProfiles71) << "\n";
 
-    // Spatial Workshop preferences (always backward-compatible with v11 configs)
+    // Spatial Workshop preferences (always backward-compatible with v11/v12 configs)
     f << "workshopEnabled=" << (p.workshopEnabled ? 1 : 0) << "\n";
     f << "workshopPresetIndex=" << cfg.workshopPresetIndex << "\n";
     f << "workshopShowCodeView=" << (cfg.workshopShowCodeView ? 1 : 0) << "\n";
+    f << "workshopDevMode=" << (cfg.workshopDevMode ? 1 : 0) << "\n";
     {
-        std::string safePrompt = cfg.workshopUserPrompt;
-        for (char& ch : safePrompt) {
-            if (ch == '\r' || ch == '\n') ch = ' ';
+        std::string safePrompt;
+        safePrompt.reserve(cfg.workshopUserPrompt.size() + 16);
+        for (char ch : cfg.workshopUserPrompt) {
+            if (ch == '\r') continue;
+            if (ch == '\\') { safePrompt += "\\\\"; }
+            else if (ch == '\n') { safePrompt += "\\n"; }
+            else { safePrompt.push_back(ch); }
         }
         f << "workshopUserPrompt=" << safePrompt << "\n";
     }
     f << "workshopHasSavedParams=" << (cfg.workshopHasSavedParams ? 1 : 0) << "\n";
+    {
+        std::string safeSig = cfg.workshopParamSig;
+        for (char& ch : safeSig) {
+            if (ch == '\r' || ch == '\n') ch = ' ';
+        }
+        f << "workshopParamSig=" << safeSig << "\n";
+    }
     for (int i = 0; i < 8; ++i) {
-        f << "wsParam" << i << "=" << p.workshopParams[static_cast<size_t>(i)] << "\n";
+        const float sv = cfg.workshopHasSavedParams ? cfg.workshopSavedParams[static_cast<size_t>(i)]
+                                                    : p.workshopParams[static_cast<size_t>(i)];
+        f << "wsParam" << i << "=" << (std::isfinite(sv) ? sv : 0.0f) << "\n";
+    }
+    for (int i = 0; i < 12; ++i) {
+        const size_t k = static_cast<size_t>(i);
+        const float dAz = std::isfinite(p.workshopOrbAzOffsetDeg[k]) ? p.workshopOrbAzOffsetDeg[k] : 0.0f;
+        const float dEl = std::isfinite(p.workshopOrbElOffsetDeg[k]) ? p.workshopOrbElOffsetDeg[k] : 0.0f;
+        const float gMul = std::isfinite(p.workshopOrbGainMul[k]) ? std::clamp(p.workshopOrbGainMul[k], 0.0f, 2.0f) : 1.0f;
+        if (std::abs(dAz) >= 0.25f || std::abs(dEl) >= 0.25f || std::abs(gMul - 1.0f) >= 0.01f) {
+            f << "wsOrb" << i << "=" << dAz << "," << dEl << "," << gMul << "\n";
+        }
     }
 
     // Global Headphone Optimization (AutoEq) preferences & validated active/raw PEQ bands
@@ -465,6 +494,7 @@ bool ConfigStore::load(AppConfig& cfg, bool persistMigration) {
         cfg.activeBlueScene = SceneSlot::Music;
         cfg.activeGreenScene = SceneSlot::Game;
         applySceneProfile(cfg.params, cfg.blueScenes[static_cast<size_t>(cfg.activeBlueScene)]);
+        cfg.params.workshopEnabled = (cfg.activeBlueScene == SceneSlot::Workshop);
         return false;
     }
     return loadFromPath(getConfigPath(), cfg, persistMigration);
@@ -478,6 +508,7 @@ bool ConfigStore::loadFromPath(const std::wstring& path, AppConfig& cfg, bool pe
     std::ifstream f(path);
     if (!f) {
         applySceneProfile(cfg.params, cfg.blueScenes[static_cast<size_t>(cfg.activeBlueScene)]);
+        cfg.params.workshopEnabled = (cfg.activeBlueScene == SceneSlot::Workshop);
         cfg.launchAtLogin = isLaunchAtLoginEnabled();
         return false;
     }
@@ -516,8 +547,8 @@ bool ConfigStore::loadFromPath(const std::wstring& path, AppConfig& cfg, bool pe
         };
 
         if (k == "dspTuningVersion") dspTuningVersion = asInt();
-        else if (k == "activeBlueScene") cfg.activeBlueScene = static_cast<SceneSlot>(std::clamp(asInt(), 0, 3));
-        else if (k == "activeGreenScene") cfg.activeGreenScene = static_cast<SceneSlot>(std::clamp(asInt(), 0, 3));
+        else if (k == "activeBlueScene") cfg.activeBlueScene = static_cast<SceneSlot>(std::clamp(asInt(), 0, static_cast<int>(SceneSlot::Count) - 1));
+        else if (k == "activeGreenScene") cfg.activeGreenScene = static_cast<SceneSlot>(std::clamp(asInt(), 0, static_cast<int>(SceneSlot::Count) - 1));
         else if (k == "activePreset") legacyPreset = static_cast<PresetId>(std::clamp(asInt(), 0, 5));
         else if (k == "spatialEnabled") p.spatialEnabled = (asInt() != 0);
         else if (k == "inputOverride") p.inputOverride = static_cast<InputOverride>(std::clamp(asInt(), 0, 2));
@@ -553,14 +584,40 @@ bool ConfigStore::loadFromPath(const std::wstring& path, AppConfig& cfg, bool pe
         else if (k == "workshopEnabled") p.workshopEnabled = (asInt() != 0);
         else if (k == "workshopPresetIndex") cfg.workshopPresetIndex = std::clamp(asInt(), -1, 256);
         else if (k == "workshopShowCodeView") cfg.workshopShowCodeView = (asInt() != 0);
-        else if (k == "workshopUserPrompt") cfg.workshopUserPrompt = v;
+        else if (k == "workshopDevMode") cfg.workshopDevMode = (asInt() != 0);
+        else if (k == "workshopUserPrompt") {
+            std::string decoded;
+            decoded.reserve(v.size());
+            for (size_t i = 0; i < v.size(); ++i) {
+                if (v[i] == '\\' && i + 1 < v.size()) {
+                    if (v[i + 1] == 'n') { decoded.push_back('\n'); ++i; continue; }
+                    if (v[i + 1] == '\\') { decoded.push_back('\\'); ++i; continue; }
+                }
+                decoded.push_back(v[i]);
+            }
+            cfg.workshopUserPrompt = std::move(decoded);
+        }
         else if (k == "workshopHasSavedParams") cfg.workshopHasSavedParams = (asInt() != 0);
+        else if (k == "workshopParamSig") cfg.workshopParamSig = v;
         else if (k.rfind("wsParam", 0) == 0 && k.size() == 8 && k[7] >= '0' && k[7] <= '7') {
             const size_t idx = static_cast<size_t>(k[7] - '0');
             const float val = asFlt();
             if (std::isfinite(val)) {
                 p.workshopParams[idx] = val;
                 cfg.workshopSavedParams[idx] = val;
+            }
+        }
+        else if (k.rfind("wsOrb", 0) == 0 && k.size() >= 6 && k.size() <= 7) {
+            const int idx = std::atoi(k.c_str() + 5);
+            if (idx >= 0 && idx < 12) {
+                float dAz = 0.0f, dEl = 0.0f, gMul = 1.0f;
+                if (std::sscanf(v.c_str(), "%f,%f,%f", &dAz, &dEl, &gMul) == 3 &&
+                    std::isfinite(dAz) && std::isfinite(dEl) && std::isfinite(gMul)) {
+                    const size_t u = static_cast<size_t>(idx);
+                    p.workshopOrbAzOffsetDeg[u] = std::remainder(dAz, 360.0f);
+                    p.workshopOrbElOffsetDeg[u] = std::clamp(dEl, -180.0f, 180.0f);
+                    p.workshopOrbGainMul[u]     = std::clamp(gMul, 0.0f, 2.0f);
+                }
             }
         }
         else if (k == "hpCalEqEnabled") p.hpCalEqEnabled = (asInt() != 0);
@@ -636,7 +693,8 @@ bool ConfigStore::loadFromPath(const std::wstring& path, AppConfig& cfg, bool pe
                 }
             }
         }
-        else if (k.size() > 3 && (k[0] == 'b' || k[0] == 'g') && k[1] >= '0' && k[1] <= '3' && k[2] == '_') {
+        else if (k.size() > 3 && (k[0] == 'b' || k[0] == 'g') &&
+                 k[1] >= '0' && k[1] < static_cast<char>('0' + static_cast<int>(SceneSlot::Count)) && k[2] == '_') {
             const size_t slotIdx = static_cast<size_t>(k[1] - '0');
             SceneProfile& dst = (k[0] == 'b') ? cfg.blueScenes[slotIdx] : cfg.greenScenes[slotIdx];
             parseSceneField(dst, k.substr(3), v);
@@ -828,6 +886,14 @@ bool ConfigStore::loadFromPath(const std::wstring& path, AppConfig& cfg, bool pe
         migrated = true;
     }
 
+    if (dspTuningVersion < 13) {
+        // v13: Spatial Workshop promoted to peer 5th SceneSlot (migrate legacy workshopEnabled=1 once!)
+        if (p.workshopEnabled) {
+            cfg.activeBlueScene = SceneSlot::Workshop;
+        }
+        migrated = true;
+    }
+
     if (migrated && persistMigration) {
         saveToPath(path, cfg);
     }
@@ -835,6 +901,7 @@ bool ConfigStore::loadFromPath(const std::wstring& path, AppConfig& cfg, bool pe
     // ALWAYS boot into Blue plane (bridge hasn't detected native 5.1/7.1 yet; tickPeriodic switches
     // to greenScenes within ~150ms if a 5.1/7.1 source is live!).
     applySceneProfile(cfg.params, cfg.blueScenes[static_cast<size_t>(cfg.activeBlueScene)]);
+    cfg.params.workshopEnabled = (cfg.activeBlueScene == SceneSlot::Workshop);
 
     // Enforce safe invariant: never show an active empty headphone calibration pill on boot
     int validHpBands = 0;

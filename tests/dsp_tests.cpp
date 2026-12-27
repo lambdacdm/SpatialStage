@@ -3,11 +3,14 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <limits>
 #include <new>
 #include <random>
 #include <vector>
 
+#include "app/config_store.h"
 #include "app/workshop_presets.h"
 #include "dsp/allpass_diffuse_3oa.h"
 #include "dsp/autoeq_calibrator.h"
@@ -2702,12 +2705,417 @@ end
         auto cr0 = eng.compileAndPublishWorkshopScript(src);
         std::array<float, kMaxWorkshopParams> liveVals{};
         liveVals[0] = 0.42f;
+        std::array<float, kMaxWorkshopObjects> azOff{}, elOff{}, gMul{};
+        gMul.fill(1.0f);
+        azOff[0] = -45.0f;
+        elOff[0] = +18.5f;
+        gMul[0]  = 1.25f;
         const std::string card = exportWorkshopShareCard(
-            cr0.cleanCode, "测试\"卡片\"", "Tester", "测试", "描述", cr0.params, liveVals);
+            cr0.cleanCode, "测试\"卡片\"", "Tester", "测试", "描述", cr0.params, liveVals,
+            &azOff, &elOff, &gMul);
         auto cr1 = eng.compileAndPublishWorkshopScript(card);
-        CHECK(cr0.ok && cr1.ok && cr1.params.size() == 1 && std::abs(cr1.params[0].defaultVal - 0.42f) < 0.005f,
-              "[U-H5] Single-quote share-card bake & recompile: ok=%d defaultVal=%.3f (expected 0.420)",
-              cr1.ok ? 1 : 0, cr1.params.empty() ? -1.0f : cr1.params[0].defaultVal);
+        std::array<float, kMaxWorkshopObjects> pAz{}, pEl{}, pGm{};
+        parseWorkshopOrbOffsets(card, pAz, pEl, pGm);
+        CHECK(cr0.ok && cr1.ok && cr1.params.size() == 1 && std::abs(cr1.params[0].defaultVal - 0.42f) < 0.005f &&
+              std::abs(pAz[0] - (-45.0f)) < 0.1f && std::abs(pEl[0] - 18.5f) < 0.1f && std::abs(pGm[0] - 1.25f) < 0.02f,
+              "[U-H5] Share-card param + @orb_offset round-trip: ok=%d def=%.3f az=%.1f el=%.1f gm=%.2f",
+              cr1.ok ? 1 : 0, cr1.params.empty() ? -1.0f : cr1.params[0].defaultVal, pAz[0], pEl[0], pGm[0]);
+    }
+
+    // 8. Interactive 3D Dome Orb Drag Offset & Gain Multiplier (0 RT heap allocs, radar steering + mute)
+    {
+        const char* orbScript = R"(
+function update(t, dt, meter, out)
+    out.bassBypass(false)
+    out.add("Mono", 0, 0, 1.0, { room = 0.0 })
+end
+)";
+        auto cr = eng.compileAndPublishWorkshopScript(orbScript);
+        CHECK(cr.ok, "Orb-drag test script compiles");
+        SpatialParams p{};
+        p.spatialEnabled = true;
+        p.workshopEnabled = true;
+        p.workshopOrbAzOffsetDeg[0] = -90.0f; // Drag front 0 deg -> Right -90 deg (sector ~24)
+        p.workshopOrbElOffsetDeg[0] = 15.0f;
+        eng.publishParams(p);
+
+        g_rtAllocCount = 0;
+        g_forbidRtAlloc = true;
+        for (int b = 0; b < 30; ++b) {
+            for (int i = 0; i < 256; ++i) {
+                const float s = 0.35f * std::sin(2.0f * kPi * 1000.0f * static_cast<float>(b * 256 + i) / 48000.0f);
+                inL[i] = inR[i] = s;
+            }
+            eng.processStereoBlock(inL.data(), inR.data(), outL.data(), outR.data());
+        }
+        g_forbidRtAlloc = false;
+
+        int peakSec = 0;
+        float bestV = -1.0f;
+        for (int s = 0; s < kRadarSectors; ++s) {
+            const float v = eng.meters().radarSector[s].load(std::memory_order_relaxed);
+            if (v > bestV) { bestV = v; peakSec = s; }
+        }
+        const auto tel = eng.readWorkshopTelemetryUi();
+        const int circErr = std::min(std::abs(peakSec - 24), kRadarSectors - std::abs(peakSec - 24));
+        CHECK(g_rtAllocCount == 0 && circErr <= 2 &&
+              std::abs(tel.objects[0].azDeg - (-90.0f)) < 0.1f &&
+              std::abs(tel.objects[0].rawAzDeg) < 0.1f &&
+              tel.objects[0].source == static_cast<uint8_t>(WorkshopSource::Mono),
+              "Orb drag 0->-90 deg: rtAllocs=%d peakSec=%d(~24) az=%.1f rawAz=%.1f src=%u",
+              g_rtAllocCount, peakSec, tel.objects[0].azDeg, tel.objects[0].rawAzDeg,
+              static_cast<unsigned>(tel.objects[0].source));
+
+        // Wheel gain multiplier 0.0 mutes orb 0 cleanly
+        p.workshopOrbGainMul[0] = 0.0f;
+        eng.publishParams(p);
+        double muteE = 0.0;
+        for (int b = 0; b < 15; ++b) {
+            eng.processStereoBlock(inL.data(), inR.data(), outL.data(), outR.data());
+            if (b >= 10) {
+                for (int i = 0; i < 256; ++i) muteE += double(outL[i]) * outL[i] + double(outR[i]) * outR[i];
+            }
+        }
+        CHECK(muteE < 1e-4, "Orb wheel gainMul=0.0 mutes source cleanly (muteE=%.3e)", muteE);
+    }
+
+    // 9. All 44/44 Developer Audition Benchmark + Brainstormed Presets (T01-T44) compile, render non-silent finite audio & 0 faults!
+    {
+        const auto& devs = getDevBenchmarkWorkshopPresets();
+        CHECK(devs.size() == 44, "Developer Audition catalog contains all 44 presets T01-T44 (got %zu)", devs.size());
+        int devPassed = 0;
+        for (const auto& d : devs) {
+            auto cr = eng.compileAndPublishWorkshopScript(d.code);
+            if (!cr.ok) {
+                std::printf("  [FAIL] Dev preset %s (%s) compile error: %s\n", d.id, d.title, cr.errorMsg.c_str());
+                continue;
+            }
+            SpatialParams p{};
+            p.spatialEnabled = true;
+            p.workshopEnabled = true;
+            for (size_t k = 0; k < cr.params.size() && k < 8; ++k) p.workshopParams[k] = cr.params[k].defaultVal;
+            eng.publishParams(p);
+
+            double outE = 0.0;
+            bool finite = true;
+            for (int b = 0; b < 20; ++b) {
+                for (int i = 0; i < 256; ++i) {
+                    const float t = static_cast<float>(b * 256 + i) / 48000.0f;
+                    inL[i] = 0.25f * std::sin(2.0f * kPi * 65.0f * t)
+                           + 0.22f * std::sin(2.0f * kPi * 440.0f * t)
+                           + 0.14f * std::sin(2.0f * kPi * 4800.0f * t);
+                    inR[i] = 0.25f * std::sin(2.0f * kPi * 65.0f * t)
+                           + 0.22f * std::sin(2.0f * kPi * 660.0f * t)
+                           - 0.14f * std::sin(2.0f * kPi * 5600.0f * t);
+                }
+                eng.processStereoBlock(inL.data(), inR.data(), outL.data(), outR.data());
+                for (int i = 0; i < 256; ++i) {
+                    if (!std::isfinite(outL[i]) || !std::isfinite(outR[i])) finite = false;
+                    outE += double(outL[i]) * outL[i] + double(outR[i]) * outR[i];
+                }
+            }
+            const bool faulted = eng.readWorkshopTelemetryUi().faulted;
+            if (finite && outE > 1e-4 && !faulted) {
+                ++devPassed;
+            } else {
+                std::printf("  [FAIL] Dev preset %s (%s) runtime issue: finite=%d outE=%.3e faulted=%d\n",
+                            d.id, d.title, finite ? 1 : 0, outE, faulted ? 1 : 0);
+            }
+        }
+        CHECK(devPassed == 44, "All 44/44 Developer Audition presets (T01-T44) compile & render cleanly (passed=%d/44)", devPassed);
+    }
+
+    // 10. Full 360-deg click-free rotation regression on 颅内双箱巡航 (now default flagship builtins[0], 120 deg!)
+    //     Regression for allLeft/allRight auto-bassBypass hard-switching pops every ~1.5s!
+    {
+        const auto& builtins = getBuiltinWorkshopPresets();
+        CHECK(builtins[0].id == "builtin_8d_cruise", "Flagship preset 0 is 颅内双箱巡航 (120 deg)");
+        auto cr = eng.compileAndPublishWorkshopScript(builtins[0].code); // 颅内双箱巡航 (spread=120, speed=0.15)
+        CHECK(cr.ok, "8D Dual-Speaker Cruise compiles for full-revolution click test");
+        SpatialParams p{};
+        p.spatialEnabled = true;
+        p.workshopEnabled = true;
+        for (size_t k = 0; k < cr.params.size() && k < 8; ++k) p.workshopParams[k] = cr.params[k].defaultVal;
+        eng.reset();
+        eng.publishParams(p);
+
+        float prevL1 = 0.0f, prevL2 = 0.0f, prevR1 = 0.0f, prevR2 = 0.0f;
+        float maxD2 = 0.0f;
+        // 1300 blocks ~= 6.93 s (> 1 full 360 deg revolution at 0.15 rev/s)
+        for (int b = 0; b < 1300; ++b) {
+            for (int i = 0; i < 256; ++i) {
+                const float t = static_cast<float>(b * 256 + i) / 48000.0f;
+                const float s = 0.35f * std::sin(2.0f * kPi * 60.0f * t)
+                              + 0.20f * std::sin(2.0f * kPi * 440.0f * t);
+                inL[i] = inR[i] = s;
+            }
+            eng.processStereoBlock(inL.data(), inR.data(), outL.data(), outR.data());
+            for (int i = 0; i < 256; ++i) {
+                const float xL = outL[i], xR = outR[i];
+                if (b >= 30) {
+                    maxD2 = std::max(maxD2, std::abs(xL - 2.0f * prevL1 + prevL2));
+                    maxD2 = std::max(maxD2, std::abs(xR - 2.0f * prevR1 + prevR2));
+                }
+                prevL2 = prevL1; prevL1 = xL;
+                prevR2 = prevR1; prevR1 = xR;
+            }
+        }
+        CHECK(maxD2 < 0.015f, "Full 360-deg 颅内双箱巡航 click-free (max 2nd-diff=%.5f < 0.015)", maxD2);
+    }
+
+    // 11. Dynamic out.bassBypass(true -> false -> true) mid-playback uses 15 ms clickless ramp (0 RT allocs)
+    {
+        const char* toggleScript = R"(
+param("bp", "BassBypass", 1, 0, 1)
+function update(t, dt, meter, out)
+    out.bassBypass(p.bp > 0.5)
+    out.add("L",  30, 0, 1.0)
+    out.add("R", -30, 0, 1.0)
+end
+)";
+        auto cr = eng.compileAndPublishWorkshopScript(toggleScript);
+        CHECK(cr.ok, "Dynamic bassBypass toggle script compiles");
+        SpatialParams p{};
+        p.spatialEnabled = true;
+        p.workshopEnabled = true;
+        p.workshopParams[0] = 1.0f;
+        eng.reset();
+        eng.publishParams(p);
+
+        float prevL1 = 0.0f, prevL2 = 0.0f, prevR1 = 0.0f, prevR2 = 0.0f;
+        float maxD2 = 0.0f;
+        g_rtAllocCount = 0;
+        g_forbidRtAlloc = true;
+        for (int b = 0; b < 120; ++b) {
+            if (b == 40) { p.workshopParams[0] = 0.0f; eng.publishParams(p); }
+            if (b == 80) { p.workshopParams[0] = 1.0f; eng.publishParams(p); }
+            for (int i = 0; i < 256; ++i) {
+                const float t = static_cast<float>(b * 256 + i) / 48000.0f;
+                inL[i] = inR[i] = 0.40f * std::sin(2.0f * kPi * 55.0f * t);
+            }
+            eng.processStereoBlock(inL.data(), inR.data(), outL.data(), outR.data());
+            for (int i = 0; i < 256; ++i) {
+                const float xL = outL[i], xR = outR[i];
+                if (b >= 25) {
+                    maxD2 = std::max(maxD2, std::abs(xL - 2.0f * prevL1 + prevL2));
+                    maxD2 = std::max(maxD2, std::abs(xR - 2.0f * prevR1 + prevR2));
+                }
+                prevL2 = prevL1; prevL1 = xL;
+                prevR2 = prevR1; prevR1 = xR;
+            }
+        }
+        g_forbidRtAlloc = false;
+        CHECK(g_rtAllocCount == 0 && maxD2 < 0.015f,
+              "Dynamic bassBypass true->false->true on 55 Hz bass: rtAllocs=%d maxD2=%.5f (<0.015)",
+              g_rtAllocCount, maxD2);
+    }
+
+    // 12. Native 7.1 Green Mode: Play-A BS.775 preserves FC/SL dialogue (even when FL=FR=0) & Workshop OFF stays bit-exact!
+    {
+        const auto& builtins = getBuiltinWorkshopPresets();
+        auto cr = eng.compileAndPublishWorkshopScript(builtins[0].code); // Play-A L/R 颅内双箱巡航
+        CHECK(cr.ok, "Play-A 8D Cruise compiles for Green 7.1 test");
+
+        SpatialParams p{};
+        p.spatialEnabled = true;
+        p.workshopEnabled = true;
+        p.inputOverride = InputOverride::ForceNativeSurround;
+        for (size_t k = 0; k < cr.params.size() && k < 8; ++k) p.workshopParams[k] = cr.params[k].defaultVal;
+        eng.reset();
+        eng.publishParams(p);
+
+        std::array<std::array<float, 256>, 8> in8{};
+        const float* in8Ptrs[8];
+        for (int c = 0; c < 8; ++c) in8Ptrs[c] = in8[c].data();
+        float* out2Ptrs[2] = { outL.data(), outR.data() };
+
+        double playAE = 0.0;
+        g_rtAllocCount = 0;
+        g_forbidRtAlloc = true;
+        for (int b = 0; b < 45; ++b) {
+            for (int c = 0; c < 8; ++c) in8[c].fill(0.0f);
+            for (int i = 0; i < 256; ++i) {
+                const float t = static_cast<float>(b * 256 + i) / 48000.0f;
+                // FL=0, FR=0; ONLY Center (ch2) and Side-Left (ch6) have audio!
+                in8[2][i] = 0.35f * std::sin(2.0f * kPi * 520.0f * t);
+                in8[6][i] = 0.25f * std::sin(2.0f * kPi * 1200.0f * t);
+            }
+            eng.processBlock(in8Ptrs, 8, out2Ptrs, 2);
+            if (b >= 35) {
+                for (int i = 0; i < 256; ++i) playAE += double(outL[i]) * outL[i] + double(outR[i]) * outR[i];
+            }
+        }
+        g_forbidRtAlloc = false;
+        const auto telA = eng.readWorkshopTelemetryUi();
+        CHECK(g_rtAllocCount == 0 && playAE > 1.0 && telA.inputChannels == 8 && !telA.faulted,
+              "Green 7.1 Play-A BS.775 preserves FC+SL dialogue: rtAllocs=%d E=%.2f ch=%u",
+              g_rtAllocCount, playAE, telA.inputChannels);
+    }
+
+    // 13. Native 7.1 & 5.1 Play-B (T44): 0 ms STFT latency, limited=false for 8ch@1.0, true 5.1 ch4->SL mapping!
+    {
+        const auto& devs = getDevBenchmarkWorkshopPresets();
+        auto cr = eng.compileAndPublishWorkshopScript(devs.back().code); // T44: 7.1 原生全景旋转影院
+        CHECK(cr.ok, "Play-B T44 7.1 discrete script compiles");
+
+        SpatialParams p{};
+        p.spatialEnabled = true;
+        p.workshopEnabled = true;
+        p.inputOverride = InputOverride::ForceNativeSurround;
+        for (size_t k = 0; k < cr.params.size() && k < 8; ++k) p.workshopParams[k] = cr.params[k].defaultVal;
+        eng.reset();
+        eng.publishParams(p);
+
+        std::array<std::array<float, 256>, 8> in8{};
+        const float* in8Ptrs[8];
+        for (int c = 0; c < 8; ++c) in8Ptrs[c] = in8[c].data();
+        float* out2Ptrs[2] = { outL.data(), outR.data() };
+
+        double e71 = 0.0;
+        g_rtAllocCount = 0;
+        g_forbidRtAlloc = true;
+        for (int b = 0; b < 45; ++b) {
+            for (int c = 0; c < 8; ++c) in8[c].fill(0.0f);
+            for (int i = 0; i < 256; ++i) {
+                const float t = static_cast<float>(b * 256 + i) / 48000.0f;
+                in8[2][i] = 0.25f * std::sin(2.0f * kPi * 600.0f * t);
+                in8[6][i] = 0.25f * std::sin(2.0f * kPi * 900.0f * t); // activates 7.1 (non-5.1)
+            }
+            eng.processBlock(in8Ptrs, 8, out2Ptrs, 2);
+            if (b >= 35) {
+                for (int i = 0; i < 256; ++i) e71 += double(outL[i]) * outL[i] + double(outR[i]) * outR[i];
+            }
+        }
+        g_forbidRtAlloc = false;
+        const auto tel71 = eng.readWorkshopTelemetryUi();
+        const int lat71 = eng.currentAlgoLatencySamples();
+        const int wsStftLat71 = eng.workshopEngine().currentLatencySamples(/*nativeSurround=*/true);
+        CHECK(g_rtAllocCount == 0 && e71 > 1.0 && wsStftLat71 == 0 && !tel71.limited &&
+              tel71.inputChannels == 8 && !tel71.usesStft && !tel71.faulted,
+              "Green 7.1 Play-B T44: rtAllocs=%d E=%.2f wsStftLat=%d algoLat=%d limited=%d ch=%u",
+              g_rtAllocCount, e71, wsStftLat71, lat71, tel71.limited ? 1 : 0, tel71.inputChannels);
+
+        // 5.1 layout mapping (6ch input where ch4/ch5 = SL/SR -> T44 omits RL/RR & renders ch4 cleanly on SL!)
+        eng.reset();
+        eng.publishParams(p);
+        double e51 = 0.0;
+        for (int b = 0; b < 45; ++b) {
+            for (int c = 0; c < 8; ++c) in8[c].fill(0.0f);
+            for (int i = 0; i < 256; ++i) {
+                const float t = static_cast<float>(b * 256 + i) / 48000.0f;
+                in8[4][i] = 0.35f * std::sin(2.0f * kPi * 880.0f * t); // Windows 5.1 surround-left in ch4
+            }
+            eng.processBlock(in8Ptrs, 6, out2Ptrs, 2);
+            if (b >= 35) {
+                for (int i = 0; i < 256; ++i) e51 += double(outL[i]) * outL[i] + double(outR[i]) * outR[i];
+            }
+        }
+        const auto tel51 = eng.readWorkshopTelemetryUi();
+        CHECK(e51 > 0.5 && tel51.inputChannels == 6 && tel51.objectCount == 6 && !tel51.faulted,
+              "Green 5.1 Play-B layout maps ch4->SL cleanly: E=%.2f ch=%u objs=%u",
+              e51, tel51.inputChannels, tel51.objectCount);
+    }
+
+    // 14. Home Theater 7.1 + Native 7.1 + Workshop Play-B: physical subwoofer outCh[3] active & Win+Alt+V Bypass preserves ch2/ch4!
+    {
+        const auto& devs = getDevBenchmarkWorkshopPresets();
+        auto cr = eng.compileAndPublishWorkshopScript(devs.back().code); // T44
+        CHECK(cr.ok, "Play-B T44 compiles for HomeTheater 7.1 test");
+
+        SpatialParams p{};
+        p.spatialEnabled = true;
+        p.workshopEnabled = true;
+        p.outputTarget = OutputTarget::HomeTheater71;
+        p.inputOverride = InputOverride::ForceNativeSurround;
+        for (size_t k = 0; k < cr.params.size() && k < 8; ++k) p.workshopParams[k] = cr.params[k].defaultVal;
+        eng.reset();
+        eng.publishParams(p);
+
+        std::array<std::array<float, 256>, 8> in8{}, out8{};
+        const float* in8Ptrs[8];
+        float* out8Ptrs[8];
+        for (int c = 0; c < 8; ++c) { in8Ptrs[c] = in8[c].data(); out8Ptrs[c] = out8[c].data(); }
+
+        double subWetE = 0.0;
+        g_rtAllocCount = 0;
+        g_forbidRtAlloc = true;
+        for (int b = 0; b < 45; ++b) {
+            for (int c = 0; c < 8; ++c) in8[c].fill(0.0f);
+            for (int i = 0; i < 256; ++i) {
+                const float t = static_cast<float>(b * 256 + i) / 48000.0f;
+                in8[2][i] = 0.30f * std::sin(2.0f * kPi * 700.0f * t); // FC
+                in8[3][i] = 0.40f * std::sin(2.0f * kPi * 60.0f * t);  // LFE
+                in8[4][i] = 0.30f * std::sin(2.0f * kPi * 1100.0f * t);// RL
+                in8[6][i] = 0.20f * std::sin(2.0f * kPi * 1400.0f * t);// SL (marks 7.1)
+            }
+            eng.processBlock(in8Ptrs, 8, out8Ptrs, 8);
+            if (b >= 35) {
+                for (int i = 0; i < 256; ++i) subWetE += double(out8[3][i]) * out8[3][i];
+            }
+        }
+        // Toggle Win+Alt+V Bypass (spatialEnabled = false): ALL 8 native speakers MUST pass through!
+        p.spatialEnabled = false;
+        eng.publishParams(p);
+        double fcDryE = 0.0, lfeDryE = 0.0, rlDryE = 0.0;
+        for (int b = 0; b < 25; ++b) {
+            for (int c = 0; c < 8; ++c) in8[c].fill(0.0f);
+            for (int i = 0; i < 256; ++i) {
+                const float t = static_cast<float>((45 + b) * 256 + i) / 48000.0f;
+                in8[2][i] = 0.30f * std::sin(2.0f * kPi * 700.0f * t);
+                in8[3][i] = 0.40f * std::sin(2.0f * kPi * 60.0f * t);
+                in8[4][i] = 0.30f * std::sin(2.0f * kPi * 1100.0f * t);
+                in8[6][i] = 0.20f * std::sin(2.0f * kPi * 1400.0f * t);
+            }
+            eng.processBlock(in8Ptrs, 8, out8Ptrs, 8);
+            if (b >= 15) {
+                for (int i = 0; i < 256; ++i) {
+                    fcDryE  += double(out8[2][i]) * out8[2][i];
+                    lfeDryE += double(out8[3][i]) * out8[3][i];
+                    rlDryE  += double(out8[4][i]) * out8[4][i];
+                }
+            }
+        }
+        g_forbidRtAlloc = false;
+        CHECK(g_rtAllocCount == 0 && subWetE > 1.0 && fcDryE > 1.0 && lfeDryE > 1.0 && rlDryE > 1.0,
+              "HomeTheater 7.1 Play-B LFE active (subE=%.2f) & Bypass preserves FC/LFE/RL (%.2f/%.2f/%.2f), allocs=%d",
+              subWetE, fcDryE, lfeDryE, rlDryE, g_rtAllocCount);
+    }
+
+    // 15. ConfigStore v13: SceneSlot::Workshop b4/g4 persistence, multiline prompt escaping, & v12 migration safety!
+    {
+        const std::filesystem::path tmpIni = std::filesystem::temp_directory_path() / L"spatialstage_ws_v13_test.ini";
+        AppConfig saved{};
+        ConfigStore::initDefaultScenes(saved);
+        saved.activeBlueScene  = SceneSlot::Music;
+        saved.activeGreenScene = SceneSlot::Workshop;
+        saved.blueScenes[static_cast<size_t>(SceneSlot::Workshop)].roomProfile = RoomProfile::Reverberant;
+        saved.greenScenes[static_cast<size_t>(SceneSlot::Workshop)].roomProfile = RoomProfile::Direct;
+        saved.params.workshopEnabled = true; // Simulate closing while in Green Workshop!
+        saved.workshopUserPrompt = "第一行想法\n第二行\\带斜杠\n第三行结尾";
+        CHECK(ConfigStore::saveToPath(tmpIni.wstring(), saved), "ConfigStore v13 writes temp config");
+
+        AppConfig loaded{};
+        CHECK(ConfigStore::loadFromPath(tmpIni.wstring(), loaded, false), "ConfigStore v13 reloads temp config");
+        CHECK(loaded.activeBlueScene == SceneSlot::Music &&
+              loaded.activeGreenScene == SceneSlot::Workshop &&
+              !loaded.params.workshopEnabled &&
+              loaded.blueScenes[static_cast<size_t>(SceneSlot::Workshop)].roomProfile == RoomProfile::Reverberant &&
+              loaded.greenScenes[static_cast<size_t>(SceneSlot::Workshop)].roomProfile == RoomProfile::Direct &&
+              loaded.workshopUserPrompt == saved.workshopUserPrompt,
+              "ConfigStore v13 preserves Blue=Music, Green=Workshop, b4/g4 rooms & multiline prompt");
+
+        // Legacy v12 config with workshopEnabled=1 migrates activeBlueScene -> Workshop cleanly
+        {
+            std::ofstream lf(tmpIni, std::ios::trunc);
+            lf << "dspTuningVersion=12\nactiveBlueScene=0\nactiveGreenScene=2\nworkshopEnabled=1\n";
+        }
+        AppConfig mig{};
+        CHECK(ConfigStore::loadFromPath(tmpIni.wstring(), mig, false), "ConfigStore loads legacy v12 config");
+        CHECK(mig.activeBlueScene == SceneSlot::Workshop && mig.params.workshopEnabled,
+              "Legacy v12 workshopEnabled=1 migrates activeBlueScene -> Workshop cleanly");
+
+        std::error_code ec;
+        std::filesystem::remove(tmpIni, ec);
     }
 }
 

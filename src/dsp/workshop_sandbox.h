@@ -296,7 +296,8 @@ struct WorkshopVmSlot {
     bool inTopLevelInit = false;
     bool aborted = false;
     bool faulted = false;
-    bool usesStftStems = false;
+    bool usesStftStereo = false;
+    bool usesStftSurround = false;
     uint32_t paramCount = 0;
     std::array<WorkshopParamSpec, kMaxWorkshopParams> paramSpecs{};
     char lastError[128] = {};

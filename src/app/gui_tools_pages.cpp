@@ -455,6 +455,7 @@ void SpatialStageApp::renderPageAdvanced(float width, float height) {
     const bool isNative = (engine_.meters().activeNativeSurround.load(std::memory_order_relaxed) != 0);
     const bool isHt = (config_.params.outputTarget != OutputTarget::Headphones);
     const bool isGreen = uiIsGreenMode_ && !isHt;
+    const bool isWorkshop = (activeSceneSlot() == SceneSlot::Workshop) && !gameOverlayEngaged_;
 
     // Header Row: Title + Right-Aligned Dolby-style "默认" Button (disabled when at default!)
     const float topY = dp(16.0f);
@@ -502,15 +503,15 @@ void SpatialStageApp::renderPageAdvanced(float width, float height) {
     const float lw = ImGui::GetContentRegionAvail().x - dp(8.0f);
 
     // 1) Independent Row 1: 虚拟声场模式 (全景声 | 虚拟 7.1 | 虚拟 2.0 音箱) — Synced with main page!
-    const bool modeLocked = isNative || isHt;
+    const bool modeLocked = isNative || isHt || isWorkshop;
     ImGui::PushFont(fonts_.regular, typo::kSectionHeader);
     ImGui::TextColored(ImVec4(0.84f, 0.89f, 0.96f, 1.0f), "虚拟声场模式");
-    if (isNative) {
+    if (isWorkshop || isNative) {
         ImGui::SameLine();
         ImGui::PushFont(fonts_.regular, typo::kBody);
-        const char* nt = "原生多声道直通中";
+        const char* nt = isWorkshop ? "创意工坊脚本接管中" : "原生多声道直通中";
         ImGui::SetCursorPosX(lw - ImGui::CalcTextSize(nt).x);
-        ImGui::TextColored(ImVec4(0.20f, 0.86f, 0.58f, 1.0f), "%s", nt);
+        ImGui::TextColored(isWorkshop ? ImVec4(0.68f, 0.58f, 0.98f, 1.0f) : ImVec4(0.20f, 0.86f, 0.58f, 1.0f), "%s", nt);
         ImGui::PopFont();
     }
     ImGui::PopFont();
@@ -582,11 +583,11 @@ void SpatialStageApp::renderPageAdvanced(float width, float height) {
     ImGui::Dummy(ImVec2(0, dp(10)));
 
     // 4) Latency & Resolution Mode
-    const bool isEaryMode = !isNative && !isHt && (config_.params.engineMode == EngineMode::EaryRef);
-    const bool isStereo20 = !isNative && !isHt && (config_.params.engineMode == EngineMode::VirtualStereo20);
-    const bool isWideMode = !isNative && (isHt || config_.params.engineMode == EngineMode::WideStage3OA ||
+    const bool isEaryMode = !isNative && !isHt && !isWorkshop && (config_.params.engineMode == EngineMode::EaryRef);
+    const bool isStereo20 = !isNative && !isHt && !isWorkshop && (config_.params.engineMode == EngineMode::VirtualStereo20);
+    const bool isWideMode = !isNative && !isWorkshop && (isHt || config_.params.engineMode == EngineMode::WideStage3OA ||
                                           config_.params.engineMode == EngineMode::WideStage71OBR);
-    const bool latDisabled = isNative || isStereo20 || isEaryMode;
+    const bool latDisabled = isNative || isStereo20 || isEaryMode || isWorkshop;
     if (latDisabled) ImGui::BeginDisabled();
     ImGui::PushFont(fonts_.regular, typo::kSectionHeader);
     ImGui::TextColored(ImVec4(0.84f, 0.89f, 0.96f, 1.0f), "延迟与解析模式");
@@ -695,29 +696,29 @@ void SpatialStageApp::renderPageAdvanced(float width, float height) {
         advSlider("LFE 分频点", nullptr, &config_.params.earyLfeCutoffHz, 40.0f, 200.0f, 80.0f, "%.0f Hz", false);
         advSlider("LFE 增益", nullptr, &config_.params.earyLfeLevelDb, -12.1f, 12.0f, 0.0f, "%+.1f dB", false);
     } else {
-        const bool vocActive = isWideMode || (isNative && !isHt);
-        const bool diffAmbActive = !isNative && !isHt &&
+        const bool vocActive = !isWorkshop && (isWideMode || (isNative && !isHt));
+        const bool diffAmbActive = !isWorkshop && !isNative && !isHt &&
                                    (config_.params.engineMode == EngineMode::WideStage3OA) &&
                                    (config_.params.roomProfile != RoomProfile::Direct);
 
         if (!isWideMode) ImGui::BeginDisabled();
         advSlider("中置泄漏",
                   isWideMode ? "将正中人声向左右前场铺开（双击恢复默认）"
-                             : "仅在全景声 / 虚拟 7.1 上混模式下生效",
+                             : (isWorkshop ? "创意工坊模式下由脚本控制" : "仅在全景声 / 虚拟 7.1 上混模式下生效"),
                   &config_.params.leakCenter, 0.0f, 1.5f, defProf.leakCenter, "%.2f", false);
         if (!isWideMode) ImGui::EndDisabled();
 
         if (!vocActive) ImGui::BeginDisabled();
         advSlider("人声直达清晰度",
                   vocActive ? "提升正中人声清晰度，不抬高底噪（双击恢复默认）"
-                            : "仅在全景声 / 虚拟 7.1 / 原生 5.1/7.1 耳机模式下生效",
+                            : (isWorkshop ? "创意工坊模式下由脚本控制" : "仅在全景声 / 虚拟 7.1 / 原生 5.1/7.1 耳机模式下生效"),
                   &config_.params.vocalDirectMix, 0.0f, 1.0f, defProf.vocalDirectMix, "%.0f%%", true);
         if (!vocActive) ImGui::EndDisabled();
 
         if (!diffAmbActive) ImGui::BeginDisabled();
         advSlider("房间混响融合度",
                   diffAmbActive ? "调节侧后方声场进入虚拟房间的混响比例（双击恢复默认）"
-                                : "仅在耳机「全景声」+「音乐室 / 混响大厅」下生效",
+                                : (isWorkshop ? "创意工坊模式下由脚本控制" : "仅在耳机「全景声」+「音乐室 / 混响大厅」下生效"),
                   &config_.params.diffuseAmbientSend, 0.0f, 1.0f, defProf.diffuseAmbientSend, "%.0f%%", true);
         if (!diffAmbActive) ImGui::EndDisabled();
 
@@ -729,7 +730,7 @@ void SpatialStageApp::renderPageAdvanced(float width, float height) {
             changed = true;
         }
         if (!isWideMode && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
-            DolbyTooltip("仅在全景声 / 虚拟 7.1 上混模式下生效", dpiScale_);
+            DolbyTooltip(isWorkshop ? "创意工坊模式下由脚本控制" : "仅在全景声 / 虚拟 7.1 上混模式下生效", dpiScale_);
         }
         ImGui::PopFont();
         if (!isWideMode) ImGui::EndDisabled();
@@ -737,7 +738,7 @@ void SpatialStageApp::renderPageAdvanced(float width, float height) {
 
     if (!isHt) {
         ImGui::Dummy(ImVec2(0, dp(8)));
-        const bool natLfeActive = isNative;
+        const bool natLfeActive = isNative && !isWorkshop;
         if (!natLfeActive) ImGui::BeginDisabled();
         ImGui::PushFont(fonts_.regular, typo::kControl);
         if (DolbyToggle("##adv_lfe_dry", &config_.params.nativeLfeDryBypass,
@@ -746,7 +747,7 @@ void SpatialStageApp::renderPageAdvanced(float width, float height) {
             changed = true;
         }
         if (!natLfeActive && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
-            DolbyTooltip("接入原生 5.1/7.1 多声道音频时生效", dpiScale_);
+            DolbyTooltip(isWorkshop ? "创意工坊模式下由脚本控制" : "接入原生 5.1/7.1 多声道音频时生效", dpiScale_);
         }
         ImGui::PopFont();
         if (!natLfeActive) ImGui::EndDisabled();
@@ -758,7 +759,7 @@ void SpatialStageApp::renderPageAdvanced(float width, float height) {
               &config_.params.userTrimDb, -12.0f, 6.0f, 0.0f, "%+.1f dB", false, false);
 
     if (isHt) {
-        const bool lfeTrimActive = !isNative && config_.params.bassBypassEnabled;
+        const bool lfeTrimActive = isWorkshop || (!isNative && config_.params.bassBypassEnabled);
         if (!lfeTrimActive) ImGui::BeginDisabled();
         ImGui::PushFont(fonts_.regular, typo::kControl);
         if (DolbyToggle("##lfe_trim", &config_.params.lfeTrimMinus10Db,
@@ -767,7 +768,7 @@ void SpatialStageApp::renderPageAdvanced(float width, float height) {
         }
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
             DolbyTooltip(lfeTrimActive ? "适配按 +10 dB 解码 LFE 声道的 AV 功放"
-                                       : "仅在家庭影院 2.0 上混且开启低频分频保护时生效", dpiScale_);
+                                       : "仅在家庭影院 2.0 上混或创意工坊模式下生效", dpiScale_);
         }
         ImGui::PopFont();
         if (!lfeTrimActive) ImGui::EndDisabled();

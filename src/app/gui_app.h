@@ -32,13 +32,12 @@
 namespace spatial {
 
 enum class AppPage : int {
-    Soundstage = 0, // 空间声场 (Hero APL Radar + 4-Scene Blue/Green Controls)
-    Equalizer = 1,  // 均衡器 (Dolby 10-band thin vertical ◎ sliders + Curve)
+    Soundstage = 0, // 空间声场 (5 Peer Scenes: 音乐 / 电影 / 游戏 / 自定义 / 创意工坊)
+    Equalizer = 1,  // 均衡器 (Unified Pro-Q Canvas + AutoEq Headphone Calibrator)
     AppsGlobal = 2, // 应用 (One-Click Global Mode + Per-App + Game 7.1)
-    Workshop = 3,   // 创意工坊 (AI-Driven 3D Programmable Soundstage)
-    Advanced = 4,   // 高级调音 (DSP fine-tuning + Audio Doctor)
-    Settings = 5,   // 设置 (General, Hotkeys, 3-step Beginner Guide, Version & Update)
-    Count = 6
+    Advanced = 3,   // 高级调音 (DSP fine-tuning + Audio Doctor)
+    Settings = 4,   // 设置 (General, Hotkeys, 3-step Beginner Guide, Version & Update)
+    Count = 5
 };
 
 // Continuous EMA + 2.5 Hz (400 ms) text latch + deadband -> ZERO telemetry ghosting!
@@ -156,7 +155,7 @@ public:
     bool startMinimized() const noexcept { return config_.startMinimized; }
     bool wantsExit() const noexcept { return wantsExit_; }
     bool needsSmoothRefresh() const noexcept {
-        return activePage_ == AppPage::Soundstage || activePage_ == AppPage::Workshop;
+        return activePage_ == AppPage::Soundstage;
     }
     void requestExit() noexcept { wantsExit_ = true; }
     void setActivePage(AppPage page) noexcept { activePage_ = page; }
@@ -184,6 +183,7 @@ private:
     }
 
     void applyTheme();
+    void applyActiveSceneToParams() noexcept;
     void syncActiveParamsToCurrentScene() noexcept;
     void pushParamsAndSave(bool saveToDisk = false);
     void updateBlueGreenStateMachine();
@@ -226,7 +226,7 @@ private:
     void renderDevicePickerModal();
 
     bool drawSpatialRadar(float width, float height);
-    void drawWorkshopDome(float width, float height);
+    bool drawWorkshopDome(float width, float height);
     void drawHpCalEqPlot(float width, float height);
 
     // Equalizer & Headphone Optimization helpers (split across gui_eq_state.cpp, gui_eq_proq.cpp, gui_eq_headphone.cpp)
@@ -254,9 +254,13 @@ private:
     void initWorkshopUi();
     void refreshUserWorkshopPresets();
     void loadWorkshopPresetByIndex(int idx, bool autoEnable);
-    bool applyWorkshopScriptText(std::string_view raw, bool autoEnable, bool saveAsDraft, bool preserveParamValues);
+    void loadWorkshopDevPresetByIndex(int devIdx, bool autoEnable);
+    bool applyWorkshopScriptText(std::string_view raw, bool autoEnable, bool saveAsDraft,
+                                 bool preserveParamValues, bool persistSavedParams = true);
     bool openWorkshopSsfxFileDialog();
     bool saveWorkshopSsfxFileDialog();
+    void resetWorkshopOrbOffsets() noexcept;
+    bool isWorkshopModifiedFromDefault() const noexcept;
     std::string activeWorkshopTitle() const;
 
     enum class DomeDragAxis : int { None = 0, Width = 1, Ambience = 2 };
@@ -374,14 +378,15 @@ private:
         std::string draftCode;
         bool hasDraft = false;
 
-        std::string activeTitle = "人声锁定 · 3D 星轨";
+        std::string activeTitle = "颅内双箱巡航";
         std::string activeAuthor = "SpatialStage 官方";
         std::string activeCategory = "空间轨迹";
-        std::string activeDesc = "主唱稳居正前不晕头，左右伴奏沿头顶 ∞ 字立体星轨丝滑环绕。";
+        std::string activeDesc = "两只虚拟监听音箱以 120° 黄金夹角绕头顺时针丝滑旋转，定位鲜明不晕不爆音。";
         std::string activeCleanCode;
         std::vector<WorkshopParamSpec> activeParams;
 
-        std::array<char, 512> promptBuf{};
+        std::array<char, 2048> promptBuf{};
+        int promptEpoch = 0;
         std::array<char, 32768> codeBuf{};
         int codeEpoch = 0;
         bool codeDirty = false;
@@ -392,6 +397,17 @@ private:
         std::string toastText;
         ImU32 toastCol = 0;
         float toastTimerSec = 0.0f;
+
+        // Interactive 3D dome orb dragging & guidance state
+        int hoveredOrb = -1;
+        int draggingOrb = -1;
+        bool dragElevMode = false;
+        ImVec2 dragGrabOffset{};
+        ImVec2 dragLastMouse{};
+        float dragTargetAzDeg = 0.0f;
+        float dragTargetElDeg = 0.0f;
+        bool highlightPasteStep = false;
+        int activeDevPresetIdx = -1; // -1 = normal preset, 0..29 = Developer Audition T01..T30
 
         // 3-frame comet motion trail history for 3D floating orbs
         static constexpr int kTrailLen = 4;
@@ -499,6 +515,7 @@ private:
     GamePresetResolver gamePresetResolver_;
     GameResolverDecision lastGameDecision_{};
     bool gameOverlayEngaged_ = false;
+    bool gameEngagedPlaneWasGreen_ = false;
     bool suppressGameSceneOverride_ = false;
 };
 
