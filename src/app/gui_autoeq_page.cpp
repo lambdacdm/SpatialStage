@@ -577,10 +577,10 @@ float SpatialStageApp::calcSoundstageHeadphoneClusterWidth(float maxPillW, bool&
         outState = 1;
     }
 
-    ImGui::PushFont(fonts_.regular, 18.0f);
+    ImGui::PushFont(fonts_.regular, 19.0f);
     const float pillW = CalcDolbyHeadphonePillWidth(outLabel.c_str(), maxPillW, dpiScale_);
     ImGui::PopFont();
-    const float detailW = outHasDetail ? dp(34.0f) : 0.0f;
+    const float detailW = outHasDetail ? dp(36.0f) : 0.0f;
     const float detailGap = outHasDetail ? dp(6.0f) : 0.0f;
     return pillW + detailGap + detailW;
 }
@@ -597,11 +597,11 @@ void SpatialStageApp::renderSoundstageHeadphoneQuickBar(float clusterStartX, flo
     const bool hpBound = hasSelection;
     const bool isHt = (p.outputTarget != OutputTarget::Headphones);
     const bool pausedBySpatial = hpBound && p.hpCalEqEnabled && p.hpCalOnlyWhenSpatialOn && !p.spatialEnabled;
-    const float btnH = dp(34.0f);
-    const float detailW = hpBound ? dp(34.0f) : 0.0f;
+    const float btnH = dp(36.0f);
+    const float detailW = hpBound ? dp(36.0f) : 0.0f;
     const float detailGap = hpBound ? dp(6.0f) : 0.0f;
 
-    ImGui::PushFont(fonts_.regular, 18.0f);
+    ImGui::PushFont(fonts_.regular, 19.0f);
     ImGui::SetCursorPos(ImVec2(clusterStartX, topY));
     const ImVec2 pillScrP0 = ImGui::GetCursorScreenPos();
     float actualPillW = 0.0f;

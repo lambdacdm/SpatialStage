@@ -1264,7 +1264,7 @@ void SpatialStageApp::renderOutputModeRibbon() {
     float subPillW = 0.0f, subPillH = 0.0f;
     ImVec2 subTs(0, 0);
     if (htSub) {
-        ImGui::PushFont(fonts_.regular, 16.5f);
+        ImGui::PushFont(fonts_.regular, 18.0f);
         subTs = ImGui::CalcTextSize(htSub);
         subPillW = subTs.x + dp(16.0f);
         subPillH = subTs.y + dp(5.0f);
@@ -1292,7 +1292,7 @@ void SpatialStageApp::renderOutputModeRibbon() {
     if (htSub) {
         const ImVec2 sp0(htStartX + htIconR * 2.0f + htGap1 + htTs.x + htGap2, cy - subPillH * 0.5f);
         dl->AddRectFilled(sp0, ImVec2(sp0.x + subPillW, sp0.y + subPillH), IM_COL32(255, 255, 255, 13), subPillH * 0.5f);
-        ImGui::PushFont(fonts_.regular, 16.5f);
+        ImGui::PushFont(fonts_.regular, 18.0f);
         dl->AddText(ImVec2(sp0.x + dp(8.0f), cy - subTs.y * 0.5f),
                     htHov ? kColTextSecondary : IM_COL32(138, 152, 178, 190), htSub);
         ImGui::PopFont();
@@ -1311,7 +1311,7 @@ void SpatialStageApp::renderOutputModeRibbon() {
 void SpatialStageApp::renderSlimBanners() {
     auto drawBanner = [&](const char* id, ImU32 bgCol, ImU32 bdCol, ImVec4 txtCol,
                           const std::string& msg, const char* actLabel, auto onAct, bool* dismissFlag) {
-        ImGui::PushFont(fonts_.regular, 17.5f);
+        ImGui::PushFont(fonts_.regular, 18.5f);
         const float banW = std::max(dp(300.0f), ImGui::GetContentRegionAvail().x - dp(32.0f));
         const float actW = (actLabel && *actLabel) ? (ImGui::CalcTextSize(actLabel).x + dp(26.0f)) : 0.0f;
         const float closeW = dismissFlag ? dp(30.0f) : 0.0f;
@@ -1431,7 +1431,7 @@ void SpatialStageApp::renderStatusFooter() {
     dl->AddRectFilled(p0, ImVec2(p0.x + w, p0.y + h), IM_COL32(10, 13, 22, 200));
     dl->AddLine(p0, ImVec2(p0.x + w, p0.y), kColHairline, 1.0f);
 
-    ImGui::PushFont(fonts_.regular, 17.5f);
+    ImGui::PushFont(fonts_.regular, 18.5f);
     const float btn1W = ImGui::CalcTextSize("切换设备").x + dp(26.0f);
     const float btn2W = ImGui::CalcTextSize("声音面板").x + dp(26.0f);
     const float iconSpace = dp(32);
@@ -1448,7 +1448,7 @@ void SpatialStageApp::renderStatusFooter() {
     dl->AddCircleFilled(ImVec2(curX + dp(4.8f), cy), dp(4.8f), dotCol, 12);
     curX += dp(20);
 
-    ImGui::PushFont(fonts_.regular, 17.5f);
+    ImGui::PushFont(fonts_.regular, 18.5f);
     const char* stTxt = !uiSnap_.audioInitialized
                             ? "初始化音频引擎..."
                             : (ok ? "运行中" : (!uiSnap_.preflight.virtualSinkPassesAudio ? "通道无信号" : "等待重连"));
@@ -1491,13 +1491,13 @@ void SpatialStageApp::renderStatusFooter() {
         ImGui::PopFont();
     }
 
-    ImGui::PushFont(fonts_.regular, 17.5f);
-    ImGui::SetCursorPos(ImVec2(w - rightBlockW, (h - dp(34)) * 0.5f));
-    if (DolbyOutlineButton("切换设备##ft_dev", ImVec2(btn1W, dp(34)), dpiScale_)) {
+    ImGui::PushFont(fonts_.regular, 18.5f);
+    ImGui::SetCursorPos(ImVec2(w - rightBlockW, (h - dp(36)) * 0.5f));
+    if (DolbyOutlineButton("切换设备##ft_dev", ImVec2(btn1W, dp(36)), dpiScale_)) {
         openDeviceModal_ = true;
     }
     ImGui::SameLine(0, dp(8));
-    if (DolbyOutlineButton("声音面板##ft_cpl", ImVec2(btn2W, dp(34)), dpiScale_)) {
+    if (DolbyOutlineButton("声音面板##ft_cpl", ImVec2(btn2W, dp(36)), dpiScale_)) {
         ShellExecuteW(nullptr, L"open", L"mmsys.cpl", nullptr, nullptr, SW_SHOWNORMAL);
     }
     ImGui::PopFont();
@@ -1528,18 +1528,18 @@ void SpatialStageApp::renderDevicePickerModal() {
         ImGui::BeginChild("##dev_scroll", ImVec2(innerW, std::min(listMaxH, dp(460.0f))), ImGuiChildFlags_None);
         const float rowW = ImGui::GetContentRegionAvail().x - dp(6.0f);
 
-        ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, 20.5f);
+        ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, 22.0f);
         ImGui::Text("① 虚拟输入通道");
         ImGui::PopFont();
         if (uiSnap_.probingDevices) {
             ImGui::SameLine(0, dp(12));
-            ImGui::PushFont(fonts_.regular, 17.5f);
+            ImGui::PushFont(fonts_.regular, 18.5f);
             ImGui::TextColored(ImVec4(0.38f, 0.85f, 1.0f, 1.0f), "正在后台检测回环信号...");
             ImGui::PopFont();
         }
         ImGui::Dummy(ImVec2(0, dp(8)));
 
-        ImGui::PushFont(fonts_.regular, 19.0f);
+        ImGui::PushFont(fonts_.regular, 19.5f);
         int vIdx = 0;
         for (const auto& ep : uiSnap_.endpoints) {
             if (!ep.isVirtualSink) continue;
@@ -1568,12 +1568,12 @@ void SpatialStageApp::renderDevicePickerModal() {
         ImGui::Separator();
         ImGui::Dummy(ImVec2(0, dp(12)));
 
-        ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, 20.5f);
+        ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, 22.0f);
         ImGui::Text("② 耳机 / 音箱输出设备");
         ImGui::PopFont();
         ImGui::Dummy(ImVec2(0, dp(8)));
 
-        ImGui::PushFont(fonts_.regular, 19.0f);
+        ImGui::PushFont(fonts_.regular, 19.5f);
         int pIdx = 0;
         for (const auto& ep : uiSnap_.endpoints) {
             if (ep.isVirtualSink) continue;
@@ -1601,9 +1601,9 @@ void SpatialStageApp::renderDevicePickerModal() {
         ImGui::Dummy(ImVec2(0, dp(10)));
         ImGui::Separator();
         ImGui::Dummy(ImVec2(0, dp(10)));
-        ImGui::PushFont(fonts_.regular, 18.0f);
+        ImGui::PushFont(fonts_.regular, 19.0f);
         ImGui::SetCursorPosX(innerW - dp(86.0f));
-        if (DolbyOutlineButton("完成", ImVec2(dp(108), dp(36)), dpiScale_, true)) {
+        if (DolbyOutlineButton("完成", ImVec2(dp(108), dp(38)), dpiScale_, true)) {
             ImGui::CloseCurrentPopup();
         }
         ImGui::PopFont();

@@ -652,7 +652,7 @@ bool SpatialStageApp::drawSpatialRadar(float width, float height) {
 
         // Soft reference angle ticks when hovering/dragging width
         if (canDragWidth && hiWidth) {
-            ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, 15.0f);
+            ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, 16.5f);
             for (float tickDeg : { 30.0f, 90.0f, 135.0f }) {
                 for (float sgn : { 1.0f, -1.0f }) {
                     const float a = sgn * tickDeg * kDeg2Rad;
@@ -701,7 +701,7 @@ bool SpatialStageApp::drawSpatialRadar(float width, float height) {
     // =========================================================================
     // LAYER 10: Compass Labels (Guaranteed outside dome apex & 150% halo!)
     // =========================================================================
-    ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, 18.0f);
+    ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, 19.0f);
     const ImVec2 sz0 = ImGui::CalcTextSize("0°");
     const ImVec2 szL = ImGui::CalcTextSize("L");
     const ImVec2 szR = ImGui::CalcTextSize("R");
