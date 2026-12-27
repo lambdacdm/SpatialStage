@@ -26,10 +26,10 @@ void SpatialStageApp::renderLeftPresetSidebar(float width, float height) {
     dl->AddLine(ImVec2(p0.x + width - 1.0f, p0.y), ImVec2(p0.x + width - 1.0f, p0.y + height), kColHairline, 1.0f);
 
     ImGui::SetCursorPos(ImVec2(dp(16), dp(22)));
-    ImGui::PushFont(fonts_.regular, 18.5f);
-    ImGui::TextDisabled(uiIsGreenMode_ ? "多声道场景" : "声场预设");
+    ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, 20.0f);
+    ImGui::TextColored(ImVec4(0.60f, 0.68f, 0.79f, 1.0f), "%s", uiIsGreenMode_ ? "多声道场景" : "声场预设");
     ImGui::PopFont();
-    ImGui::Dummy(ImVec2(0, dp(8)));
+    ImGui::Dummy(ImVec2(0, dp(10)));
 
     struct SbScene { SceneSlot slot; VectorIcon icon; const char* label; };
     const SbScene items[4] = {
@@ -41,19 +41,19 @@ void SpatialStageApp::renderLeftPresetSidebar(float width, float height) {
 
     const bool missingVirtualSink = uiSnap_.audioInitialized && !uiSnap_.preflight.hasVirtualSink;
     const SceneSlot curSlot = activeSceneSlot();
-    ImGui::PushFont(fonts_.regular, 20.5f);
+    ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, 22.0f);
     if (missingVirtualSink) ImGui::BeginDisabled();
     for (int i = 0; i < 4; ++i) {
         const auto& it = items[i];
         const bool sel = !missingVirtualSink && (curSlot == it.slot);
         ImGui::SetCursorPosX(dp(4));
-        if (DolbySidebarItem(it.label, it.icon, it.label, sel, width - dp(14), dp(50), dpiScale_)) {
+        if (DolbySidebarItem(it.label, it.icon, it.label, sel, width - dp(14), dp(52), dpiScale_)) {
             selectScene(it.slot, /*isManual=*/true, false);
         }
         if (missingVirtualSink && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
             DolbyTooltip("需先安装虚拟声卡（如 VB-Cable）后才能切换声场预设", dpiScale_);
         }
-        ImGui::Dummy(ImVec2(0, dp(4)));
+        ImGui::Dummy(ImVec2(0, dp(5)));
     }
     if (missingVirtualSink) ImGui::EndDisabled();
     ImGui::PopFont();
