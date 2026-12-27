@@ -23,6 +23,7 @@
 #include "app/workshop_presets.h"
 #include "audio/app_router.h"
 #include "audio/audio_device.h"
+#include "audio/game_preset_engine.h"
 #include "audio/process_sentinel.h"
 #include "audio/wasapi_bridge.h"
 #include "dsp/spatial_engine.h"
@@ -186,6 +187,11 @@ private:
     void syncActiveParamsToCurrentScene() noexcept;
     void pushParamsAndSave(bool saveToDisk = false);
     void updateBlueGreenStateMachine();
+    void updateGamePresetStateMachine();
+    void applyGameAcousticOverlay(const GameAcousticProfile& prof, bool isNativeSurround) noexcept;
+    void applyBridgeLatencyProfile(BridgeLatencyProfile profile, bool isManual, bool saveToDisk);
+    void upsertGamePresetRuleUi(const GamePresetRule& rule);
+    int64_t appMonotonicMs() const noexcept;
     SceneSlot classifyGreenSceneFromSessions(std::wstring* outPrimaryExe = nullptr) const;
 
     // Background MTA Control Worker Thread (ALL CoreAudio/WASAPI/WinRT COM lives strictly here!)
@@ -485,8 +491,15 @@ private:
 
     std::chrono::steady_clock::time_point lastSessionPoll_{};
     std::chrono::steady_clock::time_point lastConfigSave_{};
+    std::chrono::steady_clock::time_point appStartTime_{};
     bool configDirty_ = false;
     bool onboardingDownloadClicked_ = false;
+
+    // Per-Game Auto-Preset & Low-Latency Bridge state machine (Step 4)
+    GamePresetResolver gamePresetResolver_;
+    GameResolverDecision lastGameDecision_{};
+    bool gameOverlayEngaged_ = false;
+    bool suppressGameSceneOverride_ = false;
 };
 
 }  // namespace spatial

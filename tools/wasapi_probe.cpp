@@ -9,17 +9,22 @@
 #include <windows.h>
 #include <mmdeviceapi.h>
 #include <audioclient.h>
+#include <avrt.h>
 #include <endpointvolume.h>
 #include <functiondiscoverykeys_devpkey.h>
+#include <ksmedia.h>
 #include <tlhelp32.h>
 #include <roapi.h>
 #include <winstring.h>
 #include <inspectable.h>
 
+#include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #pragma comment(lib, "ole32.lib")
@@ -115,10 +120,179 @@ static void checkRunningAudioHosts() {
     CloseHandle(snap);
 }
 
+struct ProbeMmcssGuard {
+    HANDLE h = nullptr;
+    explicit ProbeMmcssGuard(const wchar_t* name) {
+        DWORD idx = 0;
+        h = AvSetMmThreadCharacteristicsW(name, &idx);
+        if (h) AvSetMmThreadPriority(h, AVRT_PRIORITY_CRITICAL);
+    }
+    ~ProbeMmcssGuard() {
+        if (h) AvRevertMmThreadCharacteristics(h);
+    }
+};
+
+static WAVEFORMATEXTENSIBLE makeProbeExtFormat(int channels, int sr, int bits, int validBits, bool isFloat, DWORD mask) {
+    WAVEFORMATEXTENSIBLE wfx{};
+    wfx.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
+    wfx.Format.nChannels = static_cast<WORD>(channels);
+    wfx.Format.nSamplesPerSec = static_cast<DWORD>(sr);
+    wfx.Format.wBitsPerSample = static_cast<WORD>(bits);
+    wfx.Format.nBlockAlign = static_cast<WORD>(channels * (bits / 8));
+    wfx.Format.nAvgBytesPerSec = static_cast<DWORD>(sr) * wfx.Format.nBlockAlign;
+    wfx.Format.cbSize = sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX);
+    wfx.Samples.wValidBitsPerSample = static_cast<WORD>(validBits);
+    wfx.dwChannelMask = mask;
+    wfx.SubFormat = isFloat ? KSDATAFORMAT_SUBTYPE_IEEE_FLOAT : KSDATAFORMAT_SUBTYPE_PCM;
+    return wfx;
+}
+
+static WAVEFORMATEX makeProbeLegacyPcmFormat(int channels, int sr, int bits) {
+    WAVEFORMATEX wfx{};
+    wfx.wFormatTag = WAVE_FORMAT_PCM;
+    wfx.nChannels = static_cast<WORD>(channels);
+    wfx.nSamplesPerSec = static_cast<DWORD>(sr);
+    wfx.wBitsPerSample = static_cast<WORD>(bits);
+    wfx.nBlockAlign = static_cast<WORD>(channels * (bits / 8));
+    wfx.nAvgBytesPerSec = static_cast<DWORD>(sr) * wfx.nBlockAlign;
+    wfx.cbSize = 0;
+    return wfx;
+}
+
+static DWORD defaultMaskForCh(int ch) {
+    if (ch == 2) return SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT;
+    if (ch == 6) return KSAUDIO_SPEAKER_5POINT1;
+    if (ch == 8) return KSAUDIO_SPEAKER_7POINT1_SURROUND;
+    return SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT;
+}
+
+// PKEY_AudioEngine_DeviceFormat ({f19f064d-082c-4e27-bc73-6882a1bb8e4c}, 0) — defined inline to avoid INITGUID/CMake link changes
+static const PROPERTYKEY kPkeyAudioEngineDeviceFormat = {
+    { 0xf19f064d, 0x082c, 0x4e27, { 0xbc, 0x73, 0x68, 0x82, 0xa1, 0xbb, 0x8e, 0x4c } }, 0
+};
+
+static void probePhysicalExclusiveReadOnly(IMMDevice* dev, const std::string& label, int mixCh, bool allowLiveInit) {
+    std::printf("     [Exclusive Read-Only Probe: %s]\n", label.c_str());
+
+    // 1. Hardware volume/mute support (CRITICAL for Exclusive Mode ear-safety!)
+    IAudioEndpointVolume* epVol = nullptr;
+    if (SUCCEEDED(dev->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(&epVol))) && epVol) {
+        DWORD hwMask = 0;
+        if (SUCCEEDED(epVol->QueryHardwareSupport(&hwMask))) {
+            std::printf("       EndpointVolume HW Support: mask=0x%lX (HW_VOL=%s, HW_MUTE=%s, HW_METER=%s)\n",
+                        hwMask,
+                        (hwMask & ENDPOINT_HARDWARE_SUPPORT_VOLUME) ? "YES" : "NO",
+                        (hwMask & ENDPOINT_HARDWARE_SUPPORT_MUTE) ? "YES" : "NO",
+                        (hwMask & ENDPOINT_HARDWARE_SUPPORT_METER) ? "YES" : "NO");
+        }
+        epVol->Release();
+    }
+
+    // 2. Device default format from property store (PKEY_AudioEngine_DeviceFormat)
+    IPropertyStore* store = nullptr;
+    if (SUCCEEDED(dev->OpenPropertyStore(STGM_READ, &store)) && store) {
+        PROPVARIANT pv;
+        PropVariantInit(&pv);
+        if (SUCCEEDED(store->GetValue(kPkeyAudioEngineDeviceFormat, &pv)) &&
+            pv.vt == VT_BLOB && pv.blob.cbSize >= sizeof(WAVEFORMATEX) && pv.blob.pBlobData) {
+            const auto* wf = reinterpret_cast<const WAVEFORMATEX*>(pv.blob.pBlobData);
+            WORD validBits = wf->wBitsPerSample;
+            const char* subName = (wf->wFormatTag == WAVE_FORMAT_IEEE_FLOAT) ? "FLOAT" : "PCM";
+            if (wf->wFormatTag == WAVE_FORMAT_EXTENSIBLE && pv.blob.cbSize >= sizeof(WAVEFORMATEXTENSIBLE)) {
+                const auto* wfe = reinterpret_cast<const WAVEFORMATEXTENSIBLE*>(pv.blob.pBlobData);
+                validBits = wfe->Samples.wValidBitsPerSample;
+                subName = (wfe->SubFormat == KSDATAFORMAT_SUBTYPE_IEEE_FLOAT) ? "EXT_FLOAT" : "EXT_PCM";
+            }
+            std::printf("       PKEY_AudioEngine_DeviceFormat: %uch %luHz %ubit (valid=%u) %s\n",
+                        wf->nChannels, wf->nSamplesPerSec, wf->wBitsPerSample, validBits, subName);
+        }
+        PropVariantClear(&pv);
+        store->Release();
+    }
+
+    // 3. GetDevicePeriod & IsFormatSupported(EXCLUSIVE, ..., nullptr) — strictly read-only!
+    IAudioClient* ac = nullptr;
+    if (FAILED(dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(&ac))) || !ac) {
+        std::printf("       Activate(IAudioClient) failed\n");
+        return;
+    }
+
+    REFERENCE_TIME hnsDef = 0, hnsMin = 0;
+    if (SUCCEEDED(ac->GetDevicePeriod(&hnsDef, &hnsMin))) {
+        std::printf("       GetDevicePeriod: default=%.2fms (%lld hns), min=%.2fms (%lld hns, %lld frames @ 48k)\n",
+                    hnsDef / 10000.0, static_cast<long long>(hnsDef),
+                    hnsMin / 10000.0, static_cast<long long>(hnsMin),
+                    static_cast<long long>(std::llround(48000.0 * static_cast<double>(hnsMin) / 10000000.0)));
+    }
+
+    const int testCh = (mixCh >= 8) ? 8 : ((mixCh >= 6) ? 6 : 2);
+    auto checkFmt = [&](const char* name, const WAVEFORMATEX* fmt) -> bool {
+        // Per MSDN: Exclusive IsFormatSupported MUST pass ppClosestMatch == nullptr!
+        const HRESULT hr = ac->IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, fmt, nullptr);
+        std::printf("       Exclusive 48k/%dch %-18s: %s (0x%08lX)\n",
+                    testCh, name, (hr == S_OK) ? "SUPPORTED" : "no", hr);
+        return hr == S_OK;
+    };
+
+    const DWORD mask = defaultMaskForCh(testCh);
+    WAVEFORMATEXTENSIBLE f32  = makeProbeExtFormat(testCh, 48000, 32, 32, true,  mask);
+    WAVEFORMATEXTENSIBLE i32  = makeProbeExtFormat(testCh, 48000, 32, 32, false, mask);
+    WAVEFORMATEXTENSIBLE i24c = makeProbeExtFormat(testCh, 48000, 32, 24, false, mask);
+    WAVEFORMATEXTENSIBLE i24p = makeProbeExtFormat(testCh, 48000, 24, 24, false, mask);
+    WAVEFORMATEX         l24p = makeProbeLegacyPcmFormat(testCh, 48000, 24);
+    WAVEFORMATEXTENSIBLE i16  = makeProbeExtFormat(testCh, 48000, 16, 16, false, mask);
+    WAVEFORMATEX         l16  = makeProbeLegacyPcmFormat(testCh, 48000, 16);
+
+    const WAVEFORMATEX* firstOk = nullptr;
+    const char* firstOkName = nullptr;
+    if (checkFmt("float32 (EXT)", &f32.Format) && !firstOk)    { firstOk = &f32.Format; firstOkName = "float32"; }
+    if (checkFmt("int32 (EXT)", &i32.Format) && !firstOk)      { firstOk = &i32.Format; firstOkName = "int32"; }
+    if (checkFmt("int24-in-32 (EXT)", &i24c.Format) && !firstOk){ firstOk = &i24c.Format; firstOkName = "int24-in-32"; }
+    if (checkFmt("int24-packed (EXT)", &i24p.Format) && !firstOk){ firstOk = &i24p.Format; firstOkName = "int24-packed(EXT)"; }
+    if (testCh == 2 && checkFmt("int24-packed (PCM)", &l24p) && !firstOk){ firstOk = &l24p; firstOkName = "int24-packed(PCM)"; }
+    if (checkFmt("int16 (EXT)", &i16.Format) && !firstOk)      { firstOk = &i16.Format; firstOkName = "int16(EXT)"; }
+    if (testCh == 2 && checkFmt("int16 (PCM)", &l16) && !firstOk){ firstOk = &l16; firstOkName = "int16(PCM)"; }
+
+    ac->Release();
+
+    // 4. Optional LIVE Exclusive Initialize alignment test (ONLY when --probe-exclusive-init is passed!)
+    if (allowLiveInit && firstOk) {
+        const REFERENCE_TIME reqHns = std::max<REFERENCE_TIME>(hnsMin, 30000); // >= 3.0 ms floor
+        IAudioClient* acLive = nullptr;
+        if (SUCCEEDED(dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(&acLive))) && acLive) {
+            HRESULT hr = acLive->Initialize(AUDCLNT_SHAREMODE_EXCLUSIVE, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+                                            reqHns, reqHns, firstOk, nullptr);
+            if (hr == AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED) {
+                UINT32 alignedFrames = 0;
+                if (SUCCEEDED(acLive->GetBufferSize(&alignedFrames)) && alignedFrames > 0) {
+                    const REFERENCE_TIME hnsAligned = static_cast<REFERENCE_TIME>(
+                        std::llround(10000000.0 * static_cast<double>(alignedFrames) / 48000.0));
+                    acLive->Release();
+                    acLive = nullptr;
+                    if (SUCCEEDED(dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(&acLive))) && acLive) {
+                        hr = acLive->Initialize(AUDCLNT_SHAREMODE_EXCLUSIVE, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+                                                hnsAligned, hnsAligned, firstOk, nullptr);
+                    }
+                }
+            }
+            if (SUCCEEDED(hr) && acLive) {
+                UINT32 bufF = 0;
+                acLive->GetBufferSize(&bufF);
+                std::printf("       [LIVE Exclusive Init (%s)]: SUCCESS! bufFrames=%u (%.2fms period, %.2fms 2x ping-pong)\n",
+                            firstOkName, bufF, 1000.0 * bufF / 48000.0, 2000.0 * bufF / 48000.0);
+            } else {
+                std::printf("       [LIVE Exclusive Init (%s)]: FAILED hr=0x%08lX\n", firstOkName, hr);
+            }
+            if (acLive) acLive->Release();
+        }
+    }
+}
+
 static void probeLoopbackClock(IMMDevice* dev, const std::string& label, bool tryLowPeriodKeepalive) {
     std::printf("  -> Loopback Clock Test [%s] (tryLowPeriod=%s):\n",
-                label.c_str(), tryLowPeriodKeepalive ? "YES" : "NO");
+                label.c_str(), tryLowPeriodKeepalive ? "YES(EVENTCALLBACK)" : "NO(Legacy 30ms)");
 
+    ProbeMmcssGuard mmcss(L"Pro Audio");
     IAudioClient3* renderKeepalive = nullptr;
     IAudioClient* loopbackClient = nullptr;
     WAVEFORMATEX* mixFmt = nullptr;
@@ -144,21 +318,36 @@ static void probeLoopbackClock(IMMDevice* dev, const std::string& label, bool tr
         std::printf("     GetSharedModeEnginePeriod failed: 0x%08lX\n", hrPeriod);
     }
 
+    HANDLE hKeepEvent = nullptr;
+    bool usingEventKeepalive = false;
     if (tryLowPeriodKeepalive && SUCCEEDED(hrPeriod) && minP > 0 && minP < defP) {
-        hr = renderKeepalive->InitializeSharedAudioStream(0, minP, mixFmt, nullptr);
-        std::printf("     Keepalive InitializeSharedAudioStream(minP=%u): 0x%08lX\n", minP, hr);
+        hr = renderKeepalive->InitializeSharedAudioStream(AUDCLNT_STREAMFLAGS_EVENTCALLBACK, minP, mixFmt, nullptr);
+        std::printf("     Keepalive InitializeSharedAudioStream(EVENTCALLBACK, minP=%u): 0x%08lX\n", minP, hr);
+        if (SUCCEEDED(hr)) {
+            hKeepEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+            if (hKeepEvent && SUCCEEDED(renderKeepalive->SetEventHandle(hKeepEvent))) {
+                usingEventKeepalive = true;
+            } else {
+                hr = E_FAIL;
+                if (hKeepEvent) { CloseHandle(hKeepEvent); hKeepEvent = nullptr; }
+            }
+        }
         if (FAILED(hr)) {
+            // Per MSDN: MUST release and freshly Activate after failed Initialize!
             renderKeepalive->Release();
-            dev->Activate(__uuidof(IAudioClient3), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(&renderKeepalive));
-            hr = renderKeepalive->Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 200000, 0, mixFmt, nullptr);
+            renderKeepalive = nullptr;
+            if (SUCCEEDED(dev->Activate(__uuidof(IAudioClient3), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(&renderKeepalive))) && renderKeepalive) {
+                hr = renderKeepalive->Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 300000, 0, mixFmt, nullptr);
+            }
         }
     } else {
-        hr = renderKeepalive->Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 200000, 0, mixFmt, nullptr);
+        hr = renderKeepalive->Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 300000, 0, mixFmt, nullptr);
     }
-    if (FAILED(hr)) {
+    if (FAILED(hr) || !renderKeepalive) {
         std::printf("     Keepalive Initialize failed: 0x%08lX\n", hr);
+        if (hKeepEvent) CloseHandle(hKeepEvent);
         CoTaskMemFree(mixFmt);
-        renderKeepalive->Release();
+        if (renderKeepalive) renderKeepalive->Release();
         return;
     }
 
@@ -169,6 +358,7 @@ static void probeLoopbackClock(IMMDevice* dev, const std::string& label, bool tr
     if (rc) {
         BYTE* pData = nullptr;
         if (SUCCEEDED(rc->GetBuffer(keepBufFrames, &pData))) {
+            renderKeepalive->GetBufferSize(&keepBufFrames);
             rc->ReleaseBuffer(keepBufFrames, AUDCLNT_BUFFERFLAGS_SILENT);
         }
     }
@@ -183,8 +373,9 @@ static void probeLoopbackClock(IMMDevice* dev, const std::string& label, bool tr
         std::printf("     Activate(Loopback) failed: 0x%08lX\n", hr);
         renderKeepalive->Stop();
         if (rc) rc->Release();
-        CoTaskMemFree(mixFmt);
         renderKeepalive->Release();
+        if (hKeepEvent) CloseHandle(hKeepEvent);
+        CoTaskMemFree(mixFmt);
         return;
     }
 
@@ -197,8 +388,9 @@ static void probeLoopbackClock(IMMDevice* dev, const std::string& label, bool tr
         loopbackClient->Release();
         renderKeepalive->Stop();
         if (rc) rc->Release();
-        CoTaskMemFree(mixFmt);
         renderKeepalive->Release();
+        if (hKeepEvent) CloseHandle(hKeepEvent);
+        CoTaskMemFree(mixFmt);
         return;
     }
 
@@ -206,11 +398,21 @@ static void probeLoopbackClock(IMMDevice* dev, const std::string& label, bool tr
     loopbackClient->GetService(__uuidof(IAudioCaptureClient), reinterpret_cast<void**>(&cc));
     loopbackClient->Start();
 
-    // Run for 2.0 seconds, pump silent keepalive and count loopback frames/packets
+    HANDLE hHiResTimer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    LARGE_INTEGER due500us{};
+    due500us.QuadPart = -5000LL; // 0.5 ms
+
     uint64_t totalFrames = 0;
     uint32_t packets = 0, silentPackets = 0, discontPackets = 0;
     uint32_t minPkt = 999999, maxPkt = 0;
+    std::unordered_map<uint32_t, uint32_t> pktHist;
+    std::vector<double> interArrivalMs;
+    interArrivalMs.reserve(1024);
+
     auto t0 = std::chrono::steady_clock::now();
+    auto lastPktTime = t0;
+    bool haveLastPkt = false;
+
     while (true) {
         auto now = std::chrono::steady_clock::now();
         double elapsed = std::chrono::duration<double>(now - t0).count();
@@ -235,8 +437,16 @@ static void probeLoopbackClock(IMMDevice* dev, const std::string& label, bool tr
             UINT32 frames = 0;
             DWORD flags = 0;
             if (SUCCEEDED(cc->GetBuffer(&p, &frames, &flags, nullptr, nullptr))) {
+                auto pktNow = std::chrono::steady_clock::now();
+                if (haveLastPkt) {
+                    interArrivalMs.push_back(std::chrono::duration<double, std::milli>(pktNow - lastPktTime).count());
+                }
+                lastPktTime = pktNow;
+                haveLastPkt = true;
+
                 totalFrames += frames;
                 ++packets;
+                ++pktHist[frames];
                 if (frames < minPkt) minPkt = frames;
                 if (frames > maxPkt) maxPkt = frames;
                 if (flags & AUDCLNT_BUFFERFLAGS_SILENT) ++silentPackets;
@@ -246,14 +456,44 @@ static void probeLoopbackClock(IMMDevice* dev, const std::string& label, bool tr
                 break;
             }
         }
-        Sleep(2);
+
+        if (hHiResTimer) {
+            SetWaitableTimer(hHiResTimer, &due500us, 0, nullptr, nullptr, FALSE);
+            if (usingEventKeepalive && hKeepEvent) {
+                HANDLE waits[2] = { hKeepEvent, hHiResTimer };
+                WaitForMultipleObjects(2, waits, FALSE, 15);
+            } else {
+                WaitForSingleObject(hHiResTimer, 15);
+            }
+        } else if (usingEventKeepalive && hKeepEvent) {
+            WaitForSingleObject(hKeepEvent, 10);
+        } else {
+            Sleep(1);
+        }
     }
     double actualSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     double measuredRate = static_cast<double>(totalFrames) / actualSec;
-    std::printf("     2.0s Result: frames=%llu (%.1f Hz vs nominal %lu Hz), packets=%u (min=%u, max=%u, avg=%.1fms), silent=%u, discont=%u\n",
+
+    uint32_t modePkt = 0, modeCnt = 0;
+    for (const auto& kv : pktHist) {
+        if (kv.second > modeCnt) { modeCnt = kv.second; modePkt = kv.first; }
+    }
+    double p50 = 0.0, p95 = 0.0, p99 = 0.0, pMax = 0.0;
+    if (!interArrivalMs.empty()) {
+        std::sort(interArrivalMs.begin(), interArrivalMs.end());
+        auto pct = [&](double q) {
+            size_t idx = static_cast<size_t>(std::min<double>(static_cast<double>(interArrivalMs.size() - 1),
+                                                               std::floor(q * static_cast<double>(interArrivalMs.size() - 1))));
+            return interArrivalMs[idx];
+        };
+        p50 = pct(0.50); p95 = pct(0.95); p99 = pct(0.99); pMax = interArrivalMs.back();
+    }
+
+    std::printf("     2.0s Result (keepBuf=%u, ev=%d): frames=%llu (%.1f Hz vs %lu Hz), pkts=%u (mode=%u, min=%u, max=%u), dt[p50=%.2f p95=%.2f p99=%.2f max=%.2f ms], silent=%u, discont=%u\n",
+                keepBufFrames, usingEventKeepalive ? 1 : 0,
                 totalFrames, measuredRate, loopFmt->nSamplesPerSec, packets,
-                packets ? minPkt : 0, maxPkt,
-                packets ? (1000.0 * actualSec / packets) : 0.0,
+                modePkt, packets ? minPkt : 0, maxPkt,
+                p50, p95, p99, pMax,
                 silentPackets, discontPackets);
 
     loopbackClient->Stop();
@@ -264,6 +504,8 @@ static void probeLoopbackClock(IMMDevice* dev, const std::string& label, bool tr
     CoTaskMemFree(mixFmt);
     loopbackClient->Release();
     renderKeepalive->Release();
+    if (hHiResTimer) CloseHandle(hHiResTimer);
+    if (hKeepEvent) CloseHandle(hKeepEvent);
 }
 
 static void checkFxRegistry(const std::wstring& devId) {
@@ -351,8 +593,17 @@ static void probeAudioPolicyConfig(const std::wstring& targetVirtualDevId) {
     if (roInitOk) RoUninitialize();
 }
 
-int main() {
+int main(int argc, char** argv) {
     SetConsoleOutputCP(CP_UTF8);
+    bool allowLiveExclusiveInit = false;
+    for (int a = 1; a < argc; ++a) {
+        if (std::strcmp(argv[a], "--probe-exclusive-init") == 0) {
+            allowLiveExclusiveInit = true;
+        }
+    }
+    if (allowLiveExclusiveInit) {
+        std::printf("[NOTE] --probe-exclusive-init enabled: will test live Exclusive Initialize on physical DACs!\n");
+    }
     checkRunningAudioHosts();
 
     HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -460,17 +711,18 @@ int main() {
                     minP, sr ? (1000.0 * minP / sr) : 0.0,
                     defP, sr ? (1000.0 * defP / sr) : 0.0);
 
-        if (fUtf8.find("SMSL") != std::string::npos || isDefault) {
-            std::printf("     Physical check: RAW=%s, 48kFloatSupported=%s\n",
-                        rawOk ? "YES" : "NO", autoConv48Ok ? "YES" : "NO");
-            checkFxRegistry(id);
-        }
-
         bool isCandidateVirtual =
             (fUtf8.find("CABLE Input") != std::string::npos) ||
             (fUtf8.find("VBMatrix In 1") != std::string::npos) ||
             (fUtf8.find("Voicemeeter Input") != std::string::npos) ||
             (fUtf8.find("Voicemeeter AUX Input") != std::string::npos);
+
+        if (fUtf8.find("SMSL") != std::string::npos || (isDefault && !isCandidateVirtual)) {
+            std::printf("     Physical check: RAW=%s, 48kFloatSupported=%s\n",
+                        rawOk ? "YES" : "NO", autoConv48Ok ? "YES" : "NO");
+            probePhysicalExclusiveReadOnly(dev, fUtf8, ch, allowLiveExclusiveInit);
+            checkFxRegistry(id);
+        }
 
         if (isCandidateVirtual) {
             if (firstVirtualId.empty()) firstVirtualId = id;

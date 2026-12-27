@@ -14,15 +14,21 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <vector>
 
+#include "audio/bridge_low_latency.h"
+#include "audio/game_preset_engine.h"
+#include "audio/process_sentinel.h"
+#include "audio/ring_buffer.h"
+
+#ifndef SPATIAL_AUDIO_BRIDGE_STANDALONE_TEST
 #include "app/autoeq_store.h"
 #include "app/config_store.h"
 #include "app/update_checker.h"
 #include "audio/app_router.h"
-#include "audio/process_sentinel.h"
-#include "audio/ring_buffer.h"
 #include "dsp/spatial_engine.h"
+#endif
 
 using namespace spatial;
 
@@ -116,6 +122,7 @@ static void testDriftResamplerSoak(double ppmSkew) {
     CHECK(tel.overruns.load() == 0, "Zero overruns during 35s run (maxFill=%d)", maxFillSeen);
 }
 
+#ifndef SPATIAL_AUDIO_BRIDGE_STANDALONE_TEST
 static void testHomeTheater71Channels() {
     std::printf("\n=== Home Theater 7.1 Speaker Matrix & LFE Verification ===\n");
     SpatialEngine eng;
@@ -185,6 +192,7 @@ static void testHomeTheater71Channels() {
     CHECK(sub0[3] > -25.0 && std::abs(lfeDelta - 10.0) < 0.2,
           "60 Hz LFE active (%.1fdB) & -10dB AVR trim delta = %.2f dB (expected 10.0)", sub0[3], lfeDelta);
 }
+#endif // !SPATIAL_AUDIO_BRIDGE_STANDALONE_TEST
 
 static void testSessionIdAndVoiceFilter() {
     std::printf("\n=== ProcessSentinel Zero-OpenProcess Parser & Voice Exclusion ===\n");
@@ -212,8 +220,33 @@ static void testSessionIdAndVoiceFilter() {
           !ProcessSentinel::isGameSessionPathHint(gameSid, L"steamwebhelper.exe") &&
           ProcessSentinel::isGameSessionPathHint(L"", L"Palworld-Win64-Shipping.exe"),
           "Zero-OpenProcess game path & UE shipping heuristic works without flagging launchers");
+
+    // Step 2 Red Team #3 fixes: '!' directory names, .exe suffix check, sessionPath extraction, helpers, Chinese dirs
+    const std::wstring bangSid =
+        L"{0.0.0.00000000}.{1234}|\\Device\\HarddiskVolume4\\Games\\Overcooked! 2\\Overcooked2.exe%b{0}";
+    const std::wstring osuSid =
+        L"{0.0.0.00000000}.{1234}|\\Device\\HarddiskVolume4\\Games\\osu!\\osu!.exe%b{0}";
+    const std::wstring fakeExtSid =
+        L"{0.0.0.00000000}.{1234}|\\Device\\HarddiskVolume4\\foo.exe.backup%b{0}";
+    const std::wstring cnGameSid =
+        L"{0.0.0.00000000}.{1234}|\\Device\\HarddiskVolume4\\WeGameApps\\Delta Force\\Client-Win64-Shipping.exe%b{0}";
+    CHECK(ProcessSentinel::extractExeFromSessionId(bangSid) == L"Overcooked2.exe" &&
+          ProcessSentinel::extractExeFromSessionId(osuSid) == L"osu!.exe" &&
+          ProcessSentinel::extractExeFromSessionId(fakeExtSid).empty() &&
+          ProcessSentinel::extractSessionPathFromSessionId(cnGameSid).find(L"\\Delta Force\\") != std::wstring::npos,
+          "SessionIdentifier handles '!' folders (Overcooked! 2 / osu!), strict .exe suffix & sessionPath extraction");
+
+    CHECK(ProcessSentinel::isNonGameHelperExe(L"WeGame.exe") &&
+          ProcessSentinel::isNonGameHelperExe(L"HoYoPlay.exe") &&
+          ProcessSentinel::isNonGameHelperExe(L"Overwolf.exe") &&
+          ProcessSentinel::isNonGameHelperExe(L"LosslessScaling.exe") &&
+          ProcessSentinel::classifyApp(L"WeGame.exe", false, true, true) == AppCategory::Unknown &&
+          ProcessSentinel::classifyApp(L"WeGame.exe", true, false, false) == AppCategory::Game &&
+          ProcessSentinel::isGameSessionPathHint(cnGameSid, L"Client-Win64-Shipping.exe"),
+          "Non-game helper filter blocks launchers/overlays from GameConfigStore while recognizing Chinese game dirs");
 }
 
+#ifndef SPATIAL_AUDIO_BRIDGE_STANDALONE_TEST
 static void testUpdateCheckerParsingAndSemVer() {
     std::printf("\n=== UpdateChecker SemVer 2.0, Depth-1 JSON & URL Sanitizer ===\n");
     CHECK(UpdateChecker::compareSemVer("v1.0.0", "v1.1.0") < 0 &&
@@ -659,21 +692,617 @@ static void testAutoEqStoreSecurityAndConfigPersistence() {
               inCfg.params.hpCalUserPreampDb, anyGhostEq ? 1 : 0);
         DeleteFileW(cfgPath.c_str());
     }
+
+    // 9. Step 4 Low-Latency Bridge & Per-Game Preset Rule persistence round-trip (+ INI injection sanitization)
+    {
+        wchar_t tmpDir[MAX_PATH] = {};
+        GetTempPathW(MAX_PATH, tmpDir);
+        const std::wstring cfgPath = std::wstring(tmpDir) + L"spatialstage_step4_game_rules_test.ini";
+
+        AppConfig outCfg{};
+        ConfigStore::initDefaultScenes(outCfg);
+        outCfg.bridgeLatencyProfile = BridgeLatencyProfile::LowLatency;
+        outCfg.gameAutoPresetEnabled = false;
+        GamePresetRule r1{};
+        r1.exeKey = L"CS2.exe\r\ninject=1|bad";
+        r1.mode = GamePresetMode::CompetitiveFps;
+        r1.bridgeLatencyPref = GameBridgeLatencyPref::ExclusiveLowLatency;
+        r1.autoRoute71 = true;
+        GamePresetRule r2{};
+        r2.exeKey = L"osu!.exe";
+        r2.mode = GamePresetMode::Off;
+        r2.bridgeLatencyPref = GameBridgeLatencyPref::Standard;
+        r2.autoRoute71 = false;
+        outCfg.gamePresetRules = { r1, r2 };
+
+        CHECK(ConfigStore::saveToPath(cfgPath, outCfg), "Saved Step 4 bridge & game preset rules config");
+        AppConfig inCfg{};
+        CHECK(ConfigStore::loadFromPath(cfgPath, inCfg, false) &&
+              inCfg.bridgeLatencyProfile == BridgeLatencyProfile::LowLatency &&
+              !inCfg.gameAutoPresetEnabled &&
+              inCfg.gamePresetRules.size() == 2 &&
+              inCfg.gamePresetRules[0].exeKey == L"cs2.exeinject1bad" &&
+              inCfg.gamePresetRules[0].mode == GamePresetMode::CompetitiveFps &&
+              inCfg.gamePresetRules[0].bridgeLatencyPref == GameBridgeLatencyPref::ExclusiveLowLatency &&
+              inCfg.gamePresetRules[0].autoRoute71 &&
+              inCfg.gamePresetRules[1].exeKey == L"osu!.exe" &&
+              inCfg.gamePresetRules[1].mode == GamePresetMode::Off,
+              "Step 4 ConfigStore bridgeLatencyProfile & gamePresetRules round-trip + INI sanitization passed");
+        DeleteFileW(cfgPath.c_str());
+    }
+}
+#endif // !SPATIAL_AUDIO_BRIDGE_STANDALONE_TEST
+
+static void testLowLatencyBridgeMatrixAndPhaseSlip() {
+    std::printf("\n=== Step 1: Low-Latency Watermark Matrix, StageBuf Multi-Pull, Phase-Slip & Skew ===\n");
+    constexpr int kSr = 48000;
+    constexpr int kBlk = 256;
+
+    // 1. Standard profile MUST stay 100% identical to original watermark formula
+    {
+        const WatermarkPlan stdPlan = computeWatermarkPlan(BridgeLatencyProfile::Standard, 480, 336, kBlk, false);
+        CHECK(stdPlan.baseTargetFrames == 1072 && stdPlan.minFloorFrames == 640 && stdPlan.lockBiasFrames == 0,
+              "Standard profile preserves exact legacy watermark (target=%d, floor=%d, lockBias=%d)",
+              stdPlan.baseTargetFrames, stdPlan.minFloorFrames, stdPlan.lockBiasFrames);
+    }
+
+    // Helper: simulate exact WasapiBridge renderThreadMain stageBuf + multi-pull + capture packetization + polling jitter
+    auto runBridgeSim = [&](int capP, int renP, double ppmSkew, double durationSec, int jitterFrames,
+                            uint64_t& outUnderruns, uint64_t& outOverruns, double& outEndPpm, bool& outNaN) {
+        MultiChannelSpscRing ring;
+        ring.prepare(16384, 2);
+        const WatermarkPlan plan = computeWatermarkPlan(BridgeLatencyProfile::LowLatency, capP, renP, kBlk, true);
+
+        KaiserDriftResampler resamp;
+        resamp.prepare(kSr, 2, plan.baseTargetFrames, plan.minFloorFrames, plan.lockBiasFrames);
+        DriftTelemetry tel;
+
+        const double inFactor = 1.0 + ppmSkew * 1e-6;
+        double capAccum = 0.0;
+        int stageCount = 0;
+        uint32_t rng = 0x12345678u;
+        int curJitter = 0;
+
+        std::vector<float> pkt(static_cast<size_t>(capP) * 2, 0.25f);
+        std::vector<float> outL(kBlk), outR(kBlk);
+        float* outPtrs[2] = { outL.data(), outR.data() };
+
+        outNaN = false;
+        double ppmTailSum = 0.0;
+        int ppmTailCnt = 0;
+        const int totalCallbacks = static_cast<int>(std::ceil((durationSec * kSr) / renP));
+        const int tailStartCb = static_cast<int>(std::ceil(((durationSec - 5.0) * kSr) / renP));
+        for (int cb = 0; cb < totalCallbacks; ++cb) {
+            capAccum += static_cast<double>(renP) * inFactor;
+            // Synthetic bounded capture polling jitter in [0, jitterFrames]
+            rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
+            curJitter = (jitterFrames > 0) ? static_cast<int>(rng % static_cast<uint32_t>(jitterFrames + 1)) : 0;
+            while (capAccum >= static_cast<double>(capP + curJitter)) {
+                ring.pushInterleaved(pkt.data(), capP, 2);
+                capAccum -= static_cast<double>(capP);
+            }
+            while (stageCount < renP) {
+                resamp.pullPlanar(ring, outPtrs, kBlk, &tel);
+                for (int i = 0; i < kBlk; ++i) {
+                    if (!std::isfinite(outL[i]) || !std::isfinite(outR[i])) outNaN = true;
+                }
+                stageCount += kBlk;
+            }
+            stageCount -= renP;
+            if (cb >= tailStartCb) {
+                ppmTailSum += resamp.currentPpm();
+                ++ppmTailCnt;
+            }
+        }
+        outUnderruns = tel.underruns.load();
+        outOverruns = tel.overruns.load();
+        outEndPpm = (ppmTailCnt > 0) ? (ppmTailSum / ppmTailCnt) : resamp.currentPpm();
+    };
+
+    // 2. Full (capP, renP) matrix with 0.5 ms (24-frame) polling jitter -> 0 underruns, 0 overruns, 0 NaN
+    const int pairs[][2] = {
+        {128, 128}, {144, 144}, {240, 128}, {480, 128}, {480, 144}, {480, 336}, {480, 480}
+    };
+    bool matrixAllClean = true;
+    for (const auto& pr : pairs) {
+        uint64_t u = 0, o = 0;
+        double ppm = 0.0;
+        bool nan = false;
+        runBridgeSim(pr[0], pr[1], +200.0, 12.0, 24, u, o, ppm, nan);
+        if (u != 0 || o != 0 || nan) {
+            matrixAllClean = false;
+            std::printf("    [DETAIL] pair (%d,%d) failed: underruns=%llu, overruns=%llu, nan=%d\n",
+                        pr[0], pr[1], static_cast<unsigned long long>(u), static_cast<unsigned long long>(o), nan ? 1 : 0);
+        }
+    }
+    CHECK(matrixAllClean, "All 7 (capP,renP) pairs with stageBuf multi-pull & 0.5ms jitter: 0 underruns, 0 overruns, 0 NaN");
+
+    // 3. Slow phase-slip test (-10 ppm over 45 s across capture boundary slip at (144,144) and (480,480))
+    {
+        uint64_t u1 = 0, o1 = 0, u2 = 0, o2 = 0;
+        double ppm1 = 0.0, ppm2 = 0.0;
+        bool nan1 = false, nan2 = false;
+        runBridgeSim(144, 144, -10.0, 45.0, 24, u1, o1, ppm1, nan1);
+        runBridgeSim(480, 480, -10.0, 45.0, 24, u2, o2, ppm2, nan2);
+        CHECK(u1 == 0 && o1 == 0 && !nan1 && u2 == 0 && o2 == 0 && !nan2,
+              "Slow -10 ppm phase-slip immunity over 45s: (144,144) u=%llu o=%llu, (480,480) u=%llu o=%llu",
+              static_cast<unsigned long long>(u1), static_cast<unsigned long long>(o1),
+              static_cast<unsigned long long>(u2), static_cast<unsigned long long>(o2));
+    }
+
+    // 4. Cold-start +/-500 ppm Voicemeeter skew (0 startup underruns & clean lock over 55s settle)
+    {
+        uint64_t uP = 0, oP = 0, uN = 0, oN = 0;
+        double ppmP = 0.0, ppmN = 0.0;
+        bool nanP = false, nanN = false;
+        runBridgeSim(480, 336, +500.0, 55.0, 24, uP, oP, ppmP, nanP);
+        runBridgeSim(480, 336, -500.0, 55.0, 24, uN, oN, ppmN, nanN);
+        CHECK(uP == 0 && oP == 0 && std::abs(ppmP - 500.0) < 15.0 &&
+              uN == 0 && oN == 0 && std::abs(ppmN + 500.0) < 15.0,
+              "Cold-start +/-500 ppm Voicemeeter skew: (+500 u=%llu ppm=%+.1f), (-500 u=%llu ppm=%+.1f)",
+              static_cast<unsigned long long>(uP), ppmP, static_cast<unsigned long long>(uN), ppmN);
+    }
+
+    // 5. Honest LatencyBreakdown verification (<= 22 ms Native 7.1 at low-period Exclusive, honest Exclusive 1.5*P & stageBuf)
+    {
+        const WatermarkPlan p128 = computeWatermarkPlan(BridgeLatencyProfile::ExclusiveLowLatency, 128, 128, kBlk, true);
+        const LatencyBreakdown lb128 = computeLatencyBreakdown(kSr, p128.baseTargetFrames, kBlk, 128, 128, true, 200, 128, true);
+        const WatermarkPlan p144 = computeWatermarkPlan(BridgeLatencyProfile::ExclusiveLowLatency, 144, 144, kBlk, true);
+        const LatencyBreakdown lb144 = computeLatencyBreakdown(kSr, p144.baseTargetFrames, kBlk, 144, 144, true, 200, 144, true);
+        const WatermarkPlan p240 = computeWatermarkPlan(BridgeLatencyProfile::ExclusiveLowLatency, 240, 128, kBlk, true);
+        const LatencyBreakdown lb240 = computeLatencyBreakdown(kSr, p240.baseTargetFrames, kBlk, 128, 128, true, 200, 240, true);
+        CHECK(lb128.totalE2ELatencyMs <= 22.0f && lb144.totalE2ELatencyMs <= 22.0f && lb240.totalE2ELatencyMs <= 22.0f &&
+              std::abs(lb128.stagingMs - 1.333f) < 0.02f &&
+              std::abs(lb128.renderBufferMs - 4.000f) < 0.02f,
+              "Honest E2E Native 7.1 Exclusive: (128,128)=%.2fms, (144,144)=%.2fms, (240,128)=%.2fms (all <= 22 ms!)",
+              lb128.totalE2ELatencyMs, lb144.totalE2ELatencyMs, lb240.totalE2ELatencyMs);
+    }
+
+    // 6. Shared Render Buffer Watermark Cap (e.g. SMSL minP=336, bufFrames=738 -> capped 400 in LowLatency, full 738 in Standard)
+    {
+        const int padStd = computeSharedRenderTargetPad(BridgeLatencyProfile::Standard, 336, 738, true);
+        const int padNoLowP = computeSharedRenderTargetPad(BridgeLatencyProfile::LowLatency, 336, 738, false);
+        const int padLowSmsl = computeSharedRenderTargetPad(BridgeLatencyProfile::LowLatency, 336, 738, true);
+        const int padExclFb = computeSharedRenderTargetPad(BridgeLatencyProfile::ExclusiveLowLatency, 336, 738, true);
+        const int padLow128 = computeSharedRenderTargetPad(BridgeLatencyProfile::LowLatency, 128, 280, true);
+        const int padTight = computeSharedRenderTargetPad(BridgeLatencyProfile::LowLatency, 480, 480, true);
+
+        const WatermarkPlan wpStd = computeWatermarkPlan(BridgeLatencyProfile::Standard, 480, 336, kBlk, false);
+        const WatermarkPlan wpLow = computeWatermarkPlan(BridgeLatencyProfile::LowLatency, 480, 336, kBlk, true);
+        const LatencyBreakdown lbStdSmsl = computeLatencyBreakdown(kSr, wpStd.baseTargetFrames, kBlk, 336, padStd, false, 1160, 480, false);
+        const LatencyBreakdown lbLowSmslMusic = computeLatencyBreakdown(kSr, wpLow.baseTargetFrames, kBlk, 336, padLowSmsl, false, 1160, 480, true);
+        const LatencyBreakdown lbLowSmsl71 = computeLatencyBreakdown(kSr, wpLow.baseTargetFrames, kBlk, 336, padLowSmsl, false, 200, 480, true);
+
+        CHECK(padStd == 738 && padNoLowP == 738 && padLowSmsl == 400 && padExclFb == 400 &&
+              padLow128 == 192 && padTight == 480 &&
+              std::abs(lbStdSmsl.renderBufferMs - 11.875f) < 0.02f &&
+              std::abs(lbLowSmslMusic.renderBufferMs - 4.833f) < 0.02f &&
+              std::abs((lbStdSmsl.renderBufferMs - lbLowSmslMusic.renderBufferMs) - 7.042f) < 0.05f &&
+              lbLowSmslMusic.totalBridgeLatencyMs < 46.0f &&
+              lbLowSmsl71.totalE2ELatencyMs < 31.0f,
+              "Shared render cap: SMSL Standard=%.2fms vs LowLatency=%.2fms (-%.2fms render; Music bridge=%.2fms, 7.1 E2E=%.2fms)",
+              lbStdSmsl.renderBufferMs, lbLowSmslMusic.renderBufferMs,
+              lbStdSmsl.renderBufferMs - lbLowSmslMusic.renderBufferMs,
+              lbLowSmslMusic.totalBridgeLatencyMs, lbLowSmsl71.totalE2ELatencyMs);
+    }
+}
+
+static void testDeferredAutoBackoffAndPcmPacker() {
+    std::printf("\n=== Step 1: Deferred Auto-Backoff, DominantPacketTracker & UB-Free PCM Packer ===\n");
+
+    // 1. Positive Auto-Backoff (true scheduling jitter -> +64 bump, 2.0 s cooldown, ceiling clamp)
+    {
+        DeferredAutoBackoff ab;
+        ab.reset();
+        auto feedLocked = [&](double sec) {
+            const int n = static_cast<int>(std::ceil(sec / 0.01));
+            for (int i = 0; i < n; ++i) ab.onLockedTick(0.01);
+        };
+        feedLocked(1.2); // >= 1.0 s armed (realistic 10 ms ticks)
+        ab.onUnderrun(2000000, 1995000, 0);
+        // Normal capture packet arrives 10 ms after previous push (no stall, no discontinuity)
+        const int b1 = ab.evaluate(2006000, 2005000, 0, false, 10.0, 640, 1056);
+        // Immediate second underrun inside 2.0 s cooldown must NOT bump
+        feedLocked(0.5);
+        ab.onUnderrun(2500000, 2495000, 0);
+        const int bCooldown = ab.evaluate(2506000, 2505000, 0, false, 10.0, 640, 1056);
+        // After >= 2.0 s locked, another jitter underrun bumps to 128
+        feedLocked(2.1);
+        ab.onUnderrun(4700000, 4695000, 0);
+        const int b2 = ab.evaluate(4706000, 4705000, 0, false, 10.0, 640, 1056);
+        CHECK(b1 == 64 && bCooldown == -1 && b2 == 128 && ab.backoffFrames() == 128,
+              "Deferred Auto-Backoff positive: b1=%d, cooldown=%d, b2=%d", b1, bCooldown, b2);
+    }
+
+    // 2. Negative Auto-Backoff (500 ms capture stall + delayed DATA_DISCONTINUITY -> MUST VETO!)
+    {
+        DeferredAutoBackoff ab;
+        ab.reset();
+        auto feedLocked = [&](double sec) {
+            const int n = static_cast<int>(std::ceil(sec / 0.01));
+            for (int i = 0; i < n; ++i) ab.onLockedTick(0.01);
+        };
+        feedLocked(2.5);
+        ab.onUnderrun(3012000, 3000000, 0);
+        // Capture resumes 500 ms later with DATA_DISCONTINUITY
+        ab.noteDiscontinuity();
+        const int bDisc = ab.evaluate(3505000, 3500000, 0, false, 10.0, 640, 1056);
+
+        // Also test pure stall gap (> 35 ms) even WITHOUT DATA_DISCONTINUITY flag -> MUST VETO!
+        feedLocked(2.5);
+        ab.onUnderrun(6012000, 6000000, 0);
+        const int bStall = ab.evaluate(6085000, 6080000, 0, false, 10.0, 640, 1056);
+        CHECK(bDisc == -1 && bStall == -1 && ab.backoffFrames() == 0,
+              "Deferred Auto-Backoff vetoes DATA_DISCONTINUITY & >35ms capture stalls (backoff=%d)", ab.backoffFrames());
+    }
+
+    // 3. DominantPacketTracker ignores partial startup and coalesced >960 bursts
+    {
+        DominantPacketTracker tr;
+        tr.reset(480);
+        tr.push(48);   // partial startup ignored
+        tr.push(1440); // coalesced burst ignored
+        bool changed = false;
+        for (int i = 0; i < 10; ++i) {
+            if (tr.push(144)) changed = true;
+        }
+        CHECK(changed && tr.dominant() == 144,
+              "DominantPacketTracker cleanly converges to steady 144 frames while rejecting 48/1440 outliers");
+    }
+
+    // 4. UB-free PCM Packer: +1.0f / -1.0f / NaN / +Inf across Float32, Int32, Int24In32, Int24Packed, Int16 + SW volume
+    {
+        const float qNaN = std::numeric_limits<float>::quiet_NaN();
+        const float pInf = std::numeric_limits<float>::infinity();
+        const float inL[4] = { +1.0f, -1.0f, qNaN, +1.5f };
+        const float inR[4] = { 0.0f,  +0.5f, pInf, -1.5f };
+        const float* ptrs[2] = { inL, inR };
+
+        // Int32: +1.0f MUST clamp to +2147483647 (NEVER INT32_MIN UB wrap!), NaN/Inf -> 0
+        PcmFormatPacker p32;
+        p32.prepare(48000, BridgeOutputFormat::Int32, false);
+        int32_t out32[8] = {};
+        p32.packPlanar(ptrs, 2, 4, reinterpret_cast<uint8_t*>(out32));
+        CHECK(out32[0] == INT32_MAX && out32[1] == 0 &&
+              out32[2] == INT32_MIN && out32[3] == 1073741824 &&
+              out32[4] == 0 && out32[5] == 0 &&
+              out32[6] == INT32_MAX && out32[7] == INT32_MIN,
+              "Int32 packer has 0 UB wraparound at +1.0f/+1.5f & sanitizes NaN/Inf");
+
+        // Int24In32: MUST be MSB-aligned (low byte 0x00)
+        PcmFormatPacker p24c;
+        p24c.prepare(48000, BridgeOutputFormat::Int24In32, false);
+        uint32_t out24c[8] = {};
+        p24c.packPlanar(ptrs, 2, 4, reinterpret_cast<uint8_t*>(out24c));
+        CHECK(out24c[0] == 0x7FFFFF00u && out24c[2] == 0x80000000u &&
+              (out24c[3] & 0xFFu) == 0u && out24c[4] == 0u,
+              "Int24-in-32 packer is exact MSB-aligned (0x%08X / 0x%08X)", out24c[0], out24c[2]);
+
+        // Int24Packed: 3-byte little-endian (+1.0 -> 0x7FFFFF, -1.0 -> 0x800000)
+        PcmFormatPacker p24p;
+        p24p.prepare(48000, BridgeOutputFormat::Int24Packed, false);
+        uint8_t out24p[24] = {};
+        p24p.packPlanar(ptrs, 2, 4, out24p);
+        const uint32_t s0 = uint32_t(out24p[0]) | (uint32_t(out24p[1]) << 8) | (uint32_t(out24p[2]) << 16);
+        const uint32_t s2 = uint32_t(out24p[6]) | (uint32_t(out24p[7]) << 8) | (uint32_t(out24p[8]) << 16);
+        CHECK(s0 == 0x7FFFFFu && s2 == 0x800000u,
+              "Int24-packed 3-byte little-endian exact (+1.0=0x%06X, -1.0=0x%06X)", s0, s2);
+
+        // Int16 TPDF dither + Exclusive SW volume mute safety
+        PcmFormatPacker p16;
+        p16.prepare(48000, BridgeOutputFormat::Int16, true);
+        std::vector<float> zL(2048, 0.0f), zR(2048, 1.0f);
+        const float* zPtrs[2] = { zL.data(), zR.data() };
+        std::vector<int16_t> out16(4096, 0);
+        p16.packPlanar(zPtrs, 2, 2048, reinterpret_cast<uint8_t*>(out16.data()), 0.5f, false);
+        double meanZeroCh = 0.0;
+        bool ditherWithin1Lsb = true;
+        for (int i = 0; i < 2048; ++i) {
+            meanZeroCh += out16[2 * i];
+            if (std::abs(out16[2 * i]) > 1) ditherWithin1Lsb = false;
+        }
+        meanZeroCh /= 2048.0;
+        // Now test mute engages cleanly to exact 0 (ear-blast guard!)
+        std::vector<int16_t> outMuted(4096, 0);
+        p16.packPlanar(zPtrs, 2, 2048, reinterpret_cast<uint8_t*>(outMuted.data()), 1.0f, true);
+        CHECK(ditherWithin1Lsb && std::abs(meanZeroCh) < 0.15 &&
+              std::abs(out16[2 * 2047 + 1] - 16384) <= 2 &&
+              std::abs(outMuted[2 * 2047 + 1]) <= 1,
+              "Int16 TPDF dither (mean=%.3f, <=1 LSB) & Exclusive SW vol/mute (0.5=%d, muted=%d)",
+              meanZeroCh, static_cast<int>(out16[2 * 2047 + 1]), static_cast<int>(outMuted[2 * 2047 + 1]));
+    }
+}
+
+static void testGamePresetResolverStateMachine() {
+    std::printf("\n=== Step 2: Per-Game Auto-Preset Resolver State Machine (All Red Team #3 Cases) ===\n");
+    const std::wstring kVirt = L"{0.0.0.00000000}.{virt-sink}";
+    const std::wstring kPhys = L"{0.0.0.00000000}.{phys-smsl}";
+
+    auto makeSession = [&](uint32_t pid, const wchar_t* exe, AppCategory cat, bool active,
+                           bool activeOnVirt, bool routedToVirt,
+                           std::vector<std::wstring> endpoints, const wchar_t* path = L"") {
+        AudioSessionEntry s{};
+        s.pid = pid;
+        s.allPids = { pid };
+        s.exeName = exe;
+        s.displayName = exe;
+        s.category = cat;
+        s.isKnownGame = (cat == AppCategory::Game);
+        s.isVoiceExcluded = (cat == AppCategory::Voice);
+        s.isActive = active;
+        s.activeStreamOnVirtual = activeOnVirt;
+        s.isRoutedToVirtual = routedToVirt;
+        s.allEndpointIds = std::move(endpoints);
+        s.endpointId = s.allEndpointIds.empty() ? L"" : s.allEndpointIds.front();
+        s.sessionPath = path;
+        return s;
+    };
+
+    // 1. Built-in zero-OpenProcess genre heuristics + UE folder-token fallback + Rhythm opt-out + INI/NaN sanitize
+    {
+        CHECK(game_preset_util::classifyGameGenreHint(L"cs2.exe") == GameGenreHint::CompetitiveFps &&
+              game_preset_util::classifyGameGenreHint(L"eldenring.exe") == GameGenreHint::Immersive3A &&
+              game_preset_util::classifyGameGenreHint(L"osu!.exe") == GameGenreHint::RhythmOptOut &&
+              game_preset_util::classifyGameGenreHint(L"Client-Win64-Shipping.exe",
+                  L"\\Device\\HarddiskVolume4\\WeGameApps\\Delta Force\\Client-Win64-Shipping.exe") == GameGenreHint::CompetitiveFps &&
+              game_preset_util::classifyGameGenreHint(L"Client-Win64-Shipping.exe",
+                  L"\\Device\\HarddiskVolume4\\Kuro Games\\Wuthering Waves\\Client-Win64-Shipping.exe") == GameGenreHint::Immersive3A &&
+              game_preset_util::canonicalizeExeKey(L" CS2.exe\r\ninject=1 ") == L"cs2.exeinject1",
+              "Genre heuristics (FPS/3A/Rhythm/UE folder tokens) & INI-safe canonicalizeExeKey passed");
+
+        GameAcousticProfile bad{};
+        bad.roomProfile = 99;
+        bad.stretchMaxDeg = std::numeric_limits<float>::quiet_NaN();
+        bad.nativeLfeGainDb = +99.0f;
+        bad.nativeSurroundTrimDb = -50.0f;
+        bad.sanitize();
+        CHECK(bad.roomProfile == 2 && std::isfinite(bad.stretchMaxDeg) &&
+              bad.nativeLfeGainDb == 6.0f && bad.nativeSurroundTrimDb == -3.0f,
+              "GameAcousticProfile::sanitize clamps out-of-range & NaN values safely");
+    }
+
+    // 2. Per-App vs Global Mode eligibility + Heuristic FPS never auto-Exclusive + Rhythm Opt-Out no-op
+    {
+        GamePresetResolver r;
+        GameResolverInput in{};
+        in.virtualEndpointId = kVirt;
+        in.physicalEndpointId = kPhys;
+        in.globalModeRunning = false; // Per-App Mode
+        in.currentSceneSlot = 0; // Music
+        in.currentBridgeLatency = BridgeLatencyProfile::Standard;
+        in.sessions = {
+            makeSession(100, L"Spotify.exe", AppCategory::Music, true, true, true, { kVirt }),
+            makeSession(200, L"cs2.exe", AppCategory::Game, true, false, false, { kPhys }) // Unrouted on physical!
+        };
+        auto d1 = r.tick(in, 1000);
+        CHECK(!d1.isEngaged, "Per-App Mode: unrouted physical game does NOT hijack routed Spotify");
+
+        // Rhythm game on virtual sink -> Opt-Out no-op!
+        in.sessions = { makeSession(300, L"osu!.exe", AppCategory::Game, true, true, true, { kVirt }) };
+        auto dOsu = r.tick(in, 2000);
+        CHECK(!dOsu.isEngaged, "Rhythm game (osu!.exe) defaults to Off opt-out and never hijacks audio");
+
+        // Global Mode (isRoutedToVirtual == false!) with CS2 on virtual sink -> engages FPS + LowLatency (NEVER auto-Exclusive!)
+        in.globalModeRunning = true;
+        in.sessions = { makeSession(200, L"cs2.exe", AppCategory::Game, true, true, false, { kVirt }) };
+        auto d2 = r.tick(in, 3000);
+        CHECK(d2.isEngaged && d2.effectiveMode == GamePresetMode::CompetitiveFps &&
+              d2.effectiveAcoustic.roomProfile == 1 &&
+              d2.effectiveBridgeLatency == BridgeLatencyProfile::LowLatency &&
+              d2.acousticChanged && d2.bridgeLatencyChanged && d2.osdEvent == GameOsdEvent::Engaged,
+              "Global Mode CS2 engages CompetitiveFps + LowLatency (never auto-Exclusive!)");
+    }
+
+    // 3. Hard Voice-Exclusive Safety Gate (multi-endpoint inactive Discord + 30s anti-flap cooldown + Per-App block)
+    {
+        GamePresetResolver r;
+        GamePresetRule rule{};
+        rule.exeKey = L"cs2.exe";
+        rule.mode = GamePresetMode::CompetitiveFps;
+        rule.bridgeLatencyPref = GameBridgeLatencyPref::ExclusiveLowLatency;
+        r.upsertRule(rule);
+
+        GameResolverInput in{};
+        in.virtualEndpointId = kVirt;
+        in.physicalEndpointId = kPhys;
+        in.globalModeRunning = true;
+        in.currentBridgeLatency = BridgeLatencyProfile::Standard;
+        in.sessions = { makeSession(200, L"cs2.exe", AppCategory::Game, true, true, false, { kVirt }) };
+        auto dExcl = r.tick(in, 1000);
+
+        // Mid-match: INACTIVE Discord sits on BOTH virtual & physical endpoints (tests multi-endpoint dedup fix!)
+        in.sessions.push_back(makeSession(900, L"Discord.exe", AppCategory::Voice, false, false, false, { kVirt, kPhys }));
+        auto dDown = r.tick(in, 2000);
+
+        // Discord closes at t=3000 -> MUST stay downgraded during 30s anti-flap cooldown!
+        in.sessions.pop_back();
+        auto dCool = r.tick(in, 15000);
+        // After 30s cooldown (t=33000) -> safely re-promotes to ExclusiveLowLatency!
+        auto dPromo = r.tick(in, 33000);
+
+        // Switching to Per-App Mode MUST immediately block Exclusive!
+        in.globalModeRunning = false;
+        in.sessions[0].isRoutedToVirtual = true;
+        auto dPerApp = r.tick(in, 34000);
+
+        CHECK(dExcl.effectiveBridgeLatency == BridgeLatencyProfile::ExclusiveLowLatency &&
+              dDown.effectiveBridgeLatency == BridgeLatencyProfile::LowLatency &&
+              dDown.bridgeLatencyChanged &&
+              dDown.exclusiveDowngradeReason == ExclusiveDowngradeReason::VoiceAppOnPhysical &&
+              dDown.blockingVoiceExe == L"Discord.exe" &&
+              dCool.effectiveBridgeLatency == BridgeLatencyProfile::LowLatency &&
+              dCool.exclusiveDowngradeReason == ExclusiveDowngradeReason::VoiceCooldownActive &&
+              dPromo.effectiveBridgeLatency == BridgeLatencyProfile::ExclusiveLowLatency &&
+              dPromo.bridgeLatencyChanged &&
+              dPerApp.effectiveBridgeLatency == BridgeLatencyProfile::LowLatency &&
+              dPerApp.exclusiveDowngradeReason == ExclusiveDowngradeReason::PerAppModeBlocked,
+              "Voice-Exclusive Safety Gate (inactive multi-ep Discord, 30s cooldown, Per-App block) passed");
+    }
+
+    // 4. Dual-Plane Blue (2.0) <-> Green (7.1) Cutscene Flips (no override reset, no bridge restart, no OSD spam!)
+    {
+        GamePresetResolver r;
+        GameResolverInput in{};
+        in.virtualEndpointId = kVirt;
+        in.physicalEndpointId = kPhys;
+        in.globalModeRunning = true;
+        in.isNativeSurround = false; // Blue 2.0 intro video
+        in.sessions = { makeSession(500, L"eldenring.exe", AppCategory::Game, true, true, false, { kVirt }) };
+        auto dBlue = r.tick(in, 1000);
+        in.currentBridgeLatency = dBlue.effectiveBridgeLatency;
+
+        // Flip to Green 7.1 gameplay
+        in.isNativeSurround = true;
+        auto dGreen = r.tick(in, 2000);
+        // Steady Green tick -> idempotent (no redundant change!)
+        auto dSteady = r.tick(in, 3000);
+
+        CHECK(dBlue.isEngaged && dBlue.effectiveMode == GamePresetMode::Immersive3A &&
+              dGreen.isEngaged && dGreen.acousticChanged && !dGreen.bridgeLatencyChanged &&
+              dGreen.osdEvent == GameOsdEvent::None &&
+              std::abs(dGreen.effectiveAcoustic.nativeLfeGainDb - 1.5f) < 0.01f &&
+              !dSteady.acousticChanged && !dSteady.bridgeLatencyChanged,
+              "Blue <-> Green cutscene flip re-applies plane overlay with 0 bridge restart & 0 OSD spam");
+    }
+
+    // 5. Dual-Condition Hysteresis (4s process exit vs 60s silent cutscene vs 20s Alt-Tab with Spotify)
+    {
+        GamePresetResolver r;
+        GameResolverInput in{};
+        in.virtualEndpointId = kVirt;
+        in.physicalEndpointId = kPhys;
+        in.globalModeRunning = true;
+        in.currentSceneSlot = 0; // Music
+        in.currentBridgeLatency = BridgeLatencyProfile::Standard;
+        in.currentWorkshopEnabled = true; // Verify Workshop suspend + restore!
+        in.sessions = { makeSession(600, L"cs2.exe", AppCategory::Game, true, true, false, { kVirt }) };
+
+        auto dStart = r.tick(in, 1000);
+        in.currentBridgeLatency = dStart.effectiveBridgeLatency;
+        in.currentWorkshopEnabled = false;
+
+        // Silent 35s cutscene with NO competing audio -> MUST HOLD (< 60s)!
+        in.sessions[0].isActive = false;
+        in.sessions[0].activeStreamOnVirtual = false;
+        auto dCut35 = r.tick(in, 36000);
+
+        // User Alt-Tabs and starts Spotify -> yields at 20s from silent start!
+        in.sessions.push_back(makeSession(100, L"Spotify.exe", AppCategory::Music, true, true, false, { kVirt }));
+        auto dAltTab = r.tick(in, 37000); // silentSince=36000 -> wait, silentSince was set at t=36000; check t=56000!
+        auto dAltTabDone = r.tick(in, 56000);
+
+        CHECK(dStart.shouldSuspendWorkshop && dCut35.isEngaged && dAltTab.isEngaged &&
+              !dAltTabDone.isEngaged && dAltTabDone.shouldRestorePriorScene &&
+              dAltTabDone.shouldRestorePriorBridgeLatency && dAltTabDone.shouldRestoreWorkshop &&
+              dAltTabDone.restoreSceneSlot == 0 && dAltTabDone.restoreBridgeLatency == BridgeLatencyProfile::Standard,
+              "Silent cutscene holds 35s, Alt-Tab with Spotify yields at 20s & restores Music/Standard/Workshop");
+
+        // Fast process exit (session completely gone) -> restores in 4s (NOT 20s!)
+        in.currentBridgeLatency = BridgeLatencyProfile::Standard;
+        in.sessions = { makeSession(601, L"cs2.exe", AppCategory::Game, true, true, false, { kVirt }) };
+        r.tick(in, 60000);
+        in.sessions.clear();
+        auto dExit2s = r.tick(in, 62000);
+        auto dExit5s = r.tick(in, 66500);
+        CHECK(dExit2s.isEngaged && !dExit5s.isEngaged && dExit5s.shouldRestorePriorScene,
+              "Process exit restores cleanly after 4s handoff grace (not 20s stale delay)");
+    }
+
+    // 6. Independent Scene/Latency Overrides + PID-tracked Alt-Tab vs Restart + Multi-Game Tie-Break
+    {
+        GamePresetResolver r;
+        GameResolverInput in{};
+        in.virtualEndpointId = kVirt;
+        in.physicalEndpointId = kPhys;
+        in.globalModeRunning = true;
+        in.currentSceneSlot = 0;
+        in.currentBridgeLatency = BridgeLatencyProfile::Standard;
+        in.sessions = { makeSession(1000, L"cs2.exe", AppCategory::Game, true, true, false, { kVirt }) };
+        auto d0 = r.tick(in, 1000);
+        in.currentBridgeLatency = d0.effectiveBridgeLatency;
+
+        // User manually selects Movie scene (does NOT override bridge latency!)
+        r.notifyUserManualSceneChange(2000);
+        auto dMan = r.tick(in, 3000);
+
+        // User Alt-Tabs to Spotify past 20s yield (PID 1000 still alive!) -> exits WITHOUT yanking Movie back to Music,
+        // yet STILL restores bridge latency back to Standard!
+        in.sessions = {
+            makeSession(1000, L"cs2.exe", AppCategory::Game, false, false, false, { kVirt }),
+            makeSession(100, L"Spotify.exe", AppCategory::Music, true, true, false, { kVirt })
+        };
+        r.tick(in, 4000);
+        auto dYield = r.tick(in, 25000);
+        in.currentBridgeLatency = dYield.effectiveBridgeLatency;
+
+        // Alt-Tab BACK to SAME PID 1000 -> MUST remember sceneOverriddenByUser!
+        in.sessions = { makeSession(1000, L"cs2.exe", AppCategory::Game, true, true, false, { kVirt }) };
+        auto dReturnSamePid = r.tick(in, 26000);
+
+        // Close CS2 and relaunch with BRAND-NEW PID 5000 -> MUST reset manual override & engage automatically!
+        in.sessions.clear();
+        r.tick(in, 27000);
+        r.tick(in, 32000);
+        in.sessions = { makeSession(5000, L"cs2.exe", AppCategory::Game, true, true, false, { kVirt }) };
+        auto dRestartNewPid = r.tick(in, 33000);
+
+        // Multi-game tie-break: brand-new launch of eldenring.exe (PID 7000) beats steady incumbent cs2.exe!
+        in.sessions.push_back(makeSession(7000, L"eldenring.exe", AppCategory::Game, true, true, false, { kVirt }));
+        auto dNewGameWins = r.tick(in, 34000);
+        // Next steady tick keeps incumbent eldenring.exe (no ping-pong!)
+        auto dNoPingPong = r.tick(in, 35000);
+
+        CHECK(dMan.sceneOverriddenByUser && !dMan.acousticActive &&
+              !dYield.shouldRestorePriorScene && dYield.shouldRestorePriorBridgeLatency &&
+              dReturnSamePid.sceneOverriddenByUser && !dReturnSamePid.acousticActive &&
+              !dRestartNewPid.sceneOverriddenByUser && dRestartNewPid.acousticActive &&
+              dNewGameWins.activeGameKey == L"eldenring.exe" && dNewGameWins.osdEvent == GameOsdEvent::SwitchedGame &&
+              dNoPingPong.activeGameKey == L"eldenring.exe" && dNoPingPong.osdEvent == GameOsdEvent::None,
+              "Independent overrides, Alt-Tab same-PID memory, restart new-PID reset & multi-game tie-break passed");
+    }
+
+    // 7. Remembered tweaks & Master toggle OFF clean disengage
+    {
+        GamePresetResolver r;
+        GameAcousticProfile customFps = GameAcousticProfile::competitiveFps();
+        customFps.nativeSurroundTrimDb = +4.0f;
+        r.recordGameTweaks(L"cs2.exe", GamePresetMode::CompetitiveFps, customFps);
+
+        GameResolverInput in{};
+        in.virtualEndpointId = kVirt;
+        in.physicalEndpointId = kPhys;
+        in.globalModeRunning = true;
+        in.isNativeSurround = true;
+        in.sessions = { makeSession(800, L"cs2.exe", AppCategory::Game, true, true, false, { kVirt }) };
+        auto dTw = r.tick(in, 1000);
+        in.autoPresetMasterEnabled = false;
+        auto dOff = r.tick(in, 2000);
+
+        CHECK(dTw.isEngaged && std::abs(dTw.effectiveAcoustic.nativeSurroundTrimDb - 4.0f) < 0.01f &&
+              dTw.needsBackgroundSessionPoll &&
+              !dOff.isEngaged && dOff.shouldRestorePriorScene && !dOff.needsBackgroundSessionPoll,
+              "Remembered per-game tweaks overlay & Master toggle OFF clean restore passed");
+    }
 }
 
 int main() {
     testDriftResamplerSoak(+200.0);
     testDriftResamplerSoak(-200.0);
-    testHomeTheater71Channels();
     testSessionIdAndVoiceFilter();
+    testLowLatencyBridgeMatrixAndPhaseSlip();
+    testDeferredAutoBackoffAndPcmPacker();
+    testGamePresetResolverStateMachine();
+#ifndef SPATIAL_AUDIO_BRIDGE_STANDALONE_TEST
+    testHomeTheater71Channels();
     testAppRouterRegistryScrub();
     testUpdateCheckerParsingAndSemVer();
     testConfigStoreBlueGreenDefaults();
     testAppRouterSehSelfProbe();
     testAutoEqStoreSecurityAndConfigPersistence();
+#endif
 
     std::printf("\n============================================\n");
-    std::printf("Phase 2/4+AutoEq Audio Bridge Tests: %s (failures=%d)\n",
+    std::printf("Audio Bridge & Per-Game Preset Tests: %s (failures=%d)\n",
                 g_failures == 0 ? "ALL PASSED" : "FAILED", g_failures);
     return g_failures == 0 ? 0 : 1;
 }

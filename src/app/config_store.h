@@ -5,6 +5,8 @@
 #include <string>
 #include <vector>
 
+#include "audio/bridge_low_latency.h"
+#include "audio/game_preset_engine.h"
 #include "dsp/spatial_types.h"
 
 namespace spatial {
@@ -119,6 +121,11 @@ struct AppConfig {
     std::array<PeqBandSpec, kMaxCustomPeqBands> hpCalCustomRawPeq{};
     int hpCalCustomRawCount = 0;
     float hpCalCustomRawPreampDb = 0.0f;
+
+    // Low-Latency Audio Bridge & Per-Game Auto-Preset preferences
+    BridgeLatencyProfile bridgeLatencyProfile = BridgeLatencyProfile::Standard;
+    bool gameAutoPresetEnabled = true;
+    std::vector<GamePresetRule> gamePresetRules;
 };
 
 class ConfigStore {

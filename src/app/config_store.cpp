@@ -434,6 +434,21 @@ bool ConfigStore::saveToPath(const std::wstring& path, const AppConfig& cfg) {
           << b.freqHz << "," << b.gainDb << "," << b.q << "\n";
     }
 
+    // Low-Latency Audio Bridge & Per-Game Auto-Preset preferences
+    f << "bridgeLatencyProfile=" << static_cast<int>(cfg.bridgeLatencyProfile) << "\n";
+    f << "gameAutoPresetEnabled=" << (cfg.gameAutoPresetEnabled ? 1 : 0) << "\n";
+    const size_t nGameRules = std::min<size_t>(cfg.gamePresetRules.size(), 128u);
+    f << "gameRuleCount=" << nGameRules << "\n";
+    for (size_t i = 0; i < nGameRules; ++i) {
+        const auto& r = cfg.gamePresetRules[i];
+        const std::wstring cleanKey = game_preset_util::canonicalizeExeKey(r.exeKey);
+        if (cleanKey.empty()) continue;
+        f << "gameRule" << i << "=" << AudioDeviceManager::wideToUtf8(cleanKey) << "|"
+          << static_cast<int>(r.mode) << "|"
+          << static_cast<int>(r.bridgeLatencyPref) << "|"
+          << (r.autoRoute71 ? 1 : 0) << "\n";
+    }
+
     // 8 Parallel Scene Slots (4 Blue 2.0 + 4 Green 5.1/7.1)
     for (int i = 0; i < static_cast<int>(SceneSlot::Count); ++i) {
         writeSceneProfile(f, "b" + std::to_string(i) + "_", cfg.blueScenes[static_cast<size_t>(i)]);
@@ -594,6 +609,32 @@ bool ConfigStore::loadFromPath(const std::wstring& path, AppConfig& cfg, bool pe
         else if (k.rfind("hpCalRawBand", 0) == 0) {
             const int idx = std::atoi(k.c_str() + 12);
             if (idx >= 0 && idx < kMaxCustomPeqBands) parseBandCsv(v, cfg.hpCalCustomRawPeq[static_cast<size_t>(idx)]);
+        }
+        else if (k == "bridgeLatencyProfile") {
+            cfg.bridgeLatencyProfile = static_cast<BridgeLatencyProfile>(
+                std::clamp(asInt(), 0, static_cast<int>(BridgeLatencyProfile::Count) - 1));
+        }
+        else if (k == "gameAutoPresetEnabled") {
+            cfg.gameAutoPresetEnabled = (asInt() != 0);
+        }
+        else if (k.rfind("gameRule", 0) == 0 && k != "gameRuleCount") {
+            const size_t p1 = v.find('|');
+            if (p1 != std::string::npos) {
+                const std::wstring exeKey = game_preset_util::canonicalizeExeKey(
+                    AudioDeviceManager::utf8ToWide(v.substr(0, p1)));
+                int m = 0, lp = 0, ar = 0;
+                if (!exeKey.empty() && std::sscanf(v.c_str() + p1 + 1, "%d|%d|%d", &m, &lp, &ar) == 3) {
+                    GamePresetRule rule{};
+                    rule.exeKey = exeKey;
+                    rule.mode = static_cast<GamePresetMode>(std::clamp(m, 0, 4));
+                    rule.bridgeLatencyPref = static_cast<GameBridgeLatencyPref>(std::clamp(lp, 0, 3));
+                    rule.autoRoute71 = (ar != 0);
+                    auto it = std::find_if(cfg.gamePresetRules.begin(), cfg.gamePresetRules.end(),
+                                           [&](const GamePresetRule& x) { return x.exeKey == exeKey; });
+                    if (it != cfg.gamePresetRules.end()) *it = std::move(rule);
+                    else if (cfg.gamePresetRules.size() < 128u) cfg.gamePresetRules.push_back(std::move(rule));
+                }
+            }
         }
         else if (k.size() > 3 && (k[0] == 'b' || k[0] == 'g') && k[1] >= '0' && k[1] <= '3' && k[2] == '_') {
             const size_t slotIdx = static_cast<size_t>(k[1] - '0');

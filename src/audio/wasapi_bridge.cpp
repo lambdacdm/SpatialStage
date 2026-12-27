@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <audioclient.h>
 #include <avrt.h>
+#include <endpointvolume.h>
 #include <ksmedia.h>
 #include <mmdeviceapi.h>
 #include <wrl/client.h>
@@ -24,32 +25,383 @@ namespace {
 
 constexpr int kInternalSampleRate = 48000;
 
-WAVEFORMATEXTENSIBLE makeFloat48kFormat(int channels) {
+// PKEY_AudioEngine_DeviceFormat ({f19f064d-082c-4e27-bc73-6882a1bb8e4c}, 0) — inline to avoid INITGUID/CMake link edits
+const PROPERTYKEY kPkeyAudioEngineDeviceFormat = {
+    { 0xf19f064d, 0x082c, 0x4e27, { 0xbc, 0x73, 0x68, 0x82, 0xa1, 0xbb, 0x8e, 0x4c } }, 0
+};
+
+int64_t qpcToMicros(const LARGE_INTEGER& qpc, const LARGE_INTEGER& qpf) noexcept {
+    if (qpf.QuadPart <= 0) return 0;
+    const int64_t sec = qpc.QuadPart / qpf.QuadPart;
+    const int64_t rem = qpc.QuadPart % qpf.QuadPart;
+    return sec * 1000000LL + (rem * 1000000LL) / qpf.QuadPart;
+}
+
+DWORD channelMaskFor(int channels, bool use51SurroundMask = false) noexcept {
+    if (channels == 2) {
+        return SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT;
+    }
+    if (channels == 6) {
+        return use51SurroundMask
+            ? (SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT | SPEAKER_FRONT_CENTER |
+               SPEAKER_LOW_FREQUENCY | SPEAKER_SIDE_LEFT | SPEAKER_SIDE_RIGHT)
+            : (SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT | SPEAKER_FRONT_CENTER |
+               SPEAKER_LOW_FREQUENCY | SPEAKER_BACK_LEFT | SPEAKER_BACK_RIGHT);
+    }
+    if (channels == 8) {
+        return SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT | SPEAKER_FRONT_CENTER |
+               SPEAKER_LOW_FREQUENCY | SPEAKER_BACK_LEFT | SPEAKER_BACK_RIGHT |
+               SPEAKER_SIDE_LEFT | SPEAKER_SIDE_RIGHT;
+    }
+    return (1u << std::min(channels, 18)) - 1u;
+}
+
+WAVEFORMATEXTENSIBLE makeExtensible48kFormat(int channels, int bitsPerSample, int validBits,
+                                             bool isFloat, bool use51SurroundMask = false) noexcept {
     WAVEFORMATEXTENSIBLE wfx{};
     wfx.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
     wfx.Format.nChannels = static_cast<WORD>(channels);
     wfx.Format.nSamplesPerSec = kInternalSampleRate;
-    wfx.Format.wBitsPerSample = 32;
-    wfx.Format.nBlockAlign = static_cast<WORD>(channels * 4);
+    wfx.Format.wBitsPerSample = static_cast<WORD>(bitsPerSample);
+    wfx.Format.nBlockAlign = static_cast<WORD>(channels * (bitsPerSample / 8));
     wfx.Format.nAvgBytesPerSec = kInternalSampleRate * wfx.Format.nBlockAlign;
     wfx.Format.cbSize = sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX);
-    wfx.Samples.wValidBitsPerSample = 32;
-    wfx.SubFormat = KSDATAFORMAT_SUBTYPE_IEEE_FLOAT;
-
-    if (channels == 2) {
-        wfx.dwChannelMask = SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT;
-    } else if (channels == 6) {
-        wfx.dwChannelMask = SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT | SPEAKER_FRONT_CENTER |
-                            SPEAKER_LOW_FREQUENCY | SPEAKER_BACK_LEFT | SPEAKER_BACK_RIGHT;
-    } else if (channels == 8) {
-        wfx.dwChannelMask = SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT | SPEAKER_FRONT_CENTER |
-                            SPEAKER_LOW_FREQUENCY | SPEAKER_BACK_LEFT | SPEAKER_BACK_RIGHT |
-                            SPEAKER_SIDE_LEFT | SPEAKER_SIDE_RIGHT;
-    } else {
-        wfx.dwChannelMask = (1u << std::min(channels, 18)) - 1u;
-    }
+    wfx.Samples.wValidBitsPerSample = static_cast<WORD>(validBits);
+    wfx.dwChannelMask = channelMaskFor(channels, use51SurroundMask);
+    wfx.SubFormat = isFloat ? KSDATAFORMAT_SUBTYPE_IEEE_FLOAT : KSDATAFORMAT_SUBTYPE_PCM;
     return wfx;
 }
+
+WAVEFORMATEX makeLegacyPcm48kFormat(int channels, int bitsPerSample) noexcept {
+    WAVEFORMATEX wfx{};
+    wfx.wFormatTag = WAVE_FORMAT_PCM;
+    wfx.nChannels = static_cast<WORD>(channels);
+    wfx.nSamplesPerSec = kInternalSampleRate;
+    wfx.wBitsPerSample = static_cast<WORD>(bitsPerSample);
+    wfx.nBlockAlign = static_cast<WORD>(channels * (bitsPerSample / 8));
+    wfx.nAvgBytesPerSec = kInternalSampleRate * wfx.nBlockAlign;
+    wfx.cbSize = 0;
+    return wfx;
+}
+
+WAVEFORMATEXTENSIBLE makeFloat48kFormat(int channels) {
+    return makeExtensible48kFormat(channels, 32, 32, true, false);
+}
+
+struct ExclusiveCandidate {
+    BridgeOutputFormat format = BridgeOutputFormat::Float32;
+    bool isExtensible = true;
+    WAVEFORMATEXTENSIBLE wfe{};
+    WAVEFORMATEX wfLegacy{};
+
+    const WAVEFORMATEX* ptr() const noexcept {
+        return isExtensible ? &wfe.Format : &wfLegacy;
+    }
+};
+
+bool classifyDeviceFormat48k(const WAVEFORMATEX* wf, size_t blobBytes, int desiredCh,
+                             ExclusiveCandidate& outCand) noexcept {
+    if (!wf || blobBytes < sizeof(WAVEFORMATEX)) return false;
+    if (wf->nSamplesPerSec != static_cast<DWORD>(kInternalSampleRate)) return false;
+    if (wf->nChannels != static_cast<WORD>(desiredCh)) return false;
+
+    if (wf->wFormatTag == WAVE_FORMAT_EXTENSIBLE && blobBytes >= sizeof(WAVEFORMATEXTENSIBLE)) {
+        const auto* wfe = reinterpret_cast<const WAVEFORMATEXTENSIBLE*>(wf);
+        outCand.isExtensible = true;
+        outCand.wfe = *wfe;
+        if (wfe->SubFormat == KSDATAFORMAT_SUBTYPE_IEEE_FLOAT && wf->wBitsPerSample == 32) {
+            outCand.format = BridgeOutputFormat::Float32;
+            return true;
+        }
+        if (wfe->SubFormat == KSDATAFORMAT_SUBTYPE_PCM) {
+            if (wf->wBitsPerSample == 32 && wfe->Samples.wValidBitsPerSample == 32) {
+                outCand.format = BridgeOutputFormat::Int32;
+                return true;
+            }
+            if (wf->wBitsPerSample == 32 && wfe->Samples.wValidBitsPerSample == 24) {
+                outCand.format = BridgeOutputFormat::Int24In32;
+                return true;
+            }
+            if (wf->wBitsPerSample == 24 && wfe->Samples.wValidBitsPerSample == 24) {
+                outCand.format = BridgeOutputFormat::Int24Packed;
+                return true;
+            }
+            if (wf->wBitsPerSample == 16 && wfe->Samples.wValidBitsPerSample == 16) {
+                outCand.format = BridgeOutputFormat::Int16;
+                return true;
+            }
+        }
+    } else if (wf->wFormatTag == WAVE_FORMAT_IEEE_FLOAT && wf->wBitsPerSample == 32) {
+        outCand.isExtensible = false;
+        outCand.wfLegacy = *wf;
+        outCand.wfLegacy.cbSize = 0;
+        outCand.format = BridgeOutputFormat::Float32;
+        return true;
+    } else if (wf->wFormatTag == WAVE_FORMAT_PCM) {
+        outCand.isExtensible = false;
+        outCand.wfLegacy = *wf;
+        outCand.wfLegacy.cbSize = 0;
+        if (wf->wBitsPerSample == 32) { outCand.format = BridgeOutputFormat::Int32; return true; }
+        if (wf->wBitsPerSample == 24) { outCand.format = BridgeOutputFormat::Int24Packed; return true; }
+        if (wf->wBitsPerSample == 16) { outCand.format = BridgeOutputFormat::Int16; return true; }
+    }
+    return false;
+}
+
+ExclusiveFallbackReason mapExclusiveHrToReason(HRESULT hr) noexcept {
+    if (hr == AUDCLNT_E_DEVICE_IN_USE) return ExclusiveFallbackReason::DeviceInUse;
+    if (hr == AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED) return ExclusiveFallbackReason::ExclusiveNotAllowed;
+    if (hr == AUDCLNT_E_UNSUPPORTED_FORMAT) return ExclusiveFallbackReason::FormatUnsupported;
+    return ExclusiveFallbackReason::InitFailed;
+}
+
+struct ExclusiveOpenResult {
+    ComPtr<IAudioClient> client;
+    ComPtr<IAudioRenderClient> renderClient;
+    HANDLE hEvent = nullptr;
+    UINT32 bufFrames = 0;
+    BridgeOutputFormat format = BridgeOutputFormat::Float32;
+    bool hwVolumeAndMute = false;
+    ExclusiveFallbackReason fallbackReason = ExclusiveFallbackReason::InitFailed;
+    HRESULT lastHr = E_FAIL;
+};
+
+// Strictly MSDN-compliant WASAPI Exclusive Event-Driven opener:
+//  - Probes PKEY_AudioEngine_DeviceFormat first, then float32 -> int32 -> int24-in-32 -> int24-packed -> int16
+//  - Passes ppClosestMatch == nullptr to IsFormatSupported(EXCLUSIVE)
+//  - Uses fresh IMMDevice::Activate on AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED retry
+//  - Rejects Exclusive if 2x ping-pong buffer latency is slower than Shared IAudioClient3 minP!
+ExclusiveOpenResult tryOpenExclusiveOutput(IMMDevice* physDev, int desiredCh, int sharedMinP) {
+    ExclusiveOpenResult res{};
+
+    // 1. Inspect hardware volume/mute support on this physical DAC (ear-safety!)
+    {
+        ComPtr<IAudioEndpointVolume> epVol;
+        DWORD hwMask = 0;
+        if (SUCCEEDED(physDev->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr, &epVol)) &&
+            epVol && SUCCEEDED(epVol->QueryHardwareSupport(&hwMask))) {
+            res.hwVolumeAndMute = ((hwMask & ENDPOINT_HARDWARE_SUPPORT_VOLUME) != 0) &&
+                                  ((hwMask & ENDPOINT_HARDWARE_SUPPORT_MUTE) != 0);
+        }
+    }
+
+    // 2. Build ordered format candidate list (preserves maximum bit depth; includes int24-packed!)
+    std::vector<ExclusiveCandidate> cands;
+    cands.reserve(12);
+
+    {
+        ComPtr<IPropertyStore> store;
+        if (SUCCEEDED(physDev->OpenPropertyStore(STGM_READ, &store)) && store) {
+            PROPVARIANT pv;
+            PropVariantInit(&pv);
+            if (SUCCEEDED(store->GetValue(kPkeyAudioEngineDeviceFormat, &pv)) &&
+                pv.vt == VT_BLOB && pv.blob.pBlobData) {
+                ExclusiveCandidate devCand{};
+                if (classifyDeviceFormat48k(reinterpret_cast<const WAVEFORMATEX*>(pv.blob.pBlobData),
+                                            pv.blob.cbSize, desiredCh, devCand)) {
+                    cands.push_back(devCand);
+                }
+            }
+            PropVariantClear(&pv);
+        }
+    }
+
+    auto addExt = [&](BridgeOutputFormat fmt, int bits, int valid, bool isFloat, bool mask51Sur = false) {
+        ExclusiveCandidate c{};
+        c.format = fmt;
+        c.isExtensible = true;
+        c.wfe = makeExtensible48kFormat(desiredCh, bits, valid, isFloat, mask51Sur);
+        cands.push_back(c);
+    };
+    auto addLegacy = [&](BridgeOutputFormat fmt, int bits) {
+        ExclusiveCandidate c{};
+        c.format = fmt;
+        c.isExtensible = false;
+        c.wfLegacy = makeLegacyPcm48kFormat(desiredCh, bits);
+        cands.push_back(c);
+    };
+
+    addExt(BridgeOutputFormat::Float32,     32, 32, true,  false);
+    addExt(BridgeOutputFormat::Int32,       32, 32, false, false);
+    addExt(BridgeOutputFormat::Int24In32,   32, 24, false, false);
+    addExt(BridgeOutputFormat::Int24Packed, 24, 24, false, false);
+    if (desiredCh == 2) addLegacy(BridgeOutputFormat::Int24Packed, 24);
+    addExt(BridgeOutputFormat::Int16,       16, 16, false, false);
+    if (desiredCh == 2) addLegacy(BridgeOutputFormat::Int16, 16);
+    if (desiredCh == 6) {
+        addExt(BridgeOutputFormat::Float32,   32, 32, true,  true);
+        addExt(BridgeOutputFormat::Int24In32, 32, 24, false, true);
+        addExt(BridgeOutputFormat::Int16,     16, 16, false, true);
+    }
+
+    // 3. Probe supported format & min device period on a dedicated read-only IAudioClient
+    ComPtr<IAudioClient> probeAc;
+    res.lastHr = physDev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, &probeAc);
+    if (FAILED(res.lastHr) || !probeAc) {
+        res.fallbackReason = ExclusiveFallbackReason::InitFailed;
+        return res;
+    }
+
+    REFERENCE_TIME hnsDef = 100000, hnsMin = 30000;
+    probeAc->GetDevicePeriod(&hnsDef, &hnsMin);
+
+    int chosenIdx = -1;
+    HRESULT firstProbeErr = AUDCLNT_E_UNSUPPORTED_FORMAT;
+    for (size_t i = 0; i < cands.size(); ++i) {
+        // Per MSDN: Exclusive IsFormatSupported MUST pass nullptr for ppClosestMatch!
+        const HRESULT hrSup = probeAc->IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, cands[i].ptr(), nullptr);
+        if (hrSup == S_OK) {
+            chosenIdx = static_cast<int>(i);
+            break;
+        }
+        if (i == 0 || hrSup == AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED || hrSup == AUDCLNT_E_DEVICE_IN_USE) {
+            firstProbeErr = hrSup;
+        }
+        if (hrSup == AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED || hrSup == AUDCLNT_E_DEVICE_IN_USE) {
+            break; // Policy/lock error applies to all formats — abort probe immediately
+        }
+    }
+    probeAc.Reset();
+
+    if (chosenIdx < 0) {
+        res.lastHr = firstProbeErr;
+        res.fallbackReason = mapExclusiveHrToReason(firstProbeErr);
+        return res;
+    }
+
+    const ExclusiveCandidate& chosen = cands[static_cast<size_t>(chosenIdx)];
+    // Enforce >= 2.5 ms CPU safety floor so kBlk = 256 (5.33 ms) never misses 1 ms DMA deadlines
+    const REFERENCE_TIME reqHns = std::max<REFERENCE_TIME>(hnsMin, 25000);
+
+    // 4. Open fresh IAudioClient + handle AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED with fresh Activate
+    ComPtr<IAudioClient> ac;
+    res.lastHr = physDev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, &ac);
+    if (FAILED(res.lastHr) || !ac) {
+        res.fallbackReason = ExclusiveFallbackReason::InitFailed;
+        return res;
+    }
+
+    HRESULT hrInit = ac->Initialize(AUDCLNT_SHAREMODE_EXCLUSIVE, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+                                    reqHns, reqHns, chosen.ptr(), nullptr);
+    if (hrInit == AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED) {
+        UINT32 alignedFrames = 0;
+        const HRESULT hrSz = ac->GetBufferSize(&alignedFrames);
+        ac.Reset();
+        if (SUCCEEDED(hrSz) && alignedFrames > 0) {
+            const REFERENCE_TIME hnsAligned = static_cast<REFERENCE_TIME>(
+                std::llround(10000000.0 * static_cast<double>(alignedFrames) /
+                             static_cast<double>(kInternalSampleRate)));
+            hrInit = physDev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, &ac);
+            if (SUCCEEDED(hrInit) && ac) {
+                hrInit = ac->Initialize(AUDCLNT_SHAREMODE_EXCLUSIVE, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+                                        hnsAligned, hnsAligned, chosen.ptr(), nullptr);
+            }
+        }
+    }
+
+    if (FAILED(hrInit) || !ac) {
+        res.lastHr = hrInit;
+        res.fallbackReason = mapExclusiveHrToReason(hrInit);
+        return res;
+    }
+
+    UINT32 bufFrames = 0;
+    if (FAILED(ac->GetBufferSize(&bufFrames)) || bufFrames == 0) {
+        res.lastHr = E_FAIL;
+        res.fallbackReason = ExclusiveFallbackReason::InitFailed;
+        return res;
+    }
+
+    // SlowerThanShared guard (Red Team #1 [MAJOR #8]):
+    // Exclusive Event-Driven mode is double-buffered (2 * bufFrames). If 2 * bufFrames is worse than
+    // Shared IAudioClient3 minP (+ 1 ms tolerance), prefer Shared rather than running a slower Exclusive stream!
+    if (sharedMinP > 0 && static_cast<int>(2u * bufFrames) > sharedMinP + 48) {
+        ac.Reset();
+        res.lastHr = S_FALSE;
+        res.fallbackReason = ExclusiveFallbackReason::SlowerThanShared;
+        return res;
+    }
+
+    HANDLE hEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    ComPtr<IAudioRenderClient> rc;
+    if (!hEvent || FAILED(ac->SetEventHandle(hEvent)) ||
+        FAILED(ac->GetService(IID_PPV_ARGS(&rc))) || !rc) {
+        rc.Reset();
+        ac.Reset();
+        if (hEvent) CloseHandle(hEvent);
+        res.lastHr = E_FAIL;
+        res.fallbackReason = ExclusiveFallbackReason::InitFailed;
+        return res;
+    }
+
+    // Explicit zero-fill prefill buffer (some Exclusive WaveRT drivers ignore AUDCLNT_BUFFERFLAGS_SILENT)
+    {
+        BYTE* p = nullptr;
+        if (SUCCEEDED(rc->GetBuffer(bufFrames, &p)) && p) {
+            const size_t bytes = static_cast<size_t>(bufFrames) * static_cast<size_t>(chosen.ptr()->nBlockAlign);
+            std::memset(p, 0, bytes);
+            rc->ReleaseBuffer(bufFrames, AUDCLNT_BUFFERFLAGS_SILENT);
+        }
+    }
+
+    res.client = std::move(ac);
+    res.renderClient = std::move(rc);
+    res.hEvent = hEvent;
+    res.bufFrames = bufFrames;
+    res.format = chosen.format;
+    res.fallbackReason = ExclusiveFallbackReason::None;
+    res.lastHr = S_OK;
+    return res;
+}
+
+// Lock-free IAudioEndpointVolumeCallback attached ONLY in Exclusive Mode when physical DAC lacks HW vol/mute.
+// Updates WasapiBridge's relaxed software gain/mute atomics directly from Windows taskbar/VolumeMirror changes!
+class ExclusiveVolumeObserver final : public IAudioEndpointVolumeCallback {
+public:
+    ExclusiveVolumeObserver(std::atomic<float>& gain, std::atomic<bool>& muted, float minDb, float maxDb) noexcept
+        : gain_(gain), muted_(muted), minDb_(minDb), maxDb_(maxDb) {}
+
+    ULONG STDMETHODCALLTYPE AddRef() override { return ref_.fetch_add(1, std::memory_order_relaxed) + 1; }
+    ULONG STDMETHODCALLTYPE Release() override {
+        const ULONG r = ref_.fetch_sub(1, std::memory_order_acq_rel) - 1;
+        if (r == 0) delete this;
+        return r;
+    }
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        if (riid == IID_IUnknown || riid == __uuidof(IAudioEndpointVolumeCallback)) {
+            *ppv = static_cast<IAudioEndpointVolumeCallback*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    HRESULT STDMETHODCALLTYPE OnNotify(PAUDIO_VOLUME_NOTIFICATION_DATA pNotify) override {
+        if (!pNotify) return S_OK;
+        const bool mu = (pNotify->bMuted != FALSE);
+        const float sc = std::clamp(pNotify->fMasterVolume, 0.0f, 1.0f);
+        float lin = 0.0f;
+        if (sc >= 0.9999f) {
+            lin = 1.0f;
+        } else if (sc > 1e-5f) {
+            // Perceptual Windows Audio taper approximation (dB span bounded cleanly to [-60, 0] dB)
+            const float spanDb = std::clamp(maxDb_ - minDb_, 36.0f, 65.0f);
+            const float db = (sc - 1.0f) * spanDb;
+            lin = std::clamp(std::pow(10.0f, db / 20.0f), 0.0f, 1.0f);
+        }
+        gain_.store(lin, std::memory_order_relaxed);
+        muted_.store(mu, std::memory_order_relaxed);
+        return S_OK;
+    }
+
+private:
+    std::atomic<ULONG> ref_{1};
+    std::atomic<float>& gain_;
+    std::atomic<bool>& muted_;
+    float minDb_ = -60.0f;
+    float maxDb_ = 0.0f;
+};
 
 void disableThreadPowerThrottling() {
     THREAD_POWER_THROTTLING_STATE pts{};
@@ -164,9 +516,12 @@ bool WasapiBridge::start(const std::wstring& virtualSinkId, const std::wstring& 
 
     stopRequested_.store(false, std::memory_order_release);
     if (stopEvent_) ResetEvent(static_cast<HANDLE>(stopEvent_));
-    reconnectRequested_.store(false, std::memory_order_release);
+    captureReconnectRequested_.store(false, std::memory_order_release);
+    renderReconnectRequested_.store(false, std::memory_order_release);
     pausedForUnplug_.store(false, std::memory_order_release);
     captureDiscontinuity_.store(false, std::memory_order_release);
+    capturePeriodEpoch_.store(0, std::memory_order_release);
+    lastCapturePushUs_.store(0, std::memory_order_release);
     telemetry_.state.store(static_cast<int>(BridgeState::Starting), std::memory_order_relaxed);
 
     captureThread_ = std::thread(&WasapiBridge::captureThreadMain, this);
@@ -180,11 +535,14 @@ void WasapiBridge::stop() {
     if (captureThread_.joinable()) captureThread_.join();
     if (renderThread_.joinable()) renderThread_.join();
     telemetry_.state.store(static_cast<int>(BridgeState::Stopped), std::memory_order_relaxed);
+    telemetry_.exclusiveActive.store(0, std::memory_order_relaxed);
+    telemetry_.keepaliveLowPeriodActive.store(0, std::memory_order_relaxed);
 }
 
 void WasapiBridge::requestReconnect() {
     pausedForUnplug_.store(false, std::memory_order_release);
-    reconnectRequested_.store(true, std::memory_order_release);
+    captureReconnectRequested_.store(true, std::memory_order_release);
+    renderReconnectRequested_.store(true, std::memory_order_release);
 }
 
 void WasapiBridge::pauseForUnplug() {
@@ -192,15 +550,38 @@ void WasapiBridge::pauseForUnplug() {
     telemetry_.state.store(static_cast<int>(BridgeState::DeviceLost), std::memory_order_relaxed);
 }
 
+void WasapiBridge::setLatencyProfile(BridgeLatencyProfile profile) {
+    const int next = std::clamp(static_cast<int>(profile), 0, static_cast<int>(BridgeLatencyProfile::Count) - 1);
+    const int prev = requestedProfile_.exchange(next, std::memory_order_acq_rel);
+    if (prev != next && isRunning()) {
+        requestReconnect();
+    }
+}
+
+void WasapiBridge::setExclusiveAllowed(bool allowed) {
+    const bool prev = exclusiveAllowed_.exchange(allowed, std::memory_order_acq_rel);
+    if (prev != allowed && isRunning() &&
+        static_cast<BridgeLatencyProfile>(requestedProfile_.load(std::memory_order_acquire)) ==
+            BridgeLatencyProfile::ExclusiveLowLatency) {
+        renderReconnectRequested_.store(true, std::memory_order_release);
+    }
+}
+
 void WasapiBridge::captureThreadMain() {
     HRESULT hrCom = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     MmcssGuard mmcss(L"Pro Audio");
 
-    // High-resolution 1.5 ms waitable timer (replaces Sleep(2) which slept 15.3 ms and caused 1440-frame bursts!)
+    LARGE_INTEGER qpf{};
+    QueryPerformanceFrequency(&qpf);
+
     HANDLE hHiResTimer = CreateWaitableTimerExW(nullptr, nullptr,
                                                 CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
     LARGE_INTEGER due1500us{};
-    due1500us.QuadPart = -15000LL; // 1.5 ms in 100-ns units
+    due1500us.QuadPart = -15000LL; // 1.5 ms in 100-ns units (Standard mode)
+    LARGE_INTEGER due500us{};
+    due500us.QuadPart = -5000LL;   // 0.5 ms in 100-ns units (LowLatency modes)
+
+    DominantPacketTracker pktTracker;
 
     int backoffMs = 250;
     while (!stopRequested_.load(std::memory_order_acquire)) {
@@ -208,6 +589,10 @@ void WasapiBridge::captureThreadMain() {
             Sleep(100);
             continue;
         }
+        captureReconnectRequested_.store(false, std::memory_order_release);
+
+        const auto activeProf = static_cast<BridgeLatencyProfile>(requestedProfile_.load(std::memory_order_acquire));
+        const bool lowLatCapture = (activeProf != BridgeLatencyProfile::Standard);
 
         std::wstring sinkId;
         {
@@ -219,38 +604,86 @@ void WasapiBridge::captureThreadMain() {
         ComPtr<IMMDevice> sinkDev;
         if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&enumerator))) ||
             FAILED(enumerator->GetDevice(sinkId.c_str(), &sinkDev))) {
+            telemetry_.keepaliveLowPeriodActive.store(0, std::memory_order_relaxed);
             Sleep(backoffMs);
             backoffMs = std::min(backoffMs * 2, 2000);
             continue;
         }
 
-        // 1. Open Silent Keepalive Render Client on Virtual Sink (30 ms buffer so it never starves)
-        ComPtr<IAudioClient> keepaliveClient;
+        // 1. Open Silent Keepalive Render Client on Virtual Sink:
+        //    - Standard: safe 30 ms polled keepalive (100% unchanged).
+        //    - LowLatency/Exclusive: attempt IAudioClient3 EVENTCALLBACK at minP (when native 48 kHz & minP < defP);
+        //      on failure, release & freshly Activate before falling back to 30 ms polled keepalive!
+        ComPtr<IAudioClient3> keepaliveClient;
         ComPtr<IAudioRenderClient> keepaliveRender;
+        HANDLE hKeepaliveEvent = nullptr;
         UINT32 keepaliveBufFrames = 0;
-        if (SUCCEEDED(sinkDev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, &keepaliveClient))) {
+        bool usingEventKeepalive = false;
+        int initEstCapP = 480;
+
+        if (SUCCEEDED(sinkDev->Activate(__uuidof(IAudioClient3), CLSCTX_ALL, nullptr, &keepaliveClient)) && keepaliveClient) {
             WAVEFORMATEX* kaFmt = nullptr;
             if (SUCCEEDED(keepaliveClient->GetMixFormat(&kaFmt)) && kaFmt) {
-                if (SUCCEEDED(keepaliveClient->Initialize(AUDCLNT_SHAREMODE_SHARED, 0,
-                                                          300000, 0, kaFmt, nullptr))) {
+                UINT32 defP = 480, fundP = 480, minP = 480, maxP = 480;
+                const bool gotPer = SUCCEEDED(keepaliveClient->GetSharedModeEnginePeriod(kaFmt, &defP, &fundP, &minP, &maxP));
+                if (gotPer && kaFmt->nSamplesPerSec > 0) {
+                    initEstCapP = std::clamp(
+                        static_cast<int>(std::llround(static_cast<double>(defP) * kInternalSampleRate / kaFmt->nSamplesPerSec)),
+                        128, 960);
+                }
+
+                HRESULT hrKa = E_FAIL;
+                if (lowLatCapture && gotPer && kaFmt->nSamplesPerSec == static_cast<DWORD>(kInternalSampleRate) &&
+                    minP > 0 && minP < defP) {
+                    hrKa = keepaliveClient->InitializeSharedAudioStream(AUDCLNT_STREAMFLAGS_EVENTCALLBACK, minP, kaFmt, nullptr);
+                    if (SUCCEEDED(hrKa)) {
+                        hKeepaliveEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+                        if (hKeepaliveEvent && SUCCEEDED(keepaliveClient->SetEventHandle(hKeepaliveEvent))) {
+                            usingEventKeepalive = true;
+                        } else {
+                            hrKa = E_FAIL;
+                            if (hKeepaliveEvent) { CloseHandle(hKeepaliveEvent); hKeepaliveEvent = nullptr; }
+                        }
+                    }
+                    if (FAILED(hrKa)) {
+                        // Per MSDN: MUST release and freshly Activate after failed Initialize!
+                        keepaliveClient.Reset();
+                        if (SUCCEEDED(sinkDev->Activate(__uuidof(IAudioClient3), CLSCTX_ALL, nullptr, &keepaliveClient)) && keepaliveClient) {
+                            hrKa = keepaliveClient->Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 300000, 0, kaFmt, nullptr);
+                        }
+                    }
+                } else {
+                    hrKa = keepaliveClient->Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 300000, 0, kaFmt, nullptr);
+                }
+
+                if (SUCCEEDED(hrKa) && keepaliveClient) {
                     keepaliveClient->GetBufferSize(&keepaliveBufFrames);
-                    if (SUCCEEDED(keepaliveClient->GetService(IID_PPV_ARGS(&keepaliveRender)))) {
+                    if (SUCCEEDED(keepaliveClient->GetService(IID_PPV_ARGS(&keepaliveRender))) && keepaliveRender) {
                         BYTE* p = nullptr;
                         if (SUCCEEDED(keepaliveRender->GetBuffer(keepaliveBufFrames, &p))) {
                             keepaliveRender->ReleaseBuffer(keepaliveBufFrames, AUDCLNT_BUFFERFLAGS_SILENT);
                         }
                         keepaliveClient->Start();
                     }
+                } else {
+                    keepaliveClient.Reset();
+                    if (hKeepaliveEvent) { CloseHandle(hKeepaliveEvent); hKeepaliveEvent = nullptr; }
+                    usingEventKeepalive = false;
                 }
                 CoTaskMemFree(kaFmt);
             }
         }
+        telemetry_.keepaliveLowPeriodActive.store(usingEventKeepalive ? 1 : 0, std::memory_order_relaxed);
 
         // 2. Open Loopback Capture Client (omit AUTOCONVERTPCM when native 48 kHz float32!)
         ComPtr<IAudioClient> capClient;
         ComPtr<IAudioCaptureClient> capService;
         if (FAILED(sinkDev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, &capClient))) {
             if (keepaliveClient) keepaliveClient->Stop();
+            keepaliveRender.Reset();
+            keepaliveClient.Reset();
+            if (hKeepaliveEvent) CloseHandle(hKeepaliveEvent);
+            telemetry_.keepaliveLowPeriodActive.store(0, std::memory_order_relaxed);
             Sleep(backoffMs);
             backoffMs = std::min(backoffMs * 2, 2000);
             continue;
@@ -275,33 +708,50 @@ void WasapiBridge::captureThreadMain() {
         HRESULT hrInit = capClient->Initialize(AUDCLNT_SHAREMODE_SHARED, capFlags,
                                                400000, 0, &capFmt.Format, nullptr);
         if (FAILED(hrInit)) {
-            capFlags = AUDCLNT_STREAMFLAGS_LOOPBACK |
-                       AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM |
-                       AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
-            hrInit = capClient->Initialize(AUDCLNT_SHAREMODE_SHARED, capFlags,
-                                           400000, 0, &capFmt.Format, nullptr);
+            capClient.Reset();
+            if (SUCCEEDED(sinkDev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, &capClient)) && capClient) {
+                capFlags = AUDCLNT_STREAMFLAGS_LOOPBACK |
+                           AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM |
+                           AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+                hrInit = capClient->Initialize(AUDCLNT_SHAREMODE_SHARED, capFlags,
+                                               400000, 0, &capFmt.Format, nullptr);
+            }
         }
         if (FAILED(hrInit)) {
-            capFmt = makeFloat48kFormat(2);
-            sinkCh = 2;
-            telemetry_.captureChannels.store(2, std::memory_order_relaxed);
-            hrInit = capClient->Initialize(AUDCLNT_SHAREMODE_SHARED, capFlags,
-                                           400000, 0, &capFmt.Format, nullptr);
+            capClient.Reset();
+            if (SUCCEEDED(sinkDev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, &capClient)) && capClient) {
+                capFmt = makeFloat48kFormat(2);
+                sinkCh = 2;
+                telemetry_.captureChannels.store(2, std::memory_order_relaxed);
+                hrInit = capClient->Initialize(AUDCLNT_SHAREMODE_SHARED, capFlags,
+                                               400000, 0, &capFmt.Format, nullptr);
+            }
         }
-        if (FAILED(hrInit) || FAILED(capClient->GetService(IID_PPV_ARGS(&capService))) ||
+        if (FAILED(hrInit) || !capClient || FAILED(capClient->GetService(IID_PPV_ARGS(&capService))) ||
             FAILED(capClient->Start())) {
+            capService.Reset();
+            capClient.Reset();
             if (keepaliveClient) keepaliveClient->Stop();
+            keepaliveRender.Reset();
+            keepaliveClient.Reset();
+            if (hKeepaliveEvent) CloseHandle(hKeepaliveEvent);
+            telemetry_.keepaliveLowPeriodActive.store(0, std::memory_order_relaxed);
             setError("Failed to initialize WASAPI loopback capture on virtual sink.");
             Sleep(backoffMs);
             backoffMs = std::min(backoffMs * 2, 2000);
             continue;
         }
 
+        pktTracker.reset(initEstCapP);
+        telemetry_.capturePeriodFrames.store(pktTracker.dominant(), std::memory_order_relaxed);
+        capturePeriodEpoch_.fetch_add(1, std::memory_order_release);
+
         backoffMs = 250;
         bool needReconnect = false;
+        bool seenFirstPacket = false;
 
         while (!stopRequested_.load(std::memory_order_acquire) &&
-               !reconnectRequested_.load(std::memory_order_acquire) &&
+               !captureReconnectRequested_.load(std::memory_order_acquire) &&
                !pausedForUnplug_.load(std::memory_order_acquire)) {
             // Top up silent keepalive render client cleanly
             if (keepaliveClient && keepaliveRender && keepaliveBufFrames > 0) {
@@ -337,17 +787,26 @@ void WasapiBridge::captureThreadMain() {
                 if (numFrames > 0) {
                     ++packetsPulled;
                     lastPacketFrames = numFrames;
-                    telemetry_.capturePeriodFrames.store(static_cast<int>(numFrames), std::memory_order_relaxed);
                     telemetry_.capturePackets.fetch_add(1, std::memory_order_relaxed);
 
-                    if (flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY) {
+                    if (pktTracker.push(static_cast<int>(numFrames))) {
+                        telemetry_.capturePeriodFrames.store(pktTracker.dominant(), std::memory_order_relaxed);
+                        capturePeriodEpoch_.fetch_add(1, std::memory_order_release);
+                    }
+
+                    // Ignore Windows' normal initial startup DATA_DISCONTINUITY on packet #0
+                    if (seenFirstPacket && (flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY)) {
                         captureDiscontinuity_.store(true, std::memory_order_release);
                     }
+                    seenFirstPacket = true;
 
                     const bool isSilent = (flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0 || (data == nullptr);
                     const float* fSrc = isSilent ? nullptr : reinterpret_cast<const float*>(data);
-                    // Pass true interleaved source stride `sinkCh`!
                     spscRing_.pushInterleaved(fSrc, static_cast<int>(numFrames), sinkCh);
+
+                    LARGE_INTEGER qpcNow{};
+                    QueryPerformanceCounter(&qpcNow);
+                    lastCapturePushUs_.store(qpcToMicros(qpcNow, qpf), std::memory_order_release);
                 }
 
                 capService->ReleaseBuffer(numFrames);
@@ -358,22 +817,36 @@ void WasapiBridge::captureThreadMain() {
             }
             if (needReconnect) break;
 
-            // Packet-phase-aware high-res timer wait (~70% fewer idle wakeups, <= 1.5 ms capture jitter):
-            // Only lengthen sleep when exactly 1 packet arrived (prevents burst oscillation on 3 ms sinks),
-            // leaving a 3.0 ms safety margin before the next expected packet and checking stopEvent_ immediately!
+            // Wait strategy:
+            //  - EVENTCALLBACK keepalive active: wake synchronously on virtual-sink mix edge OR 500 us backup timer
+            //  - LowLatency without event keepalive: packet-phase-aware 0.5 ms high-res timer (1.5 ms safety margin)
+            //  - Standard: exact original packet-phase-aware 1.5 ms high-res timer (3.0 ms safety margin)
             if (hHiResTimer && stopEvent_) {
-                LARGE_INTEGER due = due1500us;
-                if (packetsPulled == 1 && lastPacketFrames > 0) {
-                    const double pktMs = (1000.0 * static_cast<double>(lastPacketFrames)) /
-                                         static_cast<double>(kInternalSampleRate);
-                    const double sleepUs = std::clamp((pktMs - 3.0) * 1000.0, 1500.0, 7500.0);
-                    due.QuadPart = -static_cast<LONGLONG>(sleepUs * 10.0); // 100-ns units
-                }
-                if (SetWaitableTimer(hHiResTimer, &due, 0, nullptr, nullptr, FALSE)) {
-                    HANDLE waits[2] = { static_cast<HANDLE>(stopEvent_), hHiResTimer };
-                    if (WaitForMultipleObjects(2, waits, FALSE, 20) == WAIT_OBJECT_0) break;
+                if (usingEventKeepalive && hKeepaliveEvent) {
+                    if (SetWaitableTimer(hHiResTimer, &due500us, 0, nullptr, nullptr, FALSE)) {
+                        HANDLE waits[3] = { static_cast<HANDLE>(stopEvent_), hKeepaliveEvent, hHiResTimer };
+                        if (WaitForMultipleObjects(3, waits, FALSE, 20) == WAIT_OBJECT_0) break;
+                    } else {
+                        HANDLE waits[2] = { static_cast<HANDLE>(stopEvent_), hKeepaliveEvent };
+                        if (WaitForMultipleObjects(2, waits, FALSE, 20) == WAIT_OBJECT_0) break;
+                    }
                 } else {
-                    Sleep(1);
+                    LARGE_INTEGER due = lowLatCapture ? due500us : due1500us;
+                    if (packetsPulled == 1 && lastPacketFrames > 0) {
+                        const double pktMs = (1000.0 * static_cast<double>(lastPacketFrames)) /
+                                             static_cast<double>(kInternalSampleRate);
+                        const double marginMs = lowLatCapture ? 1.5 : 3.0;
+                        const double minUs = lowLatCapture ? 500.0 : 1500.0;
+                        const double maxUs = lowLatCapture ? 8000.0 : 7500.0;
+                        const double sleepUs = std::clamp((pktMs - marginMs) * 1000.0, minUs, maxUs);
+                        due.QuadPart = -std::max<LONGLONG>(5000LL, static_cast<LONGLONG>(sleepUs * 10.0));
+                    }
+                    if (SetWaitableTimer(hHiResTimer, &due, 0, nullptr, nullptr, FALSE)) {
+                        HANDLE waits[2] = { static_cast<HANDLE>(stopEvent_), hHiResTimer };
+                        if (WaitForMultipleObjects(2, waits, FALSE, 20) == WAIT_OBJECT_0) break;
+                    } else {
+                        Sleep(1);
+                    }
                 }
             } else {
                 Sleep(1);
@@ -381,7 +854,14 @@ void WasapiBridge::captureThreadMain() {
         }
 
         capClient->Stop();
+        capService.Reset();
+        capClient.Reset();
         if (keepaliveClient) keepaliveClient->Stop();
+        keepaliveRender.Reset();
+        keepaliveClient.Reset();
+        if (hKeepaliveEvent) CloseHandle(hKeepaliveEvent);
+        telemetry_.keepaliveLowPeriodActive.store(0, std::memory_order_relaxed);
+
         if (needReconnect) {
             telemetry_.deviceRecoveries.fetch_add(1, std::memory_order_relaxed);
             Sleep(backoffMs);
@@ -412,11 +892,14 @@ void WasapiBridge::renderThreadMain() {
         outPtrs[c] = outPlanar[c].data();
     }
 
-    constexpr int kStageCap = 2048;
+    constexpr int kStageCap = 4096; // Upgraded from 2048 -> 4096 to prevent overflow on large Shared bursts
     std::array<std::array<float, kStageCap>, kMaxCh> stageBuf{};
     int stageRead = 0;
     int stageWrite = 0;
     int stageCount = 0;
+
+    DeferredAutoBackoff autoBackoff;
+    PcmFormatPacker pcmPacker;
 
     int backoffMs = 250;
     while (!stopRequested_.load(std::memory_order_acquire)) {
@@ -424,7 +907,11 @@ void WasapiBridge::renderThreadMain() {
             Sleep(100);
             continue;
         }
-        reconnectRequested_.store(false, std::memory_order_release);
+        renderReconnectRequested_.store(false, std::memory_order_release);
+
+        const auto activeProf = static_cast<BridgeLatencyProfile>(requestedProfile_.load(std::memory_order_acquire));
+        const bool fastCapturePoll = (activeProf != BridgeLatencyProfile::Standard);
+        telemetry_.activeProfile.store(static_cast<int>(activeProf), std::memory_order_relaxed);
 
         std::wstring physId;
         OutputTarget target = OutputTarget::Headphones;
@@ -444,101 +931,213 @@ void WasapiBridge::renderThreadMain() {
             continue;
         }
 
-        ComPtr<IAudioClient3> ac3;
-        if (FAILED(physDev->Activate(__uuidof(IAudioClient3), CLSCTX_ALL, nullptr, &ac3))) {
-            telemetry_.state.store(static_cast<int>(BridgeState::DeviceLost), std::memory_order_relaxed);
-            Sleep(backoffMs);
-            backoffMs = std::min(backoffMs * 2, 2000);
-            continue;
-        }
-
-        AudioClientProperties props{};
-        props.cbSize = sizeof(props);
-        props.eCategory = AudioCategory_Media;
-        props.Options = AUDCLNT_STREAMOPTIONS_RAW;
-        const bool rawOk = SUCCEEDED(ac3->SetClientProperties(&props));
-        telemetry_.renderRawMode.store(rawOk ? 1 : 0, std::memory_order_relaxed);
-
+        // Probe Shared mix format & minimal engine period first (needed both for Shared init & SlowerThanShared guard!)
         int desiredOutCh = 2;
         if (target == OutputTarget::HomeTheater51) desiredOutCh = 6;
         else if (target == OutputTarget::HomeTheater71) desiredOutCh = 8;
 
-        WAVEFORMATEX* devMix = nullptr;
         int devMixCh = 2;
         int devMixSr = 48000;
-        if (SUCCEEDED(ac3->GetMixFormat(&devMix)) && devMix) {
-            devMixCh = devMix->nChannels;
-            devMixSr = static_cast<int>(devMix->nSamplesPerSec);
-            CoTaskMemFree(devMix);
+        UINT32 sharedDefP = 480, sharedFundP = 480, sharedMinP = 480, sharedMaxP = 480;
+        bool gotSharedPeriod = false;
+        {
+            ComPtr<IAudioClient3> probeShared;
+            if (SUCCEEDED(physDev->Activate(__uuidof(IAudioClient3), CLSCTX_ALL, nullptr, &probeShared)) && probeShared) {
+                WAVEFORMATEX* devMix = nullptr;
+                if (SUCCEEDED(probeShared->GetMixFormat(&devMix)) && devMix) {
+                    devMixCh = devMix->nChannels;
+                    devMixSr = static_cast<int>(devMix->nSamplesPerSec);
+                    CoTaskMemFree(devMix);
+                }
+                if (desiredOutCh > devMixCh) desiredOutCh = 2;
+                WAVEFORMATEXTENSIBLE tmpFmt = makeFloat48kFormat(desiredOutCh);
+                gotSharedPeriod = SUCCEEDED(probeShared->GetSharedModeEnginePeriod(
+                    &tmpFmt.Format, &sharedDefP, &sharedFundP, &sharedMinP, &sharedMaxP));
+                if (!gotSharedPeriod) { sharedMinP = 480; sharedDefP = 480; }
+            }
         }
-        if (desiredOutCh > devMixCh) desiredOutCh = 2;
         telemetry_.renderChannels.store(desiredOutCh, std::memory_order_relaxed);
 
-        WAVEFORMATEXTENSIBLE renFmt = makeFloat48kFormat(desiredOutCh);
-        UINT32 defP = 480, fundP = 480, minP = 480, maxP = 480;
-        const bool gotPeriod = SUCCEEDED(ac3->GetSharedModeEnginePeriod(&renFmt.Format, &defP, &fundP, &minP, &maxP));
-        if (!gotPeriod) { minP = 480; defP = 480; }
-
-        // CRITICAL FIX: InitializeSharedAudioStream FORBIDS AUTOCONVERTPCM (0x88890021)!
-        // When physical DAC is already 48 kHz, pass ONLY AUDCLNT_STREAMFLAGS_EVENTCALLBACK -> true 7.0 ms SMSL period!
-        HRESULT hrInit = E_FAIL;
-        bool usedLowPeriod = false;
-        if (devMixSr == kInternalSampleRate) {
-            hrInit = ac3->InitializeSharedAudioStream(AUDCLNT_STREAMFLAGS_EVENTCALLBACK, minP, &renFmt.Format, nullptr);
-            usedLowPeriod = SUCCEEDED(hrInit);
-        }
-        if (FAILED(hrInit)) {
-            const DWORD fallbackFlags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK |
-                                        AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM |
-                                        AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
-            hrInit = ac3->Initialize(AUDCLNT_SHAREMODE_SHARED, fallbackFlags, 0, 0, &renFmt.Format, nullptr);
-        }
-        if (FAILED(hrInit)) {
-            setError("Failed to initialize physical WASAPI output stream.");
-            telemetry_.state.store(static_cast<int>(BridgeState::DeviceLost), std::memory_order_relaxed);
-            Sleep(backoffMs);
-            backoffMs = std::min(backoffMs * 2, 2000);
-            continue;
-        }
-
-        HANDLE hEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        // Unified handle/COM state for either Exclusive or Shared output
+        ComPtr<IAudioClient> activeClient;
         ComPtr<IAudioRenderClient> renderClient;
+        HANDLE hEvent = nullptr;
         UINT32 bufFrames = 0;
-        if (!hEvent || FAILED(ac3->SetEventHandle(hEvent)) ||
-            FAILED(ac3->GetBufferSize(&bufFrames)) ||
-            FAILED(ac3->GetService(IID_PPV_ARGS(&renderClient)))) {
-            if (hEvent) CloseHandle(hEvent);
-            Sleep(backoffMs);
-            backoffMs = std::min(backoffMs * 2, 2000);
-            continue;
-        }
+        UINT32 sharedTargetPad = 0;
+        int actualRenP = static_cast<int>(sharedDefP);
+        bool isExclusive = false;
+        BridgeOutputFormat activeFmt = BridgeOutputFormat::Float32;
+        bool useSwVolume = false;
+        ExclusiveFallbackReason exclReason = ExclusiveFallbackReason::NotRequested;
+        HRESULT exclLastHr = S_OK;
 
-        const int actualRenP = static_cast<int>(usedLowPeriod ? minP : defP);
-        telemetry_.renderPeriodFrames.store(actualRenP, std::memory_order_relaxed);
-
-        // Mathematically underrun-proof capture watermark (high-res 1.5 ms timer + true 7 ms IAudioClient3):
-        // Peak-to-peak swing = capP (480) + renderBurst (512) = 992 -> target = 1072 gives 0 underruns!
-        const int capP = std::max(480, telemetry_.capturePeriodFrames.load(std::memory_order_relaxed));
-        const int renderBurst = ((actualRenP + kBlk - 1) / kBlk) * kBlk;
-        const int dynTarget = std::max(1056, capP + renderBurst + 80);
-        resampler_.setTargetFillFrames(dynTarget);
-        resampler_.reset();
-        stageRead = stageWrite = stageCount = 0;
-
-        // Drain stale capture backlog accumulated while render opened (eliminates startup +500 ppm pin!)
-        const int stale = spscRing_.availableRead();
-        if (stale > dynTarget + 64) {
-            spscRing_.dropFrames(stale - dynTarget);
-        }
-
-        {
-            BYTE* p = nullptr;
-            if (SUCCEEDED(renderClient->GetBuffer(bufFrames, &p))) {
-                renderClient->ReleaseBuffer(bufFrames, AUDCLNT_BUFFERFLAGS_SILENT);
+        // 1. Optional WASAPI Exclusive Event-Driven path (strictly gated & safely falls back to Shared!)
+        if (activeProf == BridgeLatencyProfile::ExclusiveLowLatency) {
+            if (!exclusiveAllowed_.load(std::memory_order_acquire)) {
+                exclReason = ExclusiveFallbackReason::VoiceOrSharedBlocked;
+            } else {
+                ExclusiveOpenResult ex = tryOpenExclusiveOutput(
+                    physDev.Get(), desiredOutCh, gotSharedPeriod ? static_cast<int>(sharedMinP) : 480);
+                exclReason = ex.fallbackReason;
+                exclLastHr = ex.lastHr;
+                if (ex.client && ex.renderClient && ex.hEvent) {
+                    activeClient = std::move(ex.client);
+                    renderClient = std::move(ex.renderClient);
+                    hEvent = ex.hEvent;
+                    bufFrames = ex.bufFrames;
+                    actualRenP = static_cast<int>(ex.bufFrames);
+                    activeFmt = ex.format;
+                    isExclusive = true;
+                    useSwVolume = !ex.hwVolumeAndMute;
+                    telemetry_.renderRawMode.store(1, std::memory_order_relaxed);
+                    telemetry_.exclusiveHardwareVolume.store(ex.hwVolumeAndMute ? 1 : 0, std::memory_order_relaxed);
+                    telemetry_.exclusiveUsesSoftwareVolume.store(useSwVolume ? 1 : 0, std::memory_order_relaxed);
+                }
             }
         }
 
-        if (FAILED(ac3->Start())) {
+        // 2. Shared IAudioClient3 output path (Primary for Standard/LowLatency & automatic fallback for Exclusive!)
+        if (!isExclusive) {
+            telemetry_.exclusiveHardwareVolume.store(1, std::memory_order_relaxed);
+            telemetry_.exclusiveUsesSoftwareVolume.store(0, std::memory_order_relaxed);
+
+            ComPtr<IAudioClient3> ac3;
+            if (FAILED(physDev->Activate(__uuidof(IAudioClient3), CLSCTX_ALL, nullptr, &ac3)) || !ac3) {
+                telemetry_.state.store(static_cast<int>(BridgeState::DeviceLost), std::memory_order_relaxed);
+                Sleep(backoffMs);
+                backoffMs = std::min(backoffMs * 2, 2000);
+                continue;
+            }
+
+            AudioClientProperties props{};
+            props.cbSize = sizeof(props);
+            props.eCategory = AudioCategory_Media;
+            props.Options = AUDCLNT_STREAMOPTIONS_RAW;
+            const bool rawOk = SUCCEEDED(ac3->SetClientProperties(&props));
+            telemetry_.renderRawMode.store(rawOk ? 1 : 0, std::memory_order_relaxed);
+
+            WAVEFORMATEXTENSIBLE renFmt = makeFloat48kFormat(desiredOutCh);
+            HRESULT hrInit = E_FAIL;
+            bool usedLowPeriod = false;
+            if (devMixSr == kInternalSampleRate && gotSharedPeriod) {
+                hrInit = ac3->InitializeSharedAudioStream(AUDCLNT_STREAMFLAGS_EVENTCALLBACK, sharedMinP, &renFmt.Format, nullptr);
+                usedLowPeriod = SUCCEEDED(hrInit);
+            }
+            if (FAILED(hrInit)) {
+                // Fresh Activate after failed InitializeSharedAudioStream!
+                if (devMixSr == kInternalSampleRate && gotSharedPeriod) {
+                    ac3.Reset();
+                    if (SUCCEEDED(physDev->Activate(__uuidof(IAudioClient3), CLSCTX_ALL, nullptr, &ac3)) && ac3) {
+                        ac3->SetClientProperties(&props);
+                    }
+                }
+                if (ac3) {
+                    const DWORD fallbackFlags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK |
+                                                AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM |
+                                                AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+                    hrInit = ac3->Initialize(AUDCLNT_SHAREMODE_SHARED, fallbackFlags, 0, 0, &renFmt.Format, nullptr);
+                }
+            }
+            if (FAILED(hrInit) || !ac3) {
+                setError("Failed to initialize physical WASAPI output stream.");
+                telemetry_.state.store(static_cast<int>(BridgeState::DeviceLost), std::memory_order_relaxed);
+                Sleep(backoffMs);
+                backoffMs = std::min(backoffMs * 2, 2000);
+                continue;
+            }
+
+            hEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+            if (!hEvent || FAILED(ac3->SetEventHandle(hEvent)) ||
+                FAILED(ac3->GetBufferSize(&bufFrames)) ||
+                FAILED(ac3->GetService(IID_PPV_ARGS(&renderClient))) || !renderClient) {
+                renderClient.Reset();
+                ac3.Reset();
+                if (hEvent) CloseHandle(hEvent);
+                Sleep(backoffMs);
+                backoffMs = std::min(backoffMs * 2, 2000);
+                continue;
+            }
+
+            actualRenP = static_cast<int>(usedLowPeriod ? sharedMinP : sharedDefP);
+            activeClient = ac3;
+            activeFmt = BridgeOutputFormat::Float32;
+            sharedTargetPad = static_cast<UINT32>(computeSharedRenderTargetPad(
+                activeProf, actualRenP, static_cast<int>(bufFrames), usedLowPeriod));
+
+            {
+                BYTE* p = nullptr;
+                if (sharedTargetPad > 0 && SUCCEEDED(renderClient->GetBuffer(sharedTargetPad, &p)) && p) {
+                    std::memset(p, 0, static_cast<size_t>(sharedTargetPad) * static_cast<size_t>(desiredOutCh) * sizeof(float));
+                    renderClient->ReleaseBuffer(sharedTargetPad, AUDCLNT_BUFFERFLAGS_SILENT);
+                }
+            }
+        }
+
+        telemetry_.exclusiveActive.store(isExclusive ? 1 : 0, std::memory_order_relaxed);
+        telemetry_.exclusiveFallbackReason.store(static_cast<int>(exclReason), std::memory_order_relaxed);
+        telemetry_.exclusiveLastHr.store(static_cast<int32_t>(exclLastHr), std::memory_order_relaxed);
+        telemetry_.activeOutputFormat.store(static_cast<int>(activeFmt), std::memory_order_relaxed);
+        telemetry_.renderPeriodFrames.store(actualRenP, std::memory_order_relaxed);
+        telemetry_.renderBufferFrames.store(
+            isExclusive ? static_cast<int>(bufFrames) : static_cast<int>(sharedTargetPad),
+            std::memory_order_relaxed);
+
+        // Configure exact watermark plan & PCM packer
+        uint32_t seenCapEpoch = capturePeriodEpoch_.load(std::memory_order_acquire);
+        int curCapP = telemetry_.capturePeriodFrames.load(std::memory_order_relaxed);
+        WatermarkPlan wmPlan = computeWatermarkPlan(activeProf, curCapP, actualRenP, kBlk, fastCapturePoll);
+        autoBackoff.reset();
+        pcmPacker.prepare(kInternalSampleRate, activeFmt, useSwVolume);
+
+        resampler_.setTargetFillBounds(wmPlan.baseTargetFrames, wmPlan.minFloorFrames, wmPlan.lockBiasFrames);
+        resampler_.reset();
+        telemetry_.drift.baseTargetFrames.store(wmPlan.baseTargetFrames, std::memory_order_relaxed);
+        telemetry_.drift.autoBackoffFrames.store(0, std::memory_order_relaxed);
+        telemetry_.drift.lockBiasFrames.store(wmPlan.lockBiasFrames, std::memory_order_relaxed);
+        stageRead = stageWrite = stageCount = 0;
+
+        // Drain stale capture backlog accumulated while render opened
+        const int initTrimNeed = wmPlan.baseTargetFrames + wmPlan.lockBiasFrames + KaiserDriftResampler::kTaps;
+        const int stale = spscRing_.availableRead();
+        if (stale > initTrimNeed + 64) {
+            spscRing_.dropFrames(stale - initTrimNeed);
+        }
+
+        // Seed & observe physical DAC volume/mute when Exclusive Mode uses software volume (prevents 0 dBFS ear-blast!)
+        ComPtr<IAudioEndpointVolume> exclEpVol;
+        ComPtr<ExclusiveVolumeObserver> exclVolObs;
+        if (isExclusive && useSwVolume) {
+            if (SUCCEEDED(physDev->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr, &exclEpVol)) && exclEpVol) {
+                float minDb = -60.0f, maxDb = 0.0f, incDb = 0.5f;
+                exclEpVol->GetVolumeRange(&minDb, &maxDb, &incDb);
+                float curDb = 0.0f;
+                BOOL curMute = FALSE;
+                float initLin = 1.0f;
+                if (SUCCEEDED(exclEpVol->GetMasterVolumeLevel(&curDb)) && std::isfinite(curDb)) {
+                    initLin = std::clamp(std::pow(10.0f, curDb / 20.0f), 0.0f, 1.0f);
+                } else {
+                    float curSc = 1.0f;
+                    if (SUCCEEDED(exclEpVol->GetMasterVolumeLevelScalar(&curSc))) {
+                        initLin = (curSc <= 1e-5f) ? 0.0f : std::clamp(curSc * curSc, 0.0f, 1.0f);
+                    }
+                }
+                exclEpVol->GetMute(&curMute);
+                swVolumeGain_.store(initLin, std::memory_order_relaxed);
+                swVolumeMuted_.store(curMute != FALSE, std::memory_order_relaxed);
+
+                exclVolObs.Attach(new ExclusiveVolumeObserver(swVolumeGain_, swVolumeMuted_, minDb, maxDb));
+                if (FAILED(exclEpVol->RegisterControlChangeNotify(exclVolObs.Get()))) {
+                    exclVolObs.Reset();
+                }
+            }
+        }
+
+        if (FAILED(activeClient->Start())) {
+            if (exclEpVol && exclVolObs) exclEpVol->UnregisterControlChangeNotify(exclVolObs.Get());
+            exclVolObs.Reset();
+            exclEpVol.Reset();
+            renderClient.Reset();
+            activeClient.Reset();
             CloseHandle(hEvent);
             Sleep(backoffMs);
             backoffMs = std::min(backoffMs * 2, 2000);
@@ -551,47 +1150,127 @@ void WasapiBridge::renderThreadMain() {
         const int ringCh = spscRing_.channels();
         double smoothedCpuPct = 0.0;
         bool needReconnect = false;
+        int consecutiveTimeouts = 0;
+        uint64_t sharedRenderCallbacks = 0;
+        uint64_t lastSharedPadBumpCb = 0;
 
         while (!stopRequested_.load(std::memory_order_acquire) &&
-               !reconnectRequested_.load(std::memory_order_acquire) &&
+               !renderReconnectRequested_.load(std::memory_order_acquire) &&
                !pausedForUnplug_.load(std::memory_order_acquire)) {
             DWORD waitRes = WAIT_TIMEOUT;
             if (stopEvent_) {
                 HANDLE waits[2] = { static_cast<HANDLE>(stopEvent_), hEvent };
                 waitRes = WaitForMultipleObjects(2, waits, FALSE, 200);
                 if (waitRes == WAIT_OBJECT_0) break;
-                if (waitRes == WAIT_TIMEOUT) continue;
+                if (waitRes == WAIT_TIMEOUT) {
+                    if (++consecutiveTimeouts >= 5) { needReconnect = true; break; } // 1.0 s DMA stall recovery!
+                    continue;
+                }
                 if (waitRes != WAIT_OBJECT_0 + 1) break;
             } else {
                 waitRes = WaitForSingleObject(hEvent, 200);
-                if (waitRes == WAIT_TIMEOUT) continue;
+                if (waitRes == WAIT_TIMEOUT) {
+                    if (++consecutiveTimeouts >= 5) { needReconnect = true; break; }
+                    continue;
+                }
                 if (waitRes != WAIT_OBJECT_0) break;
             }
+            consecutiveTimeouts = 0;
 
-            UINT32 padding = 0;
-            HRESULT hrPad = ac3->GetCurrentPadding(&padding);
-            if (hrPad == AUDCLNT_E_DEVICE_INVALIDATED || FAILED(hrPad)) {
-                needReconnect = true;
-                break;
+            // Exclusive Event-Driven MUST request exact bufFrames (NEVER call GetCurrentPadding() — Red Team #1 [FATAL #1]!)
+            UINT32 framesToWrite = 0;
+            if (isExclusive) {
+                framesToWrite = bufFrames;
+            } else {
+                UINT32 padding = 0;
+                const HRESULT hrPad = activeClient->GetCurrentPadding(&padding);
+                if (hrPad == AUDCLNT_E_DEVICE_INVALIDATED || FAILED(hrPad)) {
+                    needReconnect = true;
+                    break;
+                }
+                ++sharedRenderCallbacks;
+                // Self-healing render underrun guard for capped Shared render buffer:
+                // If Windows Audio Engine ever drains padding to 0 after initial warmup, step the
+                // fill ceiling up by +64 frames (1.33 ms) with cooldown (at most full bufFrames).
+                if (activeProf != BridgeLatencyProfile::Standard &&
+                    sharedTargetPad < bufFrames &&
+                    sharedRenderCallbacks > 16 &&
+                    padding == 0 &&
+                    (sharedRenderCallbacks - lastSharedPadBumpCb) >= 32) {
+                    sharedTargetPad = std::min<UINT32>(bufFrames, sharedTargetPad + 64u);
+                    lastSharedPadBumpCb = sharedRenderCallbacks;
+                    telemetry_.renderBufferFrames.store(static_cast<int>(sharedTargetPad), std::memory_order_relaxed);
+                }
+                framesToWrite = (sharedTargetPad > padding) ? (sharedTargetPad - padding) : 0;
             }
-            const UINT32 framesToWrite = (bufFrames > padding) ? (bufFrames - padding) : 0;
             if (framesToWrite == 0) continue;
 
+            // Dynamic capture period adaptation (solves capture/render startup race & sink switches!)
+            const uint32_t latestCapEpoch = capturePeriodEpoch_.load(std::memory_order_acquire);
+            if (latestCapEpoch != seenCapEpoch) {
+                seenCapEpoch = latestCapEpoch;
+                const int newCapP = telemetry_.capturePeriodFrames.load(std::memory_order_relaxed);
+                if (newCapP != curCapP) {
+                    curCapP = newCapP;
+                    const WatermarkPlan nextPlan = computeWatermarkPlan(activeProf, curCapP, actualRenP, kBlk, fastCapturePoll);
+                    const int desiredTarget = std::min(nextPlan.baseTargetFrames + autoBackoff.backoffFrames(),
+                                                       nextPlan.standardTargetFrames);
+                    if (nextPlan.baseTargetFrames != wmPlan.baseTargetFrames ||
+                        nextPlan.lockBiasFrames != wmPlan.lockBiasFrames) {
+                        wmPlan = nextPlan;
+                        telemetry_.drift.baseTargetFrames.store(wmPlan.baseTargetFrames, std::memory_order_relaxed);
+                        telemetry_.drift.lockBiasFrames.store(wmPlan.lockBiasFrames, std::memory_order_relaxed);
+                        // Re-center cleanly via 10 ms silent Recovering (0 ppm pitch wobble!)
+                        resampler_.requestRecoveringRecenter(desiredTarget, wmPlan.minFloorFrames, wmPlan.lockBiasFrames);
+                    }
+                }
+            }
+
             if (captureDiscontinuity_.exchange(false, std::memory_order_acq_rel)) {
+                autoBackoff.noteDiscontinuity();
                 resampler_.notifyDiscontinuity();
+            }
+
+            // Evaluate deferred Auto-Backoff while in Recovering (BEFORE re-lock -> 0 ppm kick!)
+            if (activeProf != BridgeLatencyProfile::Standard && autoBackoff.hasPendingCheck()) {
+                LARGE_INTEGER qpcNow{};
+                QueryPerformanceCounter(&qpcNow);
+                const int64_t nowUs = qpcToMicros(qpcNow, qpf);
+                const double capMs = 1000.0 * static_cast<double>(curCapP) / static_cast<double>(kInternalSampleRate);
+                const int newBackoff = autoBackoff.evaluate(
+                    nowUs,
+                    lastCapturePushUs_.load(std::memory_order_acquire),
+                    telemetry_.deviceRecoveries.load(std::memory_order_relaxed),
+                    pausedForUnplug_.load(std::memory_order_acquire),
+                    capMs,
+                    wmPlan.baseTargetFrames,
+                    wmPlan.standardTargetFrames);
+                if (newBackoff >= 0) {
+                    telemetry_.drift.autoBackoffFrames.store(newBackoff, std::memory_order_relaxed);
+                    resampler_.applyRecoveringTargetBump(wmPlan.baseTargetFrames + newBackoff);
+                }
+            }
+
+            // Guard against oversized Shared burst exceeding staging capacity
+            if (static_cast<int>(framesToWrite) > kStageCap - kBlk) {
+                needReconnect = true;
+                break;
             }
 
             LARGE_INTEGER t0{}, t1{};
             QueryPerformanceCounter(&t0);
             int dspFramesProcessed = 0;
+            bool underrunHit = false;
             while (stageCount < static_cast<int>(framesToWrite)) {
-                resampler_.pullPlanar(spscRing_, inPtrs.data(), kBlk, &telemetry_.drift);
+                bool blkUnderrun = false;
+                resampler_.pullPlanar(spscRing_, inPtrs.data(), kBlk, &telemetry_.drift, &blkUnderrun, nullptr);
+                if (blkUnderrun) underrunHit = true;
                 engine_.processBlock(inPtrs.data(), ringCh, outPtrs.data(), desiredOutCh);
 
                 for (int i = 0; i < kBlk; ++i) {
                     const int w = stageWrite;
                     for (int c = 0; c < desiredOutCh; ++c) {
-                        stageBuf[c][w] = outPlanar[c][i];
+                        stageBuf[static_cast<size_t>(c)][static_cast<size_t>(w)] = outPlanar[static_cast<size_t>(c)][static_cast<size_t>(i)];
                     }
                     stageWrite = (w + 1) & (kStageCap - 1);
                 }
@@ -599,6 +1278,17 @@ void WasapiBridge::renderThreadMain() {
                 dspFramesProcessed += kBlk;
             }
             QueryPerformanceCounter(&t1);
+
+            if (activeProf != BridgeLatencyProfile::Standard) {
+                if (underrunHit) {
+                    const int64_t nowUs = qpcToMicros(t1, qpf);
+                    autoBackoff.onUnderrun(nowUs,
+                                           lastCapturePushUs_.load(std::memory_order_acquire),
+                                           telemetry_.deviceRecoveries.load(std::memory_order_relaxed));
+                } else if (resampler_.state() == DriftFsmState::Locked && dspFramesProcessed > 0) {
+                    autoBackoff.onLockedTick(static_cast<double>(dspFramesProcessed) / static_cast<double>(kInternalSampleRate));
+                }
+            }
 
             if (dspFramesProcessed > 0 && qpf.QuadPart > 0) {
                 const double elapsedSec = static_cast<double>(t1.QuadPart - t0.QuadPart) / static_cast<double>(qpf.QuadPart);
@@ -610,33 +1300,56 @@ void WasapiBridge::renderThreadMain() {
             }
 
             BYTE* outBytes = nullptr;
-            HRESULT hrBuf = renderClient->GetBuffer(framesToWrite, &outBytes);
-            if (hrBuf == AUDCLNT_E_DEVICE_INVALIDATED || FAILED(hrBuf)) {
+            const HRESULT hrBuf = renderClient->GetBuffer(framesToWrite, &outBytes);
+            if (hrBuf == AUDCLNT_E_DEVICE_INVALIDATED || FAILED(hrBuf) || !outBytes) {
                 needReconnect = true;
                 break;
             }
-            float* dst = reinterpret_cast<float*>(outBytes);
-            for (UINT32 i = 0; i < framesToWrite; ++i) {
-                const int r = stageRead;
-                for (int c = 0; c < desiredOutCh; ++c) {
-                    *dst++ = stageBuf[c][r];
-                }
-                stageRead = (r + 1) & (kStageCap - 1);
-            }
+
+            pcmPacker.packFromStageRing(
+                stageBuf, stageRead, desiredOutCh, static_cast<int>(framesToWrite),
+                outBytes,
+                swVolumeGain_.load(std::memory_order_relaxed),
+                swVolumeMuted_.load(std::memory_order_relaxed));
             stageCount -= static_cast<int>(framesToWrite);
-            renderClient->ReleaseBuffer(framesToWrite, 0);
+
+            const HRESULT hrRel = renderClient->ReleaseBuffer(framesToWrite, 0);
+            if (hrRel == AUDCLNT_E_DEVICE_INVALIDATED || FAILED(hrRel)) {
+                needReconnect = true;
+                break;
+            }
 
             telemetry_.renderCallbacks.fetch_add(1, std::memory_order_relaxed);
 
-            // Steady average staging fill (kBlk/2) -> eliminates 143 Hz +/-3.7 ms sawtooth jitter in UI!
-            const int totalFrames = telemetry_.drift.targetFrames.load(std::memory_order_relaxed) +
-                                    (kBlk / 2) + engine_.currentAlgoLatencySamples() + actualRenP;
-            telemetry_.totalLatencyMs.store(1000.0f * static_cast<float>(totalFrames) / static_cast<float>(kInternalSampleRate),
-                                            std::memory_order_relaxed);
+            // Honest Little's Law latency breakdown (includes Exclusive 2x ping-pong & loopback capture!)
+            const LatencyBreakdown lb = computeLatencyBreakdown(
+                kInternalSampleRate,
+                resampler_.targetFillFrames(),
+                kBlk,
+                actualRenP,
+                isExclusive ? static_cast<int>(bufFrames) : static_cast<int>(sharedTargetPad),
+                isExclusive,
+                engine_.currentAlgoLatencySamples(),
+                curCapP,
+                fastCapturePoll);
+            telemetry_.ringTargetMs.store(lb.ringTargetMs, std::memory_order_relaxed);
+            telemetry_.stagingMs.store(lb.stagingMs, std::memory_order_relaxed);
+            telemetry_.dspAlgoMs.store(lb.dspAlgoMs, std::memory_order_relaxed);
+            telemetry_.renderBufferMs.store(lb.renderBufferMs, std::memory_order_relaxed);
+            telemetry_.captureLoopbackMs.store(lb.captureLoopbackMs, std::memory_order_relaxed);
+            telemetry_.totalBridgeLatencyMs.store(lb.totalBridgeLatencyMs, std::memory_order_relaxed);
+            telemetry_.totalLatencyMs.store(lb.totalE2ELatencyMs, std::memory_order_relaxed);
         }
 
-        ac3->Stop();
+        // Strict teardown order (Red Team #1 [MAJOR #10]): Stop + Release COM clients BEFORE CloseHandle(hEvent)!
+        activeClient->Stop();
+        if (exclEpVol && exclVolObs) exclEpVol->UnregisterControlChangeNotify(exclVolObs.Get());
+        exclVolObs.Reset();
+        exclEpVol.Reset();
+        renderClient.Reset();
+        activeClient.Reset();
         CloseHandle(hEvent);
+        telemetry_.exclusiveActive.store(0, std::memory_order_relaxed);
 
         if (needReconnect) {
             telemetry_.deviceRecoveries.fetch_add(1, std::memory_order_relaxed);

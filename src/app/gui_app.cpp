@@ -138,6 +138,14 @@ bool SpatialStageApp::initialize(HWND hwnd, HINSTANCE hInst, float dpiScale,
     initAutoEqUi();
     engine_.publishParams(config_.params);
 
+    // Seed per-game preset resolver & bridge latency profile from saved config (default Standard = 0 behavior change!)
+    appStartTime_ = std::chrono::steady_clock::now();
+    gamePresetResolver_.reset();
+    for (const auto& rule : config_.gamePresetRules) {
+        gamePresetResolver_.upsertRule(rule);
+    }
+    bridge_.setLatencyProfile(config_.bridgeLatencyProfile);
+
     // Seed worker config mirrors before spawning controlThread_
     wPreferredVirtualId_ = config_.preferredVirtualSinkId;
     wPreferredPhysicalId_ = config_.preferredPhysicalOutputId;
@@ -663,6 +671,23 @@ bool SpatialStageApp::workerSetGlobalSpatialMode(bool enable, bool showOsd) {
 // GUI-THREAD NON-BLOCKING CONTROL METHODS & BLUE/GREEN PARALLEL STATE MACHINE
 // =============================================================================
 void SpatialStageApp::syncActiveParamsToCurrentScene() noexcept {
+    // Non-destructive overlay contract (Red Team #3 F3): while a game preset overlay is active,
+    // record user tweaks to the per-game memory instead of corrupting global Blue/Green SceneProfiles!
+    if (gameOverlayEngaged_ && !lastGameDecision_.sceneOverriddenByUser && !lastGameDecision_.activeGameKey.empty()) {
+        GameAcousticProfile cur{};
+        cur.roomProfile = static_cast<int>(config_.params.roomProfile);
+        cur.vocalDirectMix = config_.params.vocalDirectMix;
+        cur.levelerStrength = static_cast<int>(config_.params.levelerStrength);
+        cur.dspLatencyMode = static_cast<int>(config_.params.latencyMode);
+        cur.stretchMaxDeg = config_.params.stretchMaxDeg;
+        cur.ambienceAmount = config_.params.ambienceAmount;
+        cur.diffuseAmbientSend = config_.params.diffuseAmbientSend;
+        cur.nativeLfeDryBypass = config_.params.nativeLfeDryBypass;
+        cur.nativeLfeGainDb = config_.params.nativeLfeGainDb;
+        cur.nativeSurroundTrimDb = config_.params.nativeSurroundTrimDb;
+        gamePresetResolver_.recordGameTweaks(lastGameDecision_.activeGameKey, lastGameDecision_.effectiveMode, cur);
+        return;
+    }
     ConfigStore::captureSceneProfile(activeSceneProfileMut(), config_.params);
 }
 
@@ -735,6 +760,11 @@ void SpatialStageApp::toggleSpatialEnabled(bool showOsd) {
 void SpatialStageApp::selectScene(SceneSlot slot, bool isManual, bool showOsd) {
     // Persist current slot before switching
     syncActiveParamsToCurrentScene();
+
+    if (isManual && !suppressGameSceneOverride_) {
+        gamePresetResolver_.notifyUserManualSceneChange(appMonotonicMs());
+        gameOverlayEngaged_ = false;
+    }
 
     // Manually choosing a standard scene (Music/Movie/Game/Custom) intuitively yields Workshop control!
     if (isManual && config_.params.workshopEnabled) {
@@ -898,6 +928,150 @@ void SpatialStageApp::updateBlueGreenStateMachine() {
     }
 }
 
+int64_t SpatialStageApp::appMonotonicMs() const noexcept {
+    const auto now = std::chrono::steady_clock::now();
+    return std::max<int64_t>(0, std::chrono::duration_cast<std::chrono::milliseconds>(now - appStartTime_).count());
+}
+
+void SpatialStageApp::applyGameAcousticOverlay(const GameAcousticProfile& prof, bool isNativeSurround) noexcept {
+    config_.params.roomProfile = static_cast<RoomProfile>(std::clamp(prof.roomProfile, 0, 2));
+    config_.params.vocalDirectMix = std::clamp(prof.vocalDirectMix, 0.0f, 1.0f);
+    config_.params.levelerStrength = static_cast<LevelerStrength>(std::clamp(prof.levelerStrength, 0, 3));
+    if (isNativeSurround) {
+        config_.params.nativeLfeDryBypass = prof.nativeLfeDryBypass;
+        config_.params.nativeLfeGainDb = std::clamp(prof.nativeLfeGainDb, -6.0f, 6.0f);
+        config_.params.nativeSurroundTrimDb = std::clamp(prof.nativeSurroundTrimDb, -3.0f, 6.0f);
+    } else {
+        config_.params.latencyMode = static_cast<LatencyMode>(std::clamp(prof.dspLatencyMode, 0, 2));
+        config_.params.stretchMaxDeg = std::clamp(prof.stretchMaxDeg, 30.0f, 135.0f);
+        config_.params.ambienceAmount = std::clamp(prof.ambienceAmount, 0.0f, 1.5f);
+        config_.params.diffuseAmbientSend = std::clamp(prof.diffuseAmbientSend, 0.0f, 1.0f);
+    }
+}
+
+void SpatialStageApp::applyBridgeLatencyProfile(BridgeLatencyProfile profile, bool isManual, bool saveToDisk) {
+    if (isManual) {
+        config_.bridgeLatencyProfile = profile;
+        gamePresetResolver_.notifyUserManualLatencyChange(appMonotonicMs());
+        if (!smokeTestMode_) {
+            configDirty_ = true;
+            if (saveToDisk) {
+                ConfigStore::save(config_);
+                configDirty_ = false;
+                lastConfigSave_ = std::chrono::steady_clock::now();
+            }
+        }
+    }
+    bridge_.setLatencyProfile(profile);
+}
+
+void SpatialStageApp::upsertGamePresetRuleUi(const GamePresetRule& rule) {
+    GamePresetRule clean = rule;
+    clean.exeKey = game_preset_util::canonicalizeExeKey(clean.exeKey);
+    if (clean.exeKey.empty()) return;
+    clean.customAcoustic.sanitize();
+
+    auto it = std::find_if(config_.gamePresetRules.begin(), config_.gamePresetRules.end(),
+                           [&](const GamePresetRule& x) { return x.exeKey == clean.exeKey; });
+    if (it != config_.gamePresetRules.end()) *it = clean;
+    else if (config_.gamePresetRules.size() < 128u) config_.gamePresetRules.push_back(clean);
+
+    gamePresetResolver_.upsertRule(clean);
+    gamePresetResolver_.notifyRuleUpdated(clean.exeKey, appMonotonicMs());
+    if (!smokeTestMode_) configDirty_ = true;
+}
+
+void SpatialStageApp::updateGamePresetStateMachine() {
+    if (smokeTestMode_ || !uiSnap_.audioInitialized) return;
+
+    const bool isHt = (config_.params.outputTarget != OutputTarget::Headphones);
+
+    GameResolverInput in{};
+    in.sessions = uiSnap_.sessions;
+    in.virtualEndpointId = uiSnap_.activeVirtualId;
+    in.physicalEndpointId = uiSnap_.activePhysicalId;
+    in.globalModeRunning = uiSnap_.globalModeRunning;
+    in.isNativeSurround = uiIsGreenMode_;
+    in.isHomeTheater = isHt;
+    in.autoPresetMasterEnabled = config_.gameAutoPresetEnabled;
+    in.currentSceneSlot = static_cast<int>(activeSceneSlot());
+    in.currentBridgeLatency = bridge_.latencyProfile();
+    in.currentWorkshopEnabled = config_.params.workshopEnabled;
+
+    const GameResolverDecision dec = gamePresetResolver_.tick(in, appMonotonicMs());
+    lastGameDecision_ = dec;
+    gameOverlayEngaged_ = dec.isEngaged && dec.acousticActive;
+
+    // Enforce Voice-Exclusive Safety Gate even when manually using Exclusive outside of games!
+    bool exclSafe = !isHt && uiSnap_.globalModeRunning;
+    if (exclSafe) {
+        if (dec.isEngaged) {
+            exclSafe = (dec.exclusiveDowngradeReason == ExclusiveDowngradeReason::None);
+        } else {
+            for (const auto& s : uiSnap_.sessions) {
+                if (s.isVoiceExcluded || s.category == AppCategory::Voice) {
+                    const bool touchesPhys = uiSnap_.activePhysicalId.empty() ||
+                        (!s.allEndpointIds.empty()
+                            ? (std::find(s.allEndpointIds.begin(), s.allEndpointIds.end(), uiSnap_.activePhysicalId) != s.allEndpointIds.end())
+                            : (s.endpointId.empty() || s.endpointId == uiSnap_.activePhysicalId));
+                    if (touchesPhys) { exclSafe = false; break; }
+                }
+            }
+        }
+    }
+    bridge_.setExclusiveAllowed(exclSafe);
+
+    bool publishNeeded = false;
+    if (dec.shouldSuspendWorkshop && config_.params.workshopEnabled) {
+        config_.params.workshopEnabled = false;
+        publishNeeded = true;
+    } else if (dec.shouldRestoreWorkshop && !config_.params.workshopEnabled) {
+        config_.params.workshopEnabled = true;
+        publishNeeded = true;
+    }
+
+    if (dec.acousticChanged) {
+        if (dec.acousticActive) {
+            applyGameAcousticOverlay(dec.effectiveAcoustic, uiIsGreenMode_);
+            ++capsuleEpoch_;
+            publishNeeded = true;
+        } else if (dec.shouldRestorePriorScene) {
+            suppressGameSceneOverride_ = true;
+            const auto targetSlot = static_cast<SceneSlot>(std::clamp(dec.restoreSceneSlot, 0, 3));
+            if (uiIsGreenMode_) config_.activeGreenScene = targetSlot;
+            else                config_.activeBlueScene = targetSlot;
+            ConfigStore::applySceneProfile(config_.params, activeSceneProfile());
+            ++capsuleEpoch_;
+            publishNeeded = true;
+            suppressGameSceneOverride_ = false;
+        }
+    }
+
+    if (publishNeeded) {
+        engine_.publishParams(config_.params);
+    }
+
+    if (dec.bridgeLatencyChanged) {
+        bridge_.setLatencyProfile(dec.effectiveBridgeLatency);
+    }
+
+    if (config_.osdEnabled && dec.osdEvent != GameOsdEvent::None) {
+        const std::wstring modeLabel =
+            (dec.effectiveMode == GamePresetMode::CompetitiveFps) ? L"竞技 FPS · 低延迟定位" :
+            (dec.effectiveMode == GamePresetMode::Immersive3A)    ? L"3A 沉浸 · 宽声场低延迟" :
+            (dec.effectiveMode == GamePresetMode::Custom)         ? L"自定义游戏预设" : L"游戏预设";
+        if (dec.osdEvent == GameOsdEvent::Engaged || dec.osdEvent == GameOsdEvent::SwitchedGame) {
+            osd_.showToast(L"已自动切换游戏预设", dec.activeGameExe + L"  |  " + modeLabel, true);
+        } else if (dec.osdEvent == GameOsdEvent::Restored) {
+            const std::wstring sceneW = AudioDeviceManager::utf8ToWide(ConfigStore::sceneDisplayName(activeSceneSlot()));
+            osd_.showToast(L"游戏已退出 · 已还原预设", sceneW, config_.params.spatialEnabled);
+        } else if (dec.osdEvent == GameOsdEvent::ExclusiveDowngraded && !dec.blockingVoiceExe.empty()) {
+            osd_.showToast(L"独占模式已自动回落共享低延迟",
+                           L"保护语音直通：" + dec.blockingVoiceExe, true);
+        }
+    }
+}
+
 void SpatialStageApp::requestGlobalSpatialMode(bool enable, bool showOsd) {
     postControlTask([this, enable, showOsd]() {
         workerSetGlobalSpatialMode(enable, showOsd);
@@ -979,8 +1153,9 @@ void SpatialStageApp::tickPeriodic(bool windowVisible) {
         }
     }
 
-    // Run Blue <-> Green parallel state machine here so fullscreen 7.1 games auto-switch even when minimized to tray!
+    // Run Blue <-> Green parallel state machine & Per-Game Auto-Preset resolver here so fullscreen games auto-switch even when minimized to tray!
     updateBlueGreenStateMachine();
+    updateGamePresetStateMachine();
     tickAutoEqOnlineStatus();
 
     // Drain worker-requested OSD toasts safely on the STA GUI thread that owns OsdWindow!
@@ -1014,8 +1189,11 @@ void SpatialStageApp::tickPeriodic(bool windowVisible) {
     }
 
     const auto now = std::chrono::steady_clock::now();
-    // Poll live audio sessions every 2.5s when visible on Soundstage (live app strips) or Apps page!
-    if (!smokeTestMode_ && windowVisible && (activePage_ == AppPage::Soundstage || activePage_ == AppPage::AppsGlobal) &&
+    // Poll live audio sessions every 2.5s when visible on Soundstage/Apps OR whenever Per-Game Auto-Preset needs background tracking (Red Team #3 F5)!
+    const bool wantSessionPoll =
+        (windowVisible && (activePage_ == AppPage::Soundstage || activePage_ == AppPage::AppsGlobal)) ||
+        (config_.gameAutoPresetEnabled && (gamePresetResolver_.isEngaged() || lastGameDecision_.needsBackgroundSessionPoll));
+    if (!smokeTestMode_ && wantSessionPoll &&
         uiSnap_.audioInitialized && !sessionPollQueued_.load(std::memory_order_acquire) &&
         std::chrono::duration_cast<std::chrono::milliseconds>(now - lastSessionPoll_).count() > 2500) {
         sessionPollQueued_.store(true, std::memory_order_release);

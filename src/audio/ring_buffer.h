@@ -108,6 +108,9 @@ enum class DriftFsmState : int {
 struct DriftTelemetry {
     std::atomic<int> fillFrames{0};
     std::atomic<int> targetFrames{1152};
+    std::atomic<int> baseTargetFrames{1152};
+    std::atomic<int> autoBackoffFrames{0};
+    std::atomic<int> lockBiasFrames{0};
     std::atomic<float> ppmOffset{0.0f};
     std::atomic<int> fsmState{0};
     std::atomic<uint64_t> underruns{0};
@@ -116,24 +119,28 @@ struct DriftTelemetry {
 
 // 16-Tap Kaiser-Windowed Polyphase Sinc Drift Resampler (256 phases, >95 dB alias rejection).
 // Empirically hardened against real Windows headless virtual sink + USB DAC clock skew:
-//  - On Priming/Recovering lock, trims any startup capture backlog right to `targetFill_ + kTaps`
-//    so the PI loop starts centered at 0 ms error (eliminates 30-60s +500 ppm rail-pinning!).
+//  - On Priming/Recovering lock, trims any startup capture backlog right to `targetFill_ + tapsNeed + lockBiasFrames_`
+//    so the PI loop starts centered at 0 ms error with zero Callback #1 underruns across all (capP, renP)!
 //  - Midpoint fill-level sensing (`avail - outFrames/2 - targetFill_`) removes +128-frame bias.
 //  - 0.30 Hz 2nd-order Butterworth LPF completely suppresses 10 ms loopback packet sawtooth.
-//  - Critically-damped PI (fn = 0.025 Hz, zeta = 1.0) + +/-1500 ppm clamp (~2.6 cents, inaudible,
-//    giving a wide +/-7.5 ms linear P-band so headless Voicemeeter +198..+500 ppm skew locks smoothly!).
+//  - Critically-damped PI (fn = 0.035 Hz, zeta = 1.0) + +/-1500 ppm clamp (~2.6 cents, inaudible,
+//    giving a wide linear P-band so headless Voicemeeter +198..+500 ppm skew locks smoothly!).
 //  - Double-precision wrapped phase in [0.0, 1.0) for zero 24-hour jitter.
 class KaiserDriftResampler {
 public:
     static constexpr int kTaps = 16;
     static constexpr int kPhases = 256;
     static constexpr int kMaxCh = 8;
+    static constexpr int kAbsoluteMinFloor = 320; // Hard safety floor (>= kBlk + 16 + margin)
 
-    void prepare(int sampleRate, int numChannels, int targetFillFrames) {
+    void prepare(int sampleRate, int numChannels, int targetFillFrames,
+                 int minFloorFrames = 640, int lockBiasFrames = 0) {
         sampleRate_ = sampleRate;
         channels_ = std::clamp(numChannels, 1, kMaxCh);
-        targetFill_ = std::max(targetFillFrames, 640);
-        maxFill_ = targetFill_ * 3 + 512;
+        minTargetFloor_ = std::clamp(minFloorFrames, kAbsoluteMinFloor, 1056);
+        targetFill_ = std::max(targetFillFrames, minTargetFloor_);
+        lockBiasFrames_ = std::clamp(lockBiasFrames, 0, 1024);
+        maxFill_ = std::max(targetFill_ * 3 + 512, 2048);
         fadeTotal_ = std::max(64, sampleRate / 100); // 10 ms clickless fade
 
         buildPolyphaseTable();
@@ -162,19 +169,54 @@ public:
     }
 
     void setTargetFillFrames(int targetFillFrames) noexcept {
-        targetFill_ = std::max(targetFillFrames, 640);
-        maxFill_ = targetFill_ * 3 + 512;
+        targetFill_ = std::max(targetFillFrames, minTargetFloor_);
+        maxFill_ = std::max(targetFill_ * 3 + 512, 2048);
     }
+
+    void setTargetFillBounds(int targetFillFrames, int minFloorFrames, int lockBiasFrames) noexcept {
+        minTargetFloor_ = std::clamp(minFloorFrames, kAbsoluteMinFloor, 1056);
+        targetFill_ = std::max(targetFillFrames, minTargetFloor_);
+        lockBiasFrames_ = std::clamp(lockBiasFrames, 0, 1024);
+        maxFill_ = std::max(targetFill_ * 3 + 512, 2048);
+    }
+
+    // Apply a new target fill cleanly via silent 10 ms Recovering re-center (0 ppm pitch kick,
+    // preserves learned piIntegral_ crystal skew!).
+    void requestRecoveringRecenter(int targetFillFrames, int minFloorFrames, int lockBiasFrames) noexcept {
+        setTargetFillBounds(targetFillFrames, minFloorFrames, lockBiasFrames);
+        fsm_ = DriftFsmState::Recovering;
+        fadeSamples_ = fadeTotal_;
+        lpfZ1_ = lpfZ2_ = 0.0;
+    }
+
+    // Apply Auto-Backoff target increase while already in Recovering (before re-lock -> 0 ppm kick).
+    void applyRecoveringTargetBump(int newTargetFillFrames) noexcept {
+        targetFill_ = std::max(newTargetFillFrames, minTargetFloor_);
+        maxFill_ = std::max(targetFill_ * 3 + 512, 2048);
+        lpfZ1_ = lpfZ2_ = 0.0;
+    }
+
+    int targetFillFrames() const noexcept { return targetFill_; }
+    int lockBiasFrames() const noexcept { return lockBiasFrames_; }
 
     // Pull exactly `outFrames` planar samples into `outCh[0..channels_-1]`.
     // Zero heap allocations; safe for RT Render Thread.
     void pullPlanar(MultiChannelSpscRing& ring, float* const* outCh, int outFrames,
-                    DriftTelemetry* telemetry = nullptr) noexcept {
+                    DriftTelemetry* telemetry = nullptr,
+                    bool* outUnderrunThisCall = nullptr,
+                    bool* outRelockedThisCall = nullptr) noexcept {
+        if (outUnderrunThisCall) *outUnderrunThisCall = false;
+        if (outRelockedThisCall) *outRelockedThisCall = false;
+
         const int avail = ring.availableRead();
 
         // 1. 3-State FSM transitions
         if (fsm_ == DriftFsmState::Priming || fsm_ == DriftFsmState::Recovering) {
-            const int need = targetFill_ + kTaps;
+            const int tapsNeed = haveInitialPriming_ ? 0 : kTaps;
+            // Lock at targetFill_ + lockBiasFrames_ (+ kTaps on cold prime) so the very first
+            // render burst starts at exact steady-state mean with 0 startup underrun & 0 initial PI error!
+            const int minSafeNeed = outFrames + 16 + tapsNeed;
+            const int need = std::max(targetFill_ + tapsNeed + lockBiasFrames_, minSafeNeed);
             if (avail >= need) {
                 // ALWAYS trim startup/recovery excess cleanly down to `need` while output is silent!
                 if (avail > need + 64) {
@@ -187,6 +229,7 @@ public:
                 fsm_ = DriftFsmState::Locked;
                 lpfZ1_ = lpfZ2_ = 0.0;
                 fadeSamples_ = fadeTotal_;
+                if (outRelockedThisCall) *outRelockedThisCall = true;
             } else {
                 for (int c = 0; c < channels_; ++c) {
                     std::memset(outCh[c], 0, sizeof(float) * static_cast<size_t>(outFrames));
@@ -200,6 +243,7 @@ public:
         const int curAvail = ring.availableRead();
         if (curAvail < outFrames + 16) {
             if (telemetry) telemetry->underruns.fetch_add(1, std::memory_order_relaxed);
+            if (outUnderrunThisCall) *outUnderrunThisCall = true;
             for (int c = 0; c < channels_; ++c) {
                 std::memset(outCh[c], 0, sizeof(float) * static_cast<size_t>(outFrames));
             }
@@ -215,7 +259,7 @@ public:
             fadeSamples_ = fadeTotal_;
         }
 
-        // 2. Update 0.30 Hz Butterworth LPF + critically-damped PI control (fn = 0.025 Hz, zeta = 1.0)
+        // 2. Update 0.30 Hz Butterworth LPF + critically-damped PI control (fn = 0.035 Hz, zeta = 1.0)
         //    Midpoint fill error removes systematic +outFrames/2 pre-pull bias!
         const double dt = static_cast<double>(outFrames) / static_cast<double>(sampleRate_);
         const double midFill = static_cast<double>(ring.availableRead()) - 0.5 * static_cast<double>(outFrames);
@@ -354,13 +398,16 @@ private:
         if (!t) return;
         t->fillFrames.store(fill, std::memory_order_relaxed);
         t->targetFrames.store(targetFill_, std::memory_order_relaxed);
+        t->lockBiasFrames.store(lockBiasFrames_, std::memory_order_relaxed);
         t->ppmOffset.store(static_cast<float>((ratio_ - 1.0) * 1e6), std::memory_order_relaxed);
         t->fsmState.store(static_cast<int>(fsm_), std::memory_order_relaxed);
     }
 
     int sampleRate_ = 48000;
     int channels_ = 2;
+    int minTargetFloor_ = 640;
     int targetFill_ = 1152;
+    int lockBiasFrames_ = 0;
     int maxFill_ = 3968;
     int fadeTotal_ = 480;
     int fadeSamples_ = 0;

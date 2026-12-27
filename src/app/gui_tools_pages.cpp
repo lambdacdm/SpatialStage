@@ -337,17 +337,34 @@ void SpatialStageApp::renderPageAppsGlobal(float width, float height) {
         }
         ImGui::PopFont();
     } else {
-        ImGui::PushTextWrapPos(ImGui::GetContentRegionAvail().x - dp(10));
-        ImGui::PushFont(fonts_.regular, typo::kBody);
-        ImGui::TextDisabled("开启“一键全局应用”时，全部 7.1 游戏会自动进入多声道直通；单应用模式下也可在此预设需要自动接入的游戏：");
-        ImGui::PopFont();
-        ImGui::PopTextWrapPos();
-        ImGui::Dummy(ImVec2(0, dp(10)));
+        // Master toggle for automatic per-game preset & low-latency bridge switching
+        {
+            const float hdrY = ImGui::GetCursorPosY();
+            const float availW = ImGui::GetContentRegionAvail().x;
+            ImGui::PushFont(fonts_.regular, typo::kControl);
+            const float autoTogW = CalcDolbyToggleWidth("自动切换：开", "自动切换：关", dpiScale_);
+            ImGui::PopFont();
+            ImGui::PushFont(fonts_.regular, typo::kBody);
+            ImGui::PushTextWrapPos(std::max(dp(180.0f), availW - autoTogW - dp(16.0f)));
+            ImGui::TextDisabled("启动游戏时自动应用对应定位预设与低延迟桥接；退出后自动还原音乐预设（语音软件保持直通保护）：");
+            ImGui::PopTextWrapPos();
+            ImGui::PopFont();
+            const float afterWrapY = ImGui::GetCursorPosY();
+            ImGui::SetCursorPos(ImVec2(availW - autoTogW - dp(6.0f), hdrY));
+            ImGui::PushFont(fonts_.regular, typo::kControl);
+            if (DolbyToggle("##gm_auto_master", &config_.gameAutoPresetEnabled, "自动切换：开", "自动切换：关", dpiScale_)) {
+                configDirty_ = true;
+            }
+            ImGui::PopFont();
+            ImGui::SetCursorPosY(std::max(afterWrapY, hdrY + dp(32.0f)));
+        }
+        ImGui::Dummy(ImVec2(0, dp(8)));
         ImGui::PushFont(fonts_.regular, typo::kControl);
         if (uiSnap_.installedGames.empty()) {
             ImGui::TextDisabled("暂未扫描到已安装的游戏记录。");
         } else {
             const float gmTogW = CalcDolbyToggleWidth("自动 7.1", "关闭", dpiScale_);
+            const float modeSegW = dp(248.0f);
             for (size_t i = 0; i < uiSnap_.installedGames.size(); ++i) {
                 auto& g = uiSnap_.installedGames[i];
                 const float rowH = dp(52);
@@ -358,16 +375,53 @@ void SpatialStageApp::renderPageAppsGlobal(float width, float height) {
                     sdl->AddRectFilled(rp0, ImVec2(rp0.x + rw, rp0.y + rowH), IM_COL32(255, 255, 255, 8), dp(6));
                 }
                 sdl->AddLine(ImVec2(rp0.x, rp0.y + rowH - 1.0f), ImVec2(rp0.x + rw, rp0.y + rowH - 1.0f), kColHairline, 1.0f);
+
+                const std::wstring exeKey = game_preset_util::canonicalizeExeKey(g.exeName);
+                const GamePresetRule* existingRule = gamePresetResolver_.findRule(exeKey);
+                GamePresetRule curRule = existingRule ? *existingRule : GamePresetRule{};
+                curRule.exeKey = exeKey;
+                curRule.autoRoute71 = g.autoRoute71;
+
+                // Map GamePresetMode -> 4-choice compact segment: 0=自动, 1=竞技FPS, 2=3A沉浸, 3=关
+                int modeIdx = 0;
+                if (curRule.mode == GamePresetMode::CompetitiveFps) modeIdx = 1;
+                else if (curRule.mode == GamePresetMode::Immersive3A) modeIdx = 2;
+                else if (curRule.mode == GamePresetMode::Off) modeIdx = 3;
+
+                const float rightTotalW = modeSegW + dp(12.0f) + gmTogW + dp(12.0f);
                 const std::string gName = TruncateUtf8ToWidth(AudioDeviceManager::wideToUtf8(g.exeName),
-                                                              std::max(dp(120.0f), rw - gmTogW - dp(24.0f)));
+                                                              std::max(dp(100.0f), rw - rightTotalW - dp(16.0f)));
                 ImGui::SetCursorPos(ImVec2(dp(10), rowTopLocal + (rowH - ImGui::GetTextLineHeight()) * 0.5f));
                 ImGui::Text("%s", gName.c_str());
 
-                ImGui::SetCursorPos(ImVec2(rw - gmTogW - dp(6), rowTopLocal + (rowH - dp(27.0f)) * 0.5f));
                 ImGui::PushID(static_cast<int>(i + 8000));
+                // Compact per-game preset mode selector
+                ImGui::SetCursorPos(ImVec2(rw - gmTogW - modeSegW - dp(18.0f), rowTopLocal + (rowH - dp(30.0f)) * 0.5f));
+                ImGui::PushFont(fonts_.regular, typo::kCaption);
+                const char* gmModeLbls[4] = { "自动", "FPS", "3A", "关" };
+                if (DolbySegmented("##gm_mode_seg", gmModeLbls, 4, &modeIdx, modeSegW, dp(30.0f), dpiScale_)) {
+                    curRule.mode = (modeIdx == 1) ? GamePresetMode::CompetitiveFps
+                                 : (modeIdx == 2) ? GamePresetMode::Immersive3A
+                                 : (modeIdx == 3) ? GamePresetMode::Off
+                                                  : GamePresetMode::Auto;
+                    upsertGamePresetRuleUi(curRule);
+                }
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+                    const GameGenreHint gh = game_preset_util::classifyGameGenreHint(g.exeName, g.fullPath);
+                    const char* hintStr = (gh == GameGenreHint::CompetitiveFps) ? "自动识别：竞技 FPS（无反射 + 低延迟）"
+                                        : (gh == GameGenreHint::Immersive3A)    ? "自动识别：3A 沉浸（宽声场 + 低延迟）"
+                                        : (gh == GameGenreHint::RhythmOptOut)   ? "自动识别：音游（自动跳过不改动声场）"
+                                                                                : "自动识别：通用游戏（3A 沉浸 + 低延迟）";
+                    DolbyTooltip(hintStr, dpiScale_);
+                }
+                ImGui::PopFont();
+
+                ImGui::SetCursorPos(ImVec2(rw - gmTogW - dp(6), rowTopLocal + (rowH - dp(27.0f)) * 0.5f));
                 bool en = g.autoRoute71;
                 if (DolbyToggle("##gm_tog", &en, "自动 7.1", "关闭", dpiScale_)) {
                     g.autoRoute71 = en;
+                    curRule.autoRoute71 = en;
+                    upsertGamePresetRuleUi(curRule);
                     toggleInWList(config_.gameProfiles71, g.exeName, en);
                     configDirty_ = true;
                     auto gpCopy = config_.gameProfiles71;
@@ -562,6 +616,44 @@ void SpatialStageApp::renderPageAdvanced(float width, float height) {
     }
     ImGui::PopFont();
 
+    ImGui::Dummy(ImVec2(0, dp(10)));
+
+    // 5b) Audio Bridge Latency Profile (Standard / LowLatency / ExclusiveLowLatency)
+    {
+        const auto& btel = bridge_.telemetry();
+        const bool exclLive = (btel.exclusiveActive.load(std::memory_order_relaxed) != 0);
+        const auto fbReason = static_cast<ExclusiveFallbackReason>(
+            btel.exclusiveFallbackReason.load(std::memory_order_relaxed));
+        ImGui::PushFont(fonts_.regular, typo::kSectionHeader);
+        ImGui::TextColored(ImVec4(0.84f, 0.89f, 0.96f, 1.0f), "音频桥接延迟档");
+        ImGui::SameLine();
+        ImGui::PushFont(fonts_.regular, typo::kBody);
+        const char* bTag = exclLive ? "独占直出中"
+                         : (config_.bridgeLatencyProfile == BridgeLatencyProfile::ExclusiveLowLatency &&
+                            fbReason != ExclusiveFallbackReason::None && fbReason != ExclusiveFallbackReason::NotRequested)
+                               ? "已安全回落共享"
+                               : (bridge_.latencyProfile() == BridgeLatencyProfile::LowLatency ? "低延迟运行中" : "标准稳健");
+        const ImVec4 bTagCol = exclLive ? ImVec4(0.20f, 0.86f, 0.58f, 1.0f)
+                             : (config_.bridgeLatencyProfile == BridgeLatencyProfile::ExclusiveLowLatency && !exclLive)
+                                   ? ImVec4(0.98f, 0.78f, 0.30f, 1.0f)
+                                   : ImVec4(0.38f, 0.85f, 1.0f, 1.0f);
+        ImGui::SetCursorPosX(lw - ImGui::CalcTextSize(bTag).x);
+        ImGui::TextColored(bTagCol, "%s", bTag);
+        ImGui::PopFont();
+        ImGui::PopFont();
+
+        ImGui::PushFont(fonts_.regular, typo::kControl);
+        const char* brItems[3] = { "标准稳健", "竞技低延迟", "独占低延迟" };
+        int brIdx = static_cast<int>(config_.bridgeLatencyProfile);
+        if (DolbySegmented("##adv_bridge_lat", brItems, 3, &brIdx, lw, dp(40), dpiScale_)) {
+            applyBridgeLatencyProfile(static_cast<BridgeLatencyProfile>(brIdx), /*isManual=*/true, true);
+        }
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+            DolbyTooltip("标准稳健：最大缓冲零爆音\n竞技低延迟：自适应最小共享水位 + 遇欠载自动抬升\n独占低延迟：需全局应用且无语音软件占用物理 DAC，不满足时自动回落共享", dpiScale_);
+        }
+        ImGui::PopFont();
+    }
+
     ImGui::Dummy(ImVec2(0, dp(14)));
     ImGui::Separator();
     ImGui::Dummy(ImVec2(0, dp(10)));
@@ -721,13 +813,33 @@ void SpatialStageApp::renderPageAdvanced(float width, float height) {
             uiSnap_.preflight.virtualSinkPassesAudio ? ImVec4(0.92f, 0.95f, 1.0f, 1.0f) : ImVec4(1.0f, 0.45f, 0.45f, 1.0f));
     diagRow("回环检测", !uiSnap_.audioInitialized ? "检测中..." : (uiSnap_.preflight.virtualSinkPassesAudio ? "正常" : "无回环信号"),
             uiSnap_.preflight.virtualSinkPassesAudio ? ImVec4(0.20f, 0.86f, 0.58f, 1.0f) : ImVec4(1.0f, 0.45f, 0.45f, 1.0f));
-    diagRow("物理输出", uiSnap_.preflight.preferredPhysicalName + " (" + std::to_string(tel.renderChannels.load()) + "ch" +
-            (tel.renderRawMode.load() ? " RAW)" : ")"), ImVec4(0.92f, 0.95f, 1.0f, 1.0f));
+    const bool exclNow = (tel.exclusiveActive.load(std::memory_order_relaxed) != 0);
+    const auto outFmtNow = static_cast<BridgeOutputFormat>(tel.activeOutputFormat.load(std::memory_order_relaxed));
+    const char* fmtTag = (outFmtNow == BridgeOutputFormat::Int32)       ? "32b"
+                       : (outFmtNow == BridgeOutputFormat::Int24In32)   ? "24/32b"
+                       : (outFmtNow == BridgeOutputFormat::Int24Packed) ? "24b"
+                       : (outFmtNow == BridgeOutputFormat::Int16)       ? "16b"
+                                                                        : "F32";
+    diagRow("物理输出", uiSnap_.preflight.preferredPhysicalName + " (" + std::to_string(tel.renderChannels.load()) + "ch " +
+            (exclNow ? (std::string("独占 ") + fmtTag + ")") : (tel.renderRawMode.load() ? "RAW)" : ")")),
+            exclNow ? ImVec4(0.20f, 0.86f, 0.58f, 1.0f) : ImVec4(0.92f, 0.95f, 1.0f, 1.0f));
 
-    char buf[64];
-    std::snprintf(buf, sizeof(buf), "%.1f ms (算法 %d 帧)",
-                  telDisp_.dispLatMs, engine_.currentAlgoLatencySamples());
+    char buf[96];
+    const float bridgeOnlyMs = tel.totalBridgeLatencyMs.load(std::memory_order_relaxed);
+    const float capLoopMs = tel.captureLoopbackMs.load(std::memory_order_relaxed);
+    const int backoffF = tel.drift.autoBackoffFrames.load(std::memory_order_relaxed);
+    if (bridgeOnlyMs > 0.1f) {
+        std::snprintf(buf, sizeof(buf), "%.1f ms (桥 %.1f + 环 %.1f)",
+                      telDisp_.dispLatMs, bridgeOnlyMs, capLoopMs);
+    } else {
+        std::snprintf(buf, sizeof(buf), "%.1f ms (算法 %d 帧)",
+                      telDisp_.dispLatMs, engine_.currentAlgoLatencySamples());
+    }
     diagRow("端到端延迟", buf, ImVec4(0.38f, 0.85f, 1.0f, 1.0f));
+    if (backoffF > 0) {
+        std::snprintf(buf, sizeof(buf), "+%d 帧 (+%.1f ms 自动防欠载)", backoffF, backoffF / 48.0f);
+        diagRow("缓冲保护", buf, ImVec4(0.98f, 0.78f, 0.30f, 1.0f));
+    }
 
     std::snprintf(buf, sizeof(buf), "%.1f%% 单核", telDisp_.dispCpuPct);
     diagRow("DSP 占用", buf, ImVec4(0.88f, 0.92f, 0.98f, 1.0f));

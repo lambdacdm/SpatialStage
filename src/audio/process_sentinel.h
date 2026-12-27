@@ -28,6 +28,8 @@ struct AudioSessionEntry {
     bool isBrowser = false;
     bool isRoutedToVirtual = false; // Authoritatively populated from GetPersistedDefaultAudioEndpoint
     AppCategory category = AppCategory::Unknown;
+    std::wstring sessionPath;       // Sanitized NT device path from WASAPI SessionIdentifier (zero OpenProcess!)
+    std::vector<std::wstring> allEndpointIds; // All non-expired audio endpoints hosting this exeName (multi-endpoint safety!)
 };
 
 struct KnownGameEntry {
@@ -72,7 +74,10 @@ public:
     // Zero-OpenProcess path heuristic for games from Windows WASAPI SessionIdentifier.
     static bool isGameSessionPathHint(const std::wstring& sessionId, const std::wstring& exeName);
 
-    // Classify an app using strict precedence: Voice > userGames > Video > Music > Browser > Game > Unknown.
+    // Common launchers / overlays / crash handlers that live in game folders or GameConfigStore.
+    static bool isNonGameHelperExe(const std::wstring& exeName);
+
+    // Classify an app using strict precedence: Voice > userGames > Video > Music > Browser > Helper > Game > Unknown.
     static AppCategory classifyApp(const std::wstring& exeName, bool inUserGames,
                                    bool inGameStore, bool hasGamePathHint);
 
@@ -82,8 +87,9 @@ public:
     bool startSessionNotifications(NewSessionCallback cb);
     void stopSessionNotifications();
 
-    // Parse executable name from Windows WASAPI SessionIdentifier string (no OpenProcess!).
+    // Parse executable name and sanitized NT path from Windows WASAPI SessionIdentifier string (no OpenProcess!).
     static std::wstring extractExeFromSessionId(const std::wstring& sessionId);
+    static std::wstring extractSessionPathFromSessionId(const std::wstring& sessionId);
 
     // Resolve exe name for a single PID via Toolhelp snapshot (call ONLY on worker thread!).
     static std::wstring resolveExeNameForPid(uint32_t pid);

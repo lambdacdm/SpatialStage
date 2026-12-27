@@ -6,6 +6,7 @@
 #include <string>
 #include <thread>
 
+#include "audio/bridge_low_latency.h"
 #include "audio/ring_buffer.h"
 #include "dsp/spatial_engine.h"
 
@@ -25,8 +26,23 @@ struct BridgeTelemetry {
     std::atomic<int> renderChannels{2};
     std::atomic<int> capturePeriodFrames{480};
     std::atomic<int> renderPeriodFrames{480};
+    std::atomic<int> renderBufferFrames{480};
     std::atomic<int> renderRawMode{0};
-    std::atomic<float> totalLatencyMs{0.0f};
+    std::atomic<int> activeProfile{0};              // BridgeLatencyProfile
+    std::atomic<int> exclusiveActive{0};            // 1 when physical DAC is running WASAPI Exclusive Mode
+    std::atomic<int> exclusiveFallbackReason{1};    // ExclusiveFallbackReason (1 = NotRequested)
+    std::atomic<int32_t> exclusiveLastHr{0};        // Last HRESULT from Exclusive probe/init for diagnostics
+    std::atomic<int> activeOutputFormat{0};         // BridgeOutputFormat
+    std::atomic<int> exclusiveHardwareVolume{1};    // 1 if DAC supports HW volume+mute
+    std::atomic<int> exclusiveUsesSoftwareVolume{0};// 1 if bridge applies smoothed SW volume/mute in Exclusive
+    std::atomic<int> keepaliveLowPeriodActive{0};   // 1 if virtual sink EVENTCALLBACK minP keepalive is active
+    std::atomic<float> ringTargetMs{0.0f};
+    std::atomic<float> stagingMs{0.0f};
+    std::atomic<float> dspAlgoMs{0.0f};
+    std::atomic<float> renderBufferMs{0.0f};
+    std::atomic<float> captureLoopbackMs{0.0f};
+    std::atomic<float> totalBridgeLatencyMs{0.0f};
+    std::atomic<float> totalLatencyMs{0.0f};        // Honest end-to-end latency (bridge + capture loopback)
     std::atomic<float> dspCpuPct{0.0f};
     std::atomic<uint64_t> capturePackets{0};
     std::atomic<uint64_t> renderCallbacks{0};
@@ -60,6 +76,25 @@ public:
     // Pause output temporarily when preferred physical DAC is unplugged.
     void pauseForUnplug();
 
+    // Switch bridge latency profile (Standard / LowLatency / ExclusiveLowLatency).
+    // Default is Standard (100% identical to original behavior). Triggers a clean reconnect if running.
+    void setLatencyProfile(BridgeLatencyProfile profile);
+    BridgeLatencyProfile latencyProfile() const noexcept {
+        return static_cast<BridgeLatencyProfile>(requestedProfile_.load(std::memory_order_acquire));
+    }
+
+    // External safety gate for Exclusive Mode (e.g., set false when Discord/WeChat or non-routed apps
+    // occupy the physical DAC). When false, ExclusiveLowLatency automatically demotes to Shared LowLatency.
+    void setExclusiveAllowed(bool allowed);
+    bool exclusiveAllowed() const noexcept { return exclusiveAllowed_.load(std::memory_order_acquire); }
+
+    // Software volume/mute scalar applied ONLY in Exclusive Mode when physical DAC lacks HW volume/mute
+    // (prevents 0 dBFS ear-blast when Windows taskbar volume/mute is bypassed by Exclusive Mode!).
+    void setSoftwareVolume(float linearGain, bool muted) noexcept {
+        swVolumeGain_.store(std::clamp(linearGain, 0.0f, 1.0f), std::memory_order_relaxed);
+        swVolumeMuted_.store(muted, std::memory_order_relaxed);
+    }
+
     bool isRunning() const noexcept {
         const auto s = static_cast<BridgeState>(telemetry_.state.load(std::memory_order_relaxed));
         return s == BridgeState::Running || s == BridgeState::Starting;
@@ -86,9 +121,16 @@ private:
     std::string lastError_;
 
     std::atomic<bool> stopRequested_{false};
-    std::atomic<bool> reconnectRequested_{false};
+    std::atomic<bool> captureReconnectRequested_{false};
+    std::atomic<bool> renderReconnectRequested_{false};
     std::atomic<bool> pausedForUnplug_{false};
     std::atomic<bool> captureDiscontinuity_{false};
+    std::atomic<int> requestedProfile_{static_cast<int>(BridgeLatencyProfile::Standard)};
+    std::atomic<bool> exclusiveAllowed_{true};
+    std::atomic<float> swVolumeGain_{1.0f};
+    std::atomic<bool> swVolumeMuted_{false};
+    std::atomic<uint32_t> capturePeriodEpoch_{0};
+    std::atomic<int64_t> lastCapturePushUs_{0};
     void* stopEvent_ = nullptr; // Manual-reset Win32 event for instant <1 ms stop()!
 
     MultiChannelSpscRing spscRing_;
