@@ -862,15 +862,15 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
                                  !isHtBypassed && !pausedBySpatial;
 
     // 1. Right-Aligned Top-Bar Actions: [导入 .txt] [清空] ([还原] when headphone bound!)
-    ImGui::PushFont(fonts_.regular, 17.5f);
+    ImGui::PushFont(fonts_.regular, narrowTopBar ? 18.0f : 19.0f);
     const float bImpW = ImGui::CalcTextSize("导入 .txt").x + dp(narrowTopBar ? 16.0f : 22.0f);
-    const float bClrW = std::max(dp(narrowTopBar ? 56.0f : 68.0f),
+    const float bClrW = std::max(dp(narrowTopBar ? 58.0f : 72.0f),
                                  ImGui::CalcTextSize("清空").x + dp(narrowTopBar ? 20.0f : 26.0f));
     const float bRstW = hpBound
-        ? std::max(dp(narrowTopBar ? 56.0f : 68.0f), ImGui::CalcTextSize("还原").x + dp(narrowTopBar ? 20.0f : 26.0f))
+        ? std::max(dp(narrowTopBar ? 58.0f : 72.0f), ImGui::CalcTextSize("还原").x + dp(narrowTopBar ? 20.0f : 26.0f))
         : 0.0f;
     const float bGap  = dp(7.0f);
-    const float bH    = dp(34.0f);
+    const float bH    = dp(36.0f);
     const float rightBtnsW = bImpW + bGap + bClrW + (hpBound ? (bGap + bRstW) : 0.0f);
     const float bx0 = padX + contentW - rightBtnsW;
 
@@ -921,7 +921,7 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
     // 2. Large Interactive FabFilter Pro-Q Style Parametric Canvas (pinned on top; multi-row band list scrolls below!)
     const float bottomPad = dp(10.0f);
     const float canvasGap = dp(10.0f);
-    const float canvasY = topY + dp(44.0f);
+    const float canvasY = topY + dp(46.0f);
     const float availH = std::max(dp(340.0f), height - canvasY - bottomPad);
     const float canvasH = std::clamp(std::floor(availH * 0.54f), dp(205.0f), dp(360.0f));
     const float tableH  = std::max(dp(135.0f), availH - canvasH - canvasGap);
@@ -933,11 +933,11 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
     const bool canvasHov = ImGui::IsItemHovered();
     ImDrawList* dl = ImGui::GetWindowDrawList();
 
-    // Exact inner plot gutters (generous room for enlarged 15.5pt axis ticks & 16.5pt header!)
-    const float plotL = p0.x + dp(56.0f);
+    // Exact inner plot gutters (generous room for enlarged 16.5pt axis ticks & 18pt header!)
+    const float plotL = p0.x + dp(60.0f);
     const float plotR = p1.x - dp(16.0f);
-    const float plotT = p0.y + dp(38.0f);
-    const float plotB = p1.y - dp(30.0f);
+    const float plotT = p0.y + dp(42.0f);
+    const float plotB = p1.y - dp(32.0f);
     const float plotW = std::max(dp(120.0f), plotR - plotL);
     const float plotH = std::max(dp(80.0f), plotB - plotT);
     const float midY  = plotT + plotH * 0.5f;
@@ -984,7 +984,7 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
     }
 
     // Horizontal dB gridlines (+12 / +6 / 0 / -6 / -12) & Y-axis labels
-    ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, 15.5f);
+    ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, 16.5f);
     const std::pair<float, const char*> yTicks[5] = {
         { +12.0f, "+12" }, { +6.0f, "+6" }, { 0.0f, "0 dB" }, { -6.0f, "-6" }, { -12.0f, "-12" }
     };
@@ -1256,7 +1256,7 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
         const bool isSel = (i == proQ_.selectedBand);
         const bool isHov = (i == hoveredBand || i == proQ_.draggingBand || i == proQ_.hoveredRowBand);
         const bool nonZero = b.enabled && (std::abs(b.gainDb) >= 0.05f);
-        const float r = isSel ? dp(10.5f) : (isHov ? dp(9.8f) : dp(8.8f));
+        const float r = isSel ? dp(11.5f) : (isHov ? dp(10.6f) : dp(9.5f));
 
         if (isSel || isHov) {
             dl->AddCircleFilled(nc, r + dp(5.0f),
@@ -1273,7 +1273,7 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
         dl->AddCircle(nc, r, rimCol, 24, isSel ? dp(2.0f) : dp(1.4f));
 
         // Crisp band number inside circle
-        ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, 13.5f);
+        ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, 14.5f);
         char nBuf[8];
         std::snprintf(nBuf, sizeof(nBuf), "%d", i + 1);
         const ImVec2 nts = ImGui::CalcTextSize(nBuf);
@@ -1304,7 +1304,7 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
             std::snprintf(tipBuf, sizeof(tipBuf), "#%d %s · %.0f Hz · %+.1f dB · Q %.2f",
                           tipBand + 1, tStr, b.freqHz, b.gainDb, b.q);
         }
-        ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, 16.0f);
+        ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, 17.5f);
         const ImVec2 tts = ImGui::CalcTextSize(tipBuf);
         const float bw = tts.x + dp(16.0f);
         const float bh = tts.y + dp(8.0f);
@@ -1317,16 +1317,16 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
         ImGui::PopFont();
     }
 
-    // Top-left gesture legend & top-right transparent status pill inside canvas header (enlarged & crisp!)
-    const char* legendTxt = (plotW < dp(780.0f))
+    // Top-left gesture legend & top-right transparent status pill inside canvas header (large & crisp!)
+    const char* legendTxt = (plotW < dp(820.0f))
         ? "拖圆点调频点/增益 · 滚轮调 Q · 双击加点"
         : "拖圆点调频点/增益 · 滚轮调 Q · 双击空白加点 · 右键更多";
-    ImGui::PushFont(fonts_.regular, 16.5f);
+    ImGui::PushFont(fonts_.regular, (plotW < dp(820.0f)) ? 17.0f : 18.0f);
     const float legendW = ImGui::CalcTextSize(legendTxt).x;
-    dl->AddText(ImVec2(plotL, p0.y + dp(8.0f)), IM_COL32(148, 164, 190, 215), legendTxt);
+    dl->AddText(ImVec2(plotL, p0.y + dp(8.0f)), IM_COL32(154, 170, 196, 225), legendTxt);
     ImGui::PopFont();
 
-    ImGui::PushFont(fonts_.regular, 16.5f);
+    ImGui::PushFont(fonts_.regular, (plotW < dp(820.0f)) ? 17.0f : 18.0f);
     const float maxPillTotalW = std::max(dp(180.0f), (p1.x - dp(10.0f)) - (plotL + legendW + dp(12.0f)));
     std::string pillMsg;
     ImU32 pillCol = kColTextMuted;
@@ -1377,7 +1377,7 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
         const int ci = proQ_.contextBand;
         if (ci >= 0 && ci < p.hpCalPeqCount) {
             auto& cb = p.hpCalPeq[ci];
-            ImGui::PushFont(fonts_.regular, 17.5f);
+            ImGui::PushFont(fonts_.regular, 18.5f);
             ImGui::TextDisabled("频段 #%d（%.0f Hz）", ci + 1, cb.freqHz);
             ImGui::Separator();
             if (ImGui::MenuItem(cb.enabled ? "临时旁路此频段" : "重新启用此频段")) {
@@ -1448,23 +1448,23 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
     dl->AddRect(tc0, tc1, kColHairlineMid, dp(10.0f), 0, 1.0f);
 
     const float padInX = dp(12.0f);
-    const float hdrH = dp(38.0f);
+    const float hdrH = dp(42.0f);
     const bool wideTbl = (contentW >= dp(900.0f));
     const float innerW = contentW - padInX * 2.0f;
     const float scrollReserve = dp(14.0f);
     const float rowWorkW = std::max(dp(560.0f), innerW - scrollReserve);
 
     // Aligned responsive column geometry (shared by sticky header & every scrolled row!)
-    const float colBadgeW = dp(42.0f);
+    const float colBadgeW = dp(46.0f);
     const float colTogW   = dp(36.0f);
-    const float colTypeW  = dp(wideTbl ? 168.0f : 144.0f);
-    const float colFreqBoxW = dp(wideTbl ? 76.0f : 66.0f);
-    const float colGainBoxW = dp(wideTbl ? 72.0f : 64.0f);
-    const float colQBoxW    = dp(wideTbl ? 68.0f : 60.0f);
-    const float unitHzW     = dp(26.0f);
-    const float unitDbW     = dp(26.0f);
-    const float colZeroW    = dp(wideTbl ? 56.0f : 50.0f);
-    const float colDelW     = dp(28.0f);
+    const float colTypeW  = dp(wideTbl ? 182.0f : 154.0f);
+    const float colFreqBoxW = dp(wideTbl ? 82.0f : 70.0f);
+    const float colGainBoxW = dp(wideTbl ? 78.0f : 68.0f);
+    const float colQBoxW    = dp(wideTbl ? 74.0f : 64.0f);
+    const float unitHzW     = dp(28.0f);
+    const float unitDbW     = dp(28.0f);
+    const float colZeroW    = dp(wideTbl ? 62.0f : 54.0f);
+    const float colDelW     = dp(30.0f);
     const float actInnerGap = dp(6.0f);
     const float rightActW   = colZeroW + actInnerGap + colDelW;
 
@@ -1485,7 +1485,7 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
     // ---- STICKY TABLE HEADER BAR ----
     {
         const float hdrMidY = tableY + hdrH * 0.5f;
-        ImGui::PushFont(fonts_.regular, 16.5f);
+        ImGui::PushFont(fonts_.regular, 18.0f);
         const float txtY = winP0.y + hdrMidY - ImGui::GetTextLineHeight() * 0.5f;
         const float hdrBaseX = winP0.x + padX + padInX;
         dl->AddText(ImVec2(hdrBaseX + xBadge + dp(3.0f), txtY), kColTextMuted, "频段");
@@ -1497,10 +1497,10 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
         ImGui::PopFont();
 
         // Right-aligned band count + [+ 新增频段]
-        ImGui::PushFont(fonts_.regular, 17.0f);
+        ImGui::PushFont(fonts_.regular, 18.5f);
         const char* addLbl = wideTbl ? "+ 新增频段##proq_add" : "+ 新增##proq_add";
-        const float addBtnW = ImGui::CalcTextSize(wideTbl ? "+ 新增频段" : "+ 新增").x + dp(18.0f);
-        const float addBtnH = dp(28.0f);
+        const float addBtnW = ImGui::CalcTextSize(wideTbl ? "+ 新增频段" : "+ 新增").x + dp(20.0f);
+        const float addBtnH = dp(30.0f);
         const float addBtnX = padX + contentW - padInX - addBtnW;
         const bool canAdd = (p.hpCalPeqCount < kMaxCustomPeqBands);
         ImGui::SetCursorPos(ImVec2(addBtnX, tableY + (hdrH - addBtnH) * 0.5f));
@@ -1520,7 +1520,7 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
         if (!canAdd) ImGui::EndDisabled();
         ImGui::PopFont();
 
-        ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, 16.0f);
+        ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, 17.5f);
         char cntBuf[24];
         std::snprintf(cntBuf, sizeof(cntBuf), "%d / %d", p.hpCalPeqCount, kMaxCustomPeqBands);
         const ImVec2 cntTs = ImGui::CalcTextSize(cntBuf);
@@ -1546,14 +1546,14 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
     int deleteRowIdx = -1;
 
     if (p.hpCalPeqCount <= 0) {
-        ImGui::PushFont(fonts_.regular, 17.5f);
+        ImGui::PushFont(fonts_.regular, 18.5f);
         ImGui::SetCursorPosY(ImGui::GetCursorPosY() + dp(12.0f));
         ImGui::TextDisabled("当前没有频段，双击画布空白处或点击右上角「+ 新增频段」添加");
         ImGui::PopFont();
     } else {
         ImDrawList* rdl = ImGui::GetWindowDrawList();
         const float fullRowW = ImGui::GetContentRegionAvail().x;
-        const float rowH = dp(38.0f);
+        const float rowH = dp(42.0f);
         const bool childHov = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
 
         for (int i = 0; i < p.hpCalPeqCount; ++i) {
@@ -1605,7 +1605,7 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
                                              : (isSel ? IM_COL32(38, 216, 246, 175) : IM_COL32(130, 148, 178, 105));
                 rdl->AddRectFilled(bp0, bp1, bBg, dp(6.0f));
                 rdl->AddRect(bp0, bp1, bBd, dp(6.0f));
-                ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, 16.5f);
+                ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, 17.5f);
                 char bLbl[8];
                 std::snprintf(bLbl, sizeof(bLbl), "#%d", i + 1);
                 const ImVec2 bts = ImGui::CalcTextSize(bLbl);
@@ -1644,9 +1644,9 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
             if (dimBand) ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * 0.52f);
 
             // 3. Filter Type Segmented: [ 峰值 | 低架 | 高架 ]
-            ImGui::PushFont(fonts_.regular, wideTbl ? 17.0f : 16.0f);
+            ImGui::PushFont(fonts_.regular, wideTbl ? 18.5f : 17.5f);
             {
-                const float segH = dp(28.0f);
+                const float segH = dp(30.0f);
                 ImGui::SetCursorPos(ImVec2(rowLocalStart.x + xType, rowLocalStart.y + (rowH - segH) * 0.5f));
                 const char* typeLbls[3] = { "峰值", "低架", "高架" };
                 int tIdx = std::clamp(b.type, 0, 2);
@@ -1666,7 +1666,7 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
 
             // 4, 5, 6. IME-Safe Numeric Fields (wheelStep=0, wheelMul=0 -> NEVER hijacks table scroll!)
             ImGui::PushID(proQ_.inspectorEpoch);
-            const float boxTopY = rowLocalStart.y + (rowH - dp(32.0f)) * 0.5f;
+            const float boxTopY = rowLocalStart.y + (rowH - dp(34.0f)) * 0.5f;
             bool fAct = false, gAct = false, qAct = false;
 
             ImGui::SetCursorPos(ImVec2(rowLocalStart.x + xFreq, boxTopY));
@@ -1711,7 +1711,7 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
 
             // 7. Row Actions: [ 归零 ] + [ × 删除 ]
             {
-                const float actH = dp(28.0f);
+                const float actH = dp(30.0f);
                 const float actY = rowLocalStart.y + (rowH - actH) * 0.5f;
                 const bool isFlat = (std::abs(b.gainDb) < 0.05f);
                 ImGui::SetCursorPos(ImVec2(rowLocalStart.x + xZero, actY));
@@ -1794,13 +1794,13 @@ void SpatialStageApp::renderEqualizerHeadphoneSubPage(float width, float height,
                              hpUi_.lastNetStatus.state == AutoEqNetState::FetchingProfile);
 
     // 1. Right-Aligned Action Buttons: [导入 .txt] [粘贴] [还原] (Toggle & Preamp live in shared top bar!)
-    ImGui::PushFont(fonts_.regular, 17.5f);
+    ImGui::PushFont(fonts_.regular, narrowTopBar ? 18.0f : 19.0f);
     const float bImpW = ImGui::CalcTextSize("导入 .txt").x + dp(narrowTopBar ? 16.0f : 22.0f);
     const float bPstW = ImGui::CalcTextSize("粘贴").x + dp(narrowTopBar ? 16.0f : 22.0f);
-    const float bDefW = std::max(dp(narrowTopBar ? 56.0f : 68.0f),
+    const float bDefW = std::max(dp(narrowTopBar ? 58.0f : 72.0f),
                                  ImGui::CalcTextSize("还原").x + dp(narrowTopBar ? 20.0f : 26.0f));
     const float bGap  = dp(7.0f);
-    const float bH    = dp(34.0f);
+    const float bH    = dp(36.0f);
     const float rightBtnsW = bImpW + bGap + bPstW + bGap + bDefW;
 
     const float bx0 = padX + contentW - rightBtnsW;
@@ -1857,9 +1857,9 @@ void SpatialStageApp::renderEqualizerHeadphoneSubPage(float width, float height,
     ImGui::PopFont();
 
     // 2. Live FR Curve Plot
-    const float plotY = topY + dp(44.0f);
+    const float plotY = topY + dp(46.0f);
     const bool compactPageH = (height < dp(560.0f));
-    const float plotH = std::clamp(height * (compactPageH ? 0.130f : 0.145f), dp(64.0f), dp(90.0f));
+    const float plotH = std::clamp(height * (compactPageH ? 0.130f : 0.145f), dp(66.0f), dp(92.0f));
     ImGui::SetCursorPos(ImVec2(padX, plotY));
     drawHpCalEqPlot(contentW, plotH);
 
@@ -1880,13 +1880,13 @@ void SpatialStageApp::renderEqualizerHeadphoneSubPage(float width, float height,
         dl->AddRectFilled(lc0, lc1, kColGlassBg, dp(10.0f));
         dl->AddRect(lc0, lc1, kColHairlineMid, dp(10.0f), 0, 1.0f);
 
-        const float cPad = dp(12.0f);
+        const float cPad = dp(13.0f);
         ImGui::SetCursorPos(ImVec2(padX + cPad, cardsY + cPad));
         ImGui::BeginChild("##hp_left_card", ImVec2(leftW - cPad * 2.0f, cardsH - cPad * 2.0f),
                           ImGuiChildFlags_None, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
         const float lw = ImGui::GetContentRegionAvail().x;
 
-        ImGui::PushFont(fonts_.regular, 18.0f);
+        ImGui::PushFont(fonts_.regular, 19.0f);
         const float inputH = ImGui::GetFrameHeight();
         const float netBtnW = ImGui::CalcTextSize("联网搜新款").x + dp(22.0f);
         const float sGap = dp(8.0f);
@@ -1908,17 +1908,17 @@ void SpatialStageApp::renderEqualizerHeadphoneSubPage(float width, float height,
         if (isFetching) ImGui::EndDisabled();
         ImGui::PopFont();
 
-        ImGui::PushFont(fonts_.regular, 17.5f);
+        ImGui::PushFont(fonts_.regular, 18.5f);
         const char* fLbls[3] = { "全部", "头戴", "入耳" };
-        if (DolbySegmented("##hp_form_flt", fLbls, 3, &hpUi_.formFilter, dp(224.0f), dp(32.0f), dpiScale_)) {
+        if (DolbySegmented("##hp_form_flt", fLbls, 3, &hpUi_.formFilter, dp(232.0f), dp(34.0f), dpiScale_)) {
             hpUi_.pageSearchDirty = true;
             hpUi_.resetPageScroll = true;
         }
-        ImGui::PushFont(fonts_.regular, 17.0f);
+        ImGui::PushFont(fonts_.regular, 18.0f);
         char cntBuf[48];
         std::snprintf(cntBuf, sizeof(cntBuf), "本地 %d 条", autoEqStore_.totalCount());
         const float cntW = ImGui::CalcTextSize(cntBuf).x;
-        if (lw - dp(232.0f) >= cntW) {
+        if (lw - dp(240.0f) >= cntW) {
             ImGui::SameLine();
             ImGui::SetCursorPosX(lw - cntW);
             ImGui::SetCursorPosY(ImGui::GetCursorPosY() + dp(5.0f));
@@ -1942,16 +1942,16 @@ void SpatialStageApp::renderEqualizerHeadphoneSubPage(float width, float height,
         }
         if (hpUi_.pageResults.empty()) {
             ImGui::SetCursorPosY(ImGui::GetCursorPosY() + dp(12.0f));
-            ImGui::PushFont(fonts_.regular, 18.0f);
+            ImGui::PushFont(fonts_.regular, 19.0f);
             ImGui::TextDisabled("未在本地找到「%s」", hpUi_.pageQueryBuf.data());
             ImGui::SetCursorPosY(ImGui::GetCursorPosY() + dp(8.0f));
-            if (!isFetching && DolbyOutlineButton("联网查找云端新款##hp_empty_net", ImVec2(dp(184.0f), dp(34.0f)), dpiScale_, true)) {
+            if (!isFetching && DolbyOutlineButton("联网查找云端新款##hp_empty_net", ImVec2(dp(196.0f), dp(36.0f)), dpiScale_, true)) {
                 autoEqStore_.requestOnlineIndexRefresh();
             }
             ImGui::PopFont();
         } else {
             const float rowW = ImGui::GetContentRegionAvail().x;
-            const float rowH = dp(36.0f);
+            const float rowH = dp(38.0f);
             ImDrawList* ldl = ImGui::GetWindowDrawList();
             for (int i = 0; i < static_cast<int>(hpUi_.pageResults.size()); ++i) {
                 const auto& it = hpUi_.pageResults[static_cast<size_t>(i)];
@@ -1970,7 +1970,7 @@ void SpatialStageApp::renderEqualizerHeadphoneSubPage(float width, float height,
                 }
 
                 const float rcy = rp0.y + rowH * 0.5f;
-                ImGui::PushFont(fonts_.regular, 17.0f);
+                ImGui::PushFont(fonts_.regular, 18.0f);
                 std::string meta = it.source;
                 if (it.isRecommended) meta += " · 推荐";
                 else if (it.isCloudOnly) meta += " · 云端";
@@ -1985,7 +1985,7 @@ void SpatialStageApp::renderEqualizerHeadphoneSubPage(float width, float height,
                 }
                 ImGui::PopFont();
 
-                ImGui::PushFont(fonts_.regular, 18.5f);
+                ImGui::PushFont(fonts_.regular, 19.5f);
                 const float nameX = rp0.x + dp(11.0f);
                 const float maxNameW = std::max(dp(70.0f), (metaRight - mts.x - cloudW - dp(10.0f)) - nameX);
                 const std::string dispName = TruncateUtf8ToWidth(it.name, maxNameW);
@@ -2001,7 +2001,7 @@ void SpatialStageApp::renderEqualizerHeadphoneSubPage(float width, float height,
         ImGui::EndChild();
     }
 
-    // ---- RIGHT GLASS CARD: DEDICATED 3-TARGET SECTION + TUNING & GUARDRAILS ----
+    // ---- RIGHT GLASS CARD: SPACIOUS PROPORTIONAL 3-TARGET SECTION + TUNING & GUARDRAILS ----
     {
         const float rx = padX + leftW + colGap;
         const ImVec2 rc0(winP0.x + rx, winP0.y + cardsY);
@@ -2009,16 +2009,20 @@ void SpatialStageApp::renderEqualizerHeadphoneSubPage(float width, float height,
         dl->AddRectFilled(rc0, rc1, kColGlassBg, dp(10.0f));
         dl->AddRect(rc0, rc1, kColHairlineMid, dp(10.0f), 0, 1.0f);
 
-        const bool tightV = (cardsH < dp(410.0f));
-        const float cPad = dp(tightV ? 9.0f : 12.0f);
+        // Smooth continuous vertical breathing room: compact & scrollbar-free at 1020x670,
+        // luxuriously balanced & top-to-bottom distributed on 1320x840 / 2K / 4K!
+        const float air = std::clamp((cardsH - dp(350.0f)) / dp(110.0f), 0.0f, 1.0f);
+        const bool tightV = (air < 0.25f);
+        const float cPad = dp(10.0f + 7.0f * air);
+        const float cardInnerH = cardsH - cPad * 2.0f;
         ImGui::SetCursorPos(ImVec2(rx + cPad, cardsY + cPad));
-        ImGui::BeginChild("##hp_right_card", ImVec2(rightW - cPad * 2.0f, cardsH - cPad * 2.0f), ImGuiChildFlags_None);
-        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(dp(8.0f), dp(tightV ? 2.5f : 5.0f)));
+        ImGui::BeginChild("##hp_right_card", ImVec2(rightW - cPad * 2.0f, cardInnerH), ImGuiChildFlags_None);
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(dp(8.0f), dp(3.0f + 4.5f * air)));
         const float rw = ImGui::GetContentRegionAvail().x;
-        const float secGap = dp(tightV ? 1.5f : 5.0f);
+        const float secGap = dp(3.0f + 13.0f * air);
 
         if (hpUi_.toastTimerSec > 0.0f && !hpUi_.toastText.empty()) {
-            ImGui::PushFont(fonts_.regular, 17.0f);
+            ImGui::PushFont(fonts_.regular, 17.5f);
             const ImVec2 tp0 = ImGui::GetCursorScreenPos();
             const float padT = dp(6.0f);
             const float txtH = ImGui::CalcTextSize(hpUi_.toastText.c_str(), nullptr, false, rw - padT * 2.0f).y;
@@ -2032,8 +2036,8 @@ void SpatialStageApp::renderEqualizerHeadphoneSubPage(float width, float height,
             ImGui::PopFont();
         }
 
-        // Selected model header (22.5f bold + 17.5f subtitle)
-        ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, 22.5f);
+        // Selected model header (24.5f bold + 18.5f subtitle)
+        ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, tightV ? 23.0f : 24.5f);
         if (hasSelection) {
             const std::string title = TruncateUtf8ToWidth(config_.hpCalSelectedName, rw);
             ImGui::TextUnformatted(title.c_str());
@@ -2042,7 +2046,7 @@ void SpatialStageApp::renderEqualizerHeadphoneSubPage(float width, float height,
         }
         ImGui::PopFont();
 
-        ImGui::PushFont(fonts_.regular, 17.5f);
+        ImGui::PushFont(fonts_.regular, tightV ? 18.0f : 18.5f);
         if (config_.hpCalCustomMode) {
             char cBuf[128];
             std::snprintf(cBuf, sizeof(cBuf), "自定义导入配置 · %d 段滤波%s",
@@ -2067,13 +2071,13 @@ void SpatialStageApp::renderEqualizerHeadphoneSubPage(float width, float height,
                                      (hpUi_.activeFormFactor == HeadphoneFormFactor::InEar ||
                                       hpUi_.activeFormFactor == HeadphoneFormFactor::Earbud);
 
-            ImGui::PushFont(fonts_.regular, 19.0f);
-            ImGui::TextColored(ImVec4(0.86f, 0.91f, 0.98f, 1.0f), "目标曲线 (Target)");
+            ImGui::PushFont(fonts_.regular, tightV ? 19.5f : 20.5f);
+            ImGui::TextColored(ImVec4(0.88f, 0.93f, 0.99f, 1.0f), "目标曲线 (Target)");
             ImGui::PopFont();
 
             const char* hintTxt = config_.hpCalCustomMode ? "自定义配置已锁定"
                                                           : (isInEarLike ? "开环绕推荐 JM-1" : "开环绕推荐 HD 650");
-            ImGui::PushFont(fonts_.regular, (rw < dp(350.0f)) ? 17.0f : 17.5f);
+            ImGui::PushFont(fonts_.regular, (rw < dp(360.0f)) ? 17.5f : 19.0f);
             const float hw = ImGui::CalcTextSize(hintTxt).x;
             ImGui::SameLine();
             ImGui::SetCursorPosX(std::max(ImGui::GetCursorPosX() + dp(6.0f), rw - hw));
@@ -2084,13 +2088,14 @@ void SpatialStageApp::renderEqualizerHeadphoneSubPage(float width, float height,
 
             const bool disableTarget = !hasSelection || config_.hpCalCustomMode;
             if (disableTarget && hasSelection) ImGui::BeginDisabled();
-            ImGui::PushFont(fonts_.regular, 18.0f);
+            ImGui::PushFont(fonts_.regular, tightV ? 18.5f : 19.5f);
             const char* tgtLbls[3] = {
                 isInEarLike ? "JM-1" : "HD 650",
                 "哈曼",
                 "扩散场"
             };
-            if (DolbySegmented("##hp_target_mode", tgtLbls, 3, &config_.hpCalTargetMode, rw, dp(tightV ? 30.0f : 34.0f), dpiScale_)) {
+            const float tgtSegH = dp(32.0f + 6.0f * air);
+            if (DolbySegmented("##hp_target_mode", tgtLbls, 3, &config_.hpCalTargetMode, rw, tgtSegH, dpiScale_)) {
                 applySelectedHeadphoneCalibration(p.hpCalEqEnabled, /*saveToDisk=*/true);
             }
             ImGui::PopFont();
@@ -2118,7 +2123,7 @@ void SpatialStageApp::renderEqualizerHeadphoneSubPage(float width, float height,
             } else {
                 algLine = "该台无同台 HD 650 · 对齐中性低频参考";
             }
-            ImGui::PushFont(fonts_.regular, 17.0f);
+            ImGui::PushFont(fonts_.regular, tightV ? 17.5f : 18.0f);
             const std::string truncAlg = TruncateUtf8ToWidth(algLine, rw);
             ImGui::TextColored(ImVec4(0.66f, 0.76f, 0.88f, 0.94f), "%s", truncAlg.c_str());
             ImGui::PopFont();
@@ -2127,14 +2132,14 @@ void SpatialStageApp::renderEqualizerHeadphoneSubPage(float width, float height,
         ImGui::SetCursorPosY(ImGui::GetCursorPosY() + secGap);
 
         // Optimization Strength Slider (scales immutable hpCalBaseBands -> WYSIWYG params.hpCalPeq!)
-        ImGui::PushFont(fonts_.regular, 18.5f);
+        ImGui::PushFont(fonts_.regular, tightV ? 19.0f : 20.0f);
         ImGui::Text("优化强度");
         const int pct = static_cast<int>(std::lround(config_.hpCalOptStrength * 100.0f));
         char sBuf[24];
         if (pct == 65) std::snprintf(sBuf, sizeof(sBuf), "65%% (推荐)");
         else std::snprintf(sBuf, sizeof(sBuf), "%d%%", pct);
         ImGui::SameLine();
-        ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, 17.5f);
+        ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, tightV ? 18.0f : 19.0f);
         ImGui::SetCursorPosX(rw - ImGui::CalcTextSize(sBuf).x);
         ImGui::TextColored(ImVec4(0.15f, 0.85f, 0.96f, 1.0f), "%s", sBuf);
         ImGui::PopFont();
@@ -2152,10 +2157,10 @@ void SpatialStageApp::renderEqualizerHeadphoneSubPage(float width, float height,
         ImGui::SetCursorPosY(ImGui::GetCursorPosY() + secGap);
 
         // 3 Protection Toggles
-        ImGui::PushFont(fonts_.regular, tightV ? 17.5f : 18.5f);
+        ImGui::PushFont(fonts_.regular, tightV ? 18.5f : 20.0f);
         const float togWRow = CalcDolbyToggleWidth("开", "关", dpiScale_);
-        const float togH = dp(tightV ? 24.0f : 28.0f);
-        const float rowGap = dp(tightV ? 2.0f : 6.0f);
+        const float togH = dp(26.0f + 5.0f * air);
+        const float rowGap = dp(3.0f + 9.0f * air);
         auto drawGuardRow = [&](const char* id, const char* label, const char* tip, bool* val, bool disabledRow) -> bool {
             if (disabledRow && hasSelection) ImGui::BeginDisabled();
             const float rowY = ImGui::GetCursorPosY();
@@ -2202,8 +2207,12 @@ void SpatialStageApp::renderEqualizerHeadphoneSubPage(float width, float height,
 
         if (!hasSelection) ImGui::EndDisabled();
 
-        ImGui::SetCursorPosY(ImGui::GetCursorPosY() + dp(1.0f));
-        ImGui::PushFont(fonts_.regular, 16.5f);
+        // Anchor MIT attribution cleanly near bottom of card when vertical space permits!
+        ImGui::PushFont(fonts_.regular, tightV ? 16.5f : 17.5f);
+        const float mitH = ImGui::GetTextLineHeight();
+        const float minMitY = ImGui::GetCursorPosY() + dp(2.0f);
+        const float bottomMitY = cardInnerH - mitH - dp(2.0f);
+        ImGui::SetCursorPosY(std::max(minMitY, bottomMitY));
         const std::string mitTxt = TruncateUtf8ToWidth("数据基于开源 AutoEq (MIT) · 仅点击联网按钮时访问网络", rw);
         ImGui::TextColored(ImVec4(0.58f, 0.66f, 0.78f, 0.88f), "%s", mitTxt.c_str());
         ImGui::PopFont();

@@ -863,13 +863,13 @@ void SpatialStageApp::drawHpCalEqPlot(float width, float height) {
     }
 
     // Readable axis labels
-    ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, 15.5f);
-    dl->AddText(ImVec2(p0.x + dp(8), p0.y + dp(3)), IM_COL32(146, 162, 188, 185), "+12 dB");
-    dl->AddText(ImVec2(p0.x + dp(8), p1.y - dp(20)), IM_COL32(146, 162, 188, 185), "-12 dB");
+    ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, 16.5f);
+    dl->AddText(ImVec2(p0.x + dp(8), p0.y + dp(3)), IM_COL32(150, 166, 192, 190), "+12 dB");
+    dl->AddText(ImVec2(p0.x + dp(8), p1.y - dp(21)), IM_COL32(150, 166, 192, 190), "-12 dB");
     const std::pair<float, const char*> fTicks[3] = { {100.0f, "100 Hz"}, {1000.0f, "1 kHz"}, {10000.0f, "10 kHz"} };
     for (const auto& ft : fTicks) {
         const float x = freqToX(ft.first);
-        dl->AddText(ImVec2(x + dp(4), p1.y - dp(20)), IM_COL32(146, 162, 188, 180), ft.second);
+        dl->AddText(ImVec2(x + dp(4), p1.y - dp(21)), IM_COL32(150, 166, 192, 185), ft.second);
     }
     ImGui::PopFont();
 
@@ -906,7 +906,7 @@ void SpatialStageApp::drawHpCalEqPlot(float width, float height) {
     }
 
     // Top-right in-plot status badge (transparent equal-loudness + Option A user Preamp!)
-    ImGui::PushFont(fonts_.regular, 16.5f);
+    ImGui::PushFont(fonts_.regular, 17.5f);
     if (isHt && p.hpCalEqEnabled) {
         const char* htMsg = "家庭影院模式 · 已自动旁路";
         const float pw = ImGui::CalcTextSize(htMsg).x + dp(22.0f);

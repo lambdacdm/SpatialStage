@@ -29,12 +29,12 @@ void SpatialStageApp::renderPageEqualizer(float width, float height) {
 
     // ---- SHARED UNIFIED TOP BAR (0.0 px horizontal jump across sub-tabs!) ----
     // 1) Sub-Tabs: [ 自定义均衡 | 耳机优化 ]
-    const float subTabW = narrowTopBar ? dp(212.0f) : dp(248.0f);
-    const float subTabH = dp(36.0f);
+    const float subTabW = narrowTopBar ? dp(224.0f) : dp(264.0f);
+    const float subTabH = dp(38.0f);
     ImGui::SetCursorPos(ImVec2(padX, topY));
     const ImVec2 segScrP0 = ImGui::GetCursorScreenPos();
     const char* eqSubLbls[2] = { "自定义均衡", "耳机优化" };
-    ImGui::PushFont(fonts_.regular, 18.0f);
+    ImGui::PushFont(fonts_.regular, narrowTopBar ? 19.0f : 20.0f);
     int nextSubTab = eqSubTab_;
     if (DolbySegmented("##eq_subtabs", eqSubLbls, 2, &nextSubTab, subTabW, subTabH, dpiScale_)) {
         commitPendingPreampEdit();
@@ -60,8 +60,8 @@ void SpatialStageApp::renderPageEqualizer(float width, float height) {
     const float togX = padX + subTabW + dp(narrowTopBar ? 10.0f : 16.0f);
     const char* togOnLbl  = narrowTopBar ? "开" : "已开启";
     const char* togOffLbl = narrowTopBar ? "关" : "已关闭";
-    ImGui::SetCursorPos(ImVec2(togX, topY + dp(4.0f)));
-    ImGui::PushFont(fonts_.regular, 18.5f);
+    ImGui::SetCursorPos(ImVec2(togX, topY + dp(5.0f)));
+    ImGui::PushFont(fonts_.regular, 19.5f);
     const float togW = CalcDolbyToggleWidth(togOnLbl, togOffLbl, dpiScale_);
     if (DolbyToggle("##eq_master_on", &config_.params.hpCalEqEnabled, togOnLbl, togOffLbl, dpiScale_)) {
         pushParamsAndSave(true);
@@ -70,7 +70,7 @@ void SpatialStageApp::renderPageEqualizer(float width, float height) {
 
     // 3) Fixed-X Unified Preamp Box (0.0 px horizontal shift between 自定义均衡 & 耳机优化!)
     {
-        ImGui::PushFont(fonts_.regular, 17.0f);
+        ImGui::PushFont(fonts_.regular, 18.5f);
         const float preX = togX + togW + dp(narrowTopBar ? 10.0f : 14.0f);
         ImGui::SetCursorPos(ImVec2(preX, topY + dp(2.0f)));
         bool preActive = false;

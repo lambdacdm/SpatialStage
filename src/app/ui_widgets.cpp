@@ -1029,7 +1029,7 @@ float CalcDolbyPreampBoxWidth(float s) {
     const float unitW = ImGui::CalcTextSize("dB").x;
     const float gap1 = std::round(6.0f * s);
     const float gap2 = std::round(5.0f * s);
-    const float boxW = std::round(58.0f * s);
+    const float boxW = std::round(62.0f * s);
     return padX + lblW + gap1 + boxW + gap2 + unitW + padX;
 }
 
@@ -1039,9 +1039,9 @@ bool DolbyPreampBox(const char* id, float* val, float vMin, float vMax,
                     bool* outIsActive, float* outWidth) {
     ImGui::PushID(id);
     const bool dis = IsDisabledStyle();
-    const float capH = std::round(32.0f * s);
-    const float boxH = std::round(24.0f * s);
-    const float boxW = std::round(58.0f * s);
+    const float capH = std::round(34.0f * s);
+    const float boxH = std::round(26.0f * s);
+    const float boxW = std::round(62.0f * s);
     const float padX = std::round(8.0f * s);
     const float gap1 = std::round(6.0f * s);
     const float gap2 = std::round(5.0f * s);
@@ -1108,7 +1108,7 @@ bool DolbyPreampBox(const char* id, float* val, float vMin, float vMax,
     }
 
     ImGui::SetCursorScreenPos(boxP0);
-    if (monoFont) ImGui::PushFont(monoFont, 17.5f);
+    if (monoFont) ImGui::PushFont(monoFont, 18.5f);
     ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0, 0, 0, 0));
     ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, ImVec4(0, 0, 0, 0));
     ImGui::PushStyleColor(ImGuiCol_FrameBgActive, ImVec4(0, 0, 0, 0));
@@ -1261,8 +1261,8 @@ bool DolbyInlineFloatBox(const char* id, const char* label, const char* unit,
                          bool* outIsActive, float* outTotalWidth) {
     ImGui::PushID(id);
     const bool dis = IsDisabledStyle();
-    const float rowH = std::round(32.0f * s);
-    const float boxH = std::round(28.0f * s);
+    const float rowH = std::round(34.0f * s);
+    const float boxH = std::round(30.0f * s);
     const float gap1 = (label && *label) ? std::round(5.0f * s) : 0.0f;
     const float gap2 = (unit && *unit) ? std::round(4.0f * s) : 0.0f;
     const ImVec2 lblTs = (label && *label) ? ImGui::CalcTextSize(label) : ImVec2(0, 0);
@@ -1322,7 +1322,7 @@ bool DolbyInlineFloatBox(const char* id, const char* label, const char* unit,
     }
 
     ImGui::SetCursorScreenPos(boxP0);
-    if (monoFont) ImGui::PushFont(monoFont, 17.5f);
+    if (monoFont) ImGui::PushFont(monoFont, 18.5f);
     ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0, 0, 0, 0));
     ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, ImVec4(0, 0, 0, 0));
     ImGui::PushStyleColor(ImGuiCol_FrameBgActive, ImVec4(0, 0, 0, 0));
