@@ -611,13 +611,29 @@ bool ConfigStore::isSmokeTestMode() noexcept {
     return s_smokeTestMode.load(std::memory_order_acquire);
 }
 
-bool ConfigStore::save(const AppConfig& cfg) {
+bool ConfigStore::save(const AppConfig& cfg, bool writeThrough) {
     if (isSmokeTestMode()) return true;
-    return saveToPath(getConfigPath(), cfg);
+    return saveToPath(getConfigPath(), cfg, writeThrough);
 }
 
-bool ConfigStore::saveToPath(const std::wstring& path, const AppConfig& cfg) {
-    std::ofstream f(path, std::ios::trunc);
+bool ConfigStore::saveToPath(const std::wstring& path, const AppConfig& cfg, bool writeThrough) {
+    if (path.empty()) return false;
+
+    const std::filesystem::path dstPath(path);
+    const std::filesystem::path parentDir = dstPath.parent_path();
+    if (!parentDir.empty()) {
+        std::error_code ec;
+        std::filesystem::create_directories(parentDir, ec);
+    }
+
+    static std::atomic<uint32_t> s_tmpSeq{1};
+    const uint32_t tag = (GetCurrentThreadId() & 0xFFFFu) ^ (s_tmpSeq.fetch_add(1, std::memory_order_relaxed) << 16);
+    wchar_t suf[20];
+    std::swprintf(suf, 20, L".t%08x.tmp", static_cast<unsigned>(tag));
+    const std::wstring tmpPath = path + suf;
+
+    {
+        std::ofstream f(std::filesystem::path(tmpPath), std::ios::trunc);
     if (!f) return false;
     const auto& p = cfg.params;
 
@@ -817,7 +833,28 @@ bool ConfigStore::saveToPath(const std::wstring& path, const AppConfig& cfg) {
         writeSceneProfile(f, "g" + std::to_string(i) + "_", cfg.greenScenes[static_cast<size_t>(i)]);
         writeHeadphoneScene(f, "hp" + std::to_string(i) + "_", cfg.sceneHeadphones[static_cast<size_t>(i)]);
     }
-    return true;
+        f.flush();
+        const bool writeOk = static_cast<bool>(f);
+        f.close();
+        if (!writeOk || f.fail()) {
+            DeleteFileW(tmpPath.c_str());
+            return false;
+        }
+    }
+
+    const DWORD moveFlags = MOVEFILE_REPLACE_EXISTING | (writeThrough ? MOVEFILE_WRITE_THROUGH : 0u);
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        if (MoveFileExW(tmpPath.c_str(), path.c_str(), moveFlags)) {
+            return true;
+        }
+        const DWORD err = GetLastError();
+        if (err != ERROR_SHARING_VIOLATION && err != ERROR_ACCESS_DENIED) {
+            break;
+        }
+        Sleep(2);
+    }
+    DeleteFileW(tmpPath.c_str());
+    return false;
 }
 
 bool ConfigStore::load(AppConfig& cfg, bool persistMigration) {
@@ -839,7 +876,7 @@ bool ConfigStore::loadFromPath(const std::wstring& path, AppConfig& cfg, bool pe
     cfg.activeBlueScene = SceneSlot::Music;
     cfg.activeGreenScene = SceneSlot::Game;
 
-    std::ifstream f(path);
+    std::ifstream f{std::filesystem::path(path)};
     if (!f) {
         applySceneProfile(cfg.params, cfg.blueScenes[static_cast<size_t>(cfg.activeBlueScene)]);
         cfg.params.workshopEnabled = (cfg.activeBlueScene == SceneSlot::Workshop);
@@ -1116,6 +1153,8 @@ bool ConfigStore::loadFromPath(const std::wstring& path, AppConfig& cfg, bool pe
             parseSceneField(legacyActive, k, v);
         }
     }
+    // Close read handle BEFORE migration may atomically replace `path` via MoveFileExW!
+    f.close();
 
     // Seamless single-pass migration: v<=8 -> v9 (8-slot Blue/Green) -> v10 (FP11.4 Phase C defaults)
     bool migrated = false;

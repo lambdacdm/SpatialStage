@@ -221,9 +221,9 @@ public:
     static void applyPreset(PresetId preset, SpatialParams& params);
 
     static bool load(AppConfig& cfg, bool persistMigration = true);
-    static bool save(const AppConfig& cfg);
+    static bool save(const AppConfig& cfg, bool writeThrough = false);
     static bool loadFromPath(const std::wstring& path, AppConfig& cfg, bool persistMigration = true);
-    static bool saveToPath(const std::wstring& path, const AppConfig& cfg);
+    static bool saveToPath(const std::wstring& path, const AppConfig& cfg, bool writeThrough = false);
 
     // Hard process-wide smoke-test isolation: disables all reads/writes to real user config.ini & HKCU Run.
     static void setSmokeTestMode(bool enable) noexcept;

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <span>
 
 #include "app/ui_typography.h"
 #include "app/ui_widgets.h"
@@ -37,7 +38,7 @@ bool SpatialStageApp::drawSpatialRadar(float width, float height) {
     const bool isStereo20 = !isNative && !isHt && (config_.params.engineMode == EngineMode::VirtualStereo20);
     const bool isContinuous3OA = !isNative && !isHt && (config_.params.engineMode == EngineMode::WideStage3OA);
     const bool isEaryMode = !isNative && !isHt && (config_.params.engineMode == EngineMode::EaryRef);
-    const bool is51 = (isNative && bridge_.telemetry().captureChannels.load(std::memory_order_relaxed) == 6) ||
+    const bool is51 = (isNative && audioCtrl_.telemetry().captureChannels.load(std::memory_order_relaxed) == 6) ||
                       (isHt && config_.params.outputTarget == OutputTarget::HomeTheater51);
 
     const SceneSlot curSlot = activeSceneSlot();
@@ -108,20 +109,30 @@ bool SpatialStageApp::drawSpatialRadar(float width, float height) {
     };
 
     // Explicit speaker layouts with exact radarEma sector & Windows 7.1 audition channel binding!
+    // Static constexpr tables + std::span -> ZERO per-frame heap allocations!
     struct SpkSpec { float deg; int secIdx; int winCh; const char* chName; };
-    std::vector<SpkSpec> speakers;
+    static constexpr SpkSpec kSpk20[2] = {
+        { 30.0f, 3, 0, "左前 (FL)" }, { -30.0f, 29, 1, "右前 (FR)" }
+    };
+    static constexpr SpkSpec kSpk51[5] = {
+        { 0.0f, 0, 2, "正中 (C)" }, { 30.0f, 3, 0, "左前 (FL)" }, { -30.0f, 29, 1, "右前 (FR)" },
+        { 110.0f, 8, 4, "左后环绕 (RL)" }, { -110.0f, 24, 5, "右后环绕 (RR)" }
+    };
+    static constexpr SpkSpec kSpk71[7] = {
+        { 0.0f, 0, 2, "正中 (C)" }, { 30.0f, 3, 0, "左前 (FL)" }, { -30.0f, 29, 1, "右前 (FR)" },
+        { 90.0f, 8, 6, "左侧环绕 (SL)" }, { -90.0f, 24, 7, "右侧环绕 (SR)" },
+        { 135.0f, 12, 4, "左后置 (RL)" }, { -135.0f, 20, 5, "右后置 (RR)" }
+    };
+    std::span<const SpkSpec> speakers;
     const bool discretePinnaActive = !isHt && (config_.params.pinnaProfileId != static_cast<int>(PinnaProfileId::ObrDefault));
     const ImU32 spkAccent = isNative ? kColGreen : kColCyan;
     if (enabled && (!isContinuous3OA || discretePinnaActive)) {
         if (isStereo20) {
-            speakers = { { 30.0f, 3, 0, "左前 (FL)" }, { -30.0f, 29, 1, "右前 (FR)" } };
+            speakers = kSpk20;
         } else if (is51) {
-            speakers = { { 0.0f, 0, 2, "正中 (C)" }, { 30.0f, 3, 0, "左前 (FL)" }, { -30.0f, 29, 1, "右前 (FR)" },
-                         { 110.0f, 8, 4, "左后环绕 (RL)" }, { -110.0f, 24, 5, "右后环绕 (RR)" } };
+            speakers = kSpk51;
         } else {
-            speakers = { { 0.0f, 0, 2, "正中 (C)" }, { 30.0f, 3, 0, "左前 (FL)" }, { -30.0f, 29, 1, "右前 (FR)" },
-                         { 90.0f, 8, 6, "左侧环绕 (SL)" }, { -90.0f, 24, 7, "右侧环绕 (SR)" },
-                         { 135.0f, 12, 4, "左后置 (RL)" }, { -135.0f, 20, 5, "右后置 (RR)" } };
+            speakers = kSpk71;
         }
     }
 

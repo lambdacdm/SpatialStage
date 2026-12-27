@@ -1,0 +1,754 @@
+#include "audio/audio_control_worker.h"
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <roapi.h>
+
+#include <algorithm>
+#include <cwchar>
+
+namespace spatial {
+
+namespace {
+
+bool containsExeIgnoreCase(const std::vector<std::wstring>& vec, const std::wstring& exe) noexcept {
+    for (const auto& v : vec) {
+        if (_wcsicmp(v.c_str(), exe.c_str()) == 0) return true;
+    }
+    return false;
+}
+
+}  // namespace
+
+AudioControlWorker::AudioControlWorker(IAudioTransport& transport, const SpatialMeters& meters)
+    : transport_(transport),
+      meters_(meters),
+      inbox_(std::make_shared<NotifyInbox>()) {}
+
+AudioControlWorker::~AudioControlWorker() {
+    detachWakeCallback();
+    stop();
+}
+
+void AudioControlWorker::start(const AudioControlInitConfig& initCfg, WakeUiCallback onWakeUi) {
+    if (controlThread_.joinable()) return;
+
+    wPreferredVirtualId_ = initCfg.preferredVirtualId;
+    wPreferredPhysicalId_ = initCfg.preferredPhysicalId;
+    wOutputTarget_ = initCfg.outputTarget;
+    wAutoRouteApps_ = initCfg.autoRouteApps;
+    wGameProfiles71_ = initCfg.gameProfiles71;
+    wOsdEnabled_ = initCfg.osdEnabled;
+    wStartInGlobalMode_ = initCfg.startInGlobalMode;
+    wSmokeTestMode_ = initCfg.smokeTestMode;
+
+    {
+        std::lock_guard<std::mutex> lk(wakeMu_);
+        onWakeUi_ = std::move(onWakeUi);
+    }
+    {
+        std::lock_guard<std::mutex> lk(inbox_->mu);
+        inbox_->taskCv = &taskCv_;
+        inbox_->alive = true;
+        inbox_->pendingDevEvents.clear();
+        inbox_->pendingNewSessions.clear();
+        inbox_->devicesDirty.store(false, std::memory_order_relaxed);
+        inbox_->sessionsDirty.store(false, std::memory_order_relaxed);
+    }
+
+    sessionPollQueued_.store(false, std::memory_order_release);
+    controlStop_.store(false, std::memory_order_release);
+    controlThread_ = std::thread(&AudioControlWorker::controlWorkerMain, this);
+}
+
+void AudioControlWorker::detachWakeCallback() {
+    std::lock_guard<std::mutex> lk(wakeMu_);
+    onWakeUi_ = nullptr;
+}
+
+void AudioControlWorker::stop() {
+    controlStop_.store(true, std::memory_order_release);
+    if (inbox_) {
+        std::lock_guard<std::mutex> lk(inbox_->mu);
+        inbox_->alive = false;
+        inbox_->taskCv = nullptr;
+    }
+    taskCv_.notify_all();
+    if (controlThread_.joinable()) {
+        controlThread_.join();
+    }
+    {
+        std::lock_guard<std::mutex> lk(taskMu_);
+        taskQueue_.clear();
+    }
+    sessionPollQueued_.store(false, std::memory_order_release);
+}
+
+bool AudioControlWorker::pollSnapshot(uint64_t& inOutLastVersion, AudioControlSnapshot& outSnap) {
+    const uint64_t ver = snapVersion_.load(std::memory_order_acquire);
+    if (ver == inOutLastVersion) return false;
+    std::lock_guard<std::mutex> lk(snapMu_);
+    outSnap = sharedSnap_;
+    inOutLastVersion = ver;
+    return true;
+}
+
+bool AudioControlWorker::consumePreferenceSync(WorkerPrefSync& outSync) {
+    std::lock_guard<std::mutex> lk(prefSyncMu_);
+    if (!prefSyncDirty_) return false;
+    outSync = pendingPrefSync_;
+    // Reset sticky one-shot flags atomically so future Global Mode toggles never re-trigger stale fallbacks!
+    pendingPrefSync_.forceHeadphones = false;
+    prefSyncDirty_ = false;
+    return true;
+}
+
+void AudioControlWorker::drainPendingOsds(std::deque<PendingWorkerOsd>& out) {
+    out.clear();
+    std::lock_guard<std::mutex> lk(osdMu_);
+    out.swap(pendingOsds_);
+}
+
+void AudioControlWorker::postControlTask(std::function<void()> task) {
+    if (controlStop_.load(std::memory_order_acquire)) return;
+    {
+        std::lock_guard<std::mutex> lk(taskMu_);
+        if (controlStop_.load(std::memory_order_acquire)) return;
+        taskQueue_.push_back(std::move(task));
+    }
+    taskCv_.notify_one();
+}
+
+void AudioControlWorker::notifyUiWake() {
+    std::lock_guard<std::mutex> lk(wakeMu_);
+    if (onWakeUi_) {
+        onWakeUi_();
+    }
+}
+
+void AudioControlWorker::enqueueOsdFromWorker(const std::wstring& title,
+                                              const std::wstring& subtitle,
+                                              bool active) {
+    if (!wOsdEnabled_) return;
+    {
+        std::lock_guard<std::mutex> lk(osdMu_);
+        pendingOsds_.push_back({ title, subtitle, active });
+    }
+    notifyUiWake();
+}
+
+void AudioControlWorker::publishSnapshotFromWorker() {
+    {
+        std::lock_guard<std::mutex> lk(snapMu_);
+        sharedSnap_.endpoints = wEndpoints_;
+        sharedSnap_.preflight = wPreflight_;
+        sharedSnap_.sessions = wSessions_;
+        sharedSnap_.installedGames = wInstalledGames_;
+        sharedSnap_.activeVirtualId = wActiveVirtualId_;
+        sharedSnap_.activePhysicalId = wActivePhysicalId_;
+        sharedSnap_.globalModeRunning = wGlobalModeRunning_;
+        sharedSnap_.preferredPhysicalUnplugged = wPreferredPhysicalUnplugged_;
+        sharedSnap_.audioInitialized = wAudioInitialized_;
+        sharedSnap_.probingDevices = wProbingDevices_;
+        sharedSnap_.preInstallSnapValid = wPreInstallSnap_.valid;
+        sharedSnap_.routerPolicyDegraded = router_.isPolicyDegraded();
+        sharedSnap_.routerPolicyReason = router_.policyDegradedReason();
+        sharedSnap_.statusToastMsg = wStatusToastMsg_;
+    }
+    snapVersion_.fetch_add(1, std::memory_order_release);
+    notifyUiWake();
+}
+
+// =============================================================================
+// TYPED ASYNCHRONOUS GUI -> MTA WORKER COMMANDS
+// =============================================================================
+
+void AudioControlWorker::requestGlobalSpatialMode(bool enable, bool showOsd) {
+    postControlTask([this, enable, showOsd]() {
+        workerSetGlobalSpatialMode(enable, showOsd);
+    });
+}
+
+void AudioControlWorker::setOutputTarget(OutputTarget target) {
+    postControlTask([this, target]() {
+        wOutputTarget_ = target;
+        if (!wPreferredPhysicalUnplugged_ && !wActiveVirtualId_.empty() && !wActivePhysicalId_.empty()) {
+            transport_.start(wActiveVirtualId_, wActivePhysicalId_, wOutputTarget_);
+        }
+    });
+}
+
+void AudioControlWorker::selectPreferredVirtualSink(std::wstring id) {
+    postControlTask([this, id = std::move(id)]() {
+        wPreferredVirtualId_ = id;
+        workerRefreshEndpoints(true, false);
+    });
+}
+
+void AudioControlWorker::selectPreferredPhysicalOutput(std::wstring id) {
+    postControlTask([this, id = std::move(id)]() {
+        wPreferredPhysicalId_ = id;
+        wPreferredPhysicalUnplugged_ = false;
+        workerRefreshEndpoints(true, false);
+    });
+}
+
+void AudioControlWorker::setOsdEnabled(bool enabled) {
+    postControlTask([this, enabled]() {
+        wOsdEnabled_ = enabled;
+    });
+}
+
+void AudioControlWorker::setAppRouted(std::vector<uint32_t> pids,
+                                      std::wstring exeName,
+                                      bool route,
+                                      std::vector<std::wstring> updatedAutoRouteApps) {
+    postControlTask([this, pids = std::move(pids), exeName = std::move(exeName),
+                     route, list = std::move(updatedAutoRouteApps)]() {
+        wAutoRouteApps_ = list;
+        if (route && !wActiveVirtualId_.empty() && !wGlobalModeRunning_ &&
+            !ProcessSentinel::isVoiceExcludedExe(exeName)) {
+            router_.routeProcessGroup(pids, exeName, wActiveVirtualId_, false);
+        } else if (!route) {
+            router_.unrouteProcessGroup(pids, exeName);
+        }
+        workerRefreshSessions();
+    });
+}
+
+void AudioControlWorker::routeAllEligibleApps(std::vector<AudioSessionEntry> apps,
+                                              std::vector<std::wstring> updatedAutoRouteApps) {
+    postControlTask([this, apps = std::move(apps), list = std::move(updatedAutoRouteApps)]() {
+        wAutoRouteApps_ = list;
+        if (wGlobalModeRunning_ || wActiveVirtualId_.empty()) {
+            workerRefreshSessions();
+            return;
+        }
+        for (const auto& s : apps) {
+            if (!s.isVoiceExcluded && !ProcessSentinel::isVoiceExcludedExe(s.exeName)) {
+                router_.routeProcessGroup(s.allPids, s.exeName, wActiveVirtualId_, false);
+            }
+        }
+        workerRefreshSessions();
+    });
+}
+
+void AudioControlWorker::unrouteAllApps() {
+    postControlTask([this]() {
+        wAutoRouteApps_.clear();
+        router_.unrouteAll(true);
+        workerRefreshSessions();
+    });
+}
+
+void AudioControlWorker::setGameProfiles71(std::vector<std::wstring> updatedGameProfiles71) {
+    postControlTask([this, list = std::move(updatedGameProfiles71)]() {
+        wGameProfiles71_ = list;
+        for (auto& wg : wInstalledGames_) {
+            wg.autoRoute71 = containsExeIgnoreCase(wGameProfiles71_, wg.exeName);
+        }
+        publishSnapshotFromWorker();
+    });
+}
+
+void AudioControlWorker::capturePreInstallDefaults() {
+    postControlTask([this]() {
+        if (!wPreInstallSnap_.valid) {
+            wPreInstallSnap_ = AudioDeviceManager::captureDefaultSnapshot();
+            publishSnapshotFromWorker();
+        }
+    });
+}
+
+void AudioControlWorker::restorePreInstallDefaultsAndRefresh() {
+    postControlTask([this]() {
+        if (wPreInstallSnap_.valid) {
+            AudioDeviceManager::restoreDefaultSnapshot(wPreInstallSnap_);
+        }
+        workerRefreshEndpoints(true, false);
+    });
+}
+
+void AudioControlWorker::markActiveVirtualSinkSignalLive() {
+    postControlTask([this]() {
+        if (!wPreflight_.virtualSinkPassesAudio) {
+            wPreflight_.virtualSinkPassesAudio = true;
+            for (auto& ep : wEndpoints_) {
+                if (ep.id == wActiveVirtualId_) {
+                    ep.loopbackProbed = true;
+                    ep.loopbackVerified = true;
+                }
+            }
+            publishSnapshotFromWorker();
+        }
+    });
+}
+
+void AudioControlWorker::requestProbeAllVirtualSinks() {
+    postControlTask([this]() {
+        workerRefreshEndpoints(false, true);
+    });
+}
+
+void AudioControlWorker::requestSessionRefresh(bool coalesced) {
+    if (controlStop_.load(std::memory_order_acquire)) return;
+    if (coalesced) {
+        if (sessionPollQueued_.exchange(true, std::memory_order_acq_rel)) return;
+    }
+    postControlTask([this]() { workerRefreshSessions(); });
+}
+
+void AudioControlWorker::onPowerSuspend() {
+    postControlTask([this]() { transport_.pauseForUnplug(); });
+}
+
+void AudioControlWorker::onPowerResume() {
+    if (controlStop_.load(std::memory_order_acquire)) return;
+    if (inbox_) {
+        inbox_->devicesDirty.store(true, std::memory_order_release);
+        inbox_->sessionsDirty.store(true, std::memory_order_release);
+    }
+    postControlTask([this]() { transport_.requestReconnect(); });
+}
+
+// =============================================================================
+// BACKGROUND MTA CONTROL WORKER THREAD (ZERO BLOCKING ON STA GUI THREAD!)
+// =============================================================================
+
+void AudioControlWorker::controlWorkerMain() {
+    HRESULT hrRo = RoInitialize(RO_INIT_MULTITHREADED);
+
+    // Run audio initialization strictly FIRST (FIFO guarantee: no early UI command can jump ahead!)
+    if (!controlStop_.load(std::memory_order_acquire)) {
+        workerInitializeAudio();
+    }
+
+    while (true) {
+        std::function<void()> task;
+        bool handleDevices = false;
+        bool handleSessions = false;
+
+        {
+            std::unique_lock<std::mutex> lk(taskMu_);
+            taskCv_.wait_for(lk, std::chrono::milliseconds(150), [&]() {
+                return controlStop_.load(std::memory_order_acquire) ||
+                       !taskQueue_.empty() ||
+                       inbox_->devicesDirty.load(std::memory_order_acquire) ||
+                       inbox_->sessionsDirty.load(std::memory_order_acquire);
+            });
+
+            if (controlStop_.load(std::memory_order_acquire)) break;
+
+            if (!taskQueue_.empty()) {
+                task = std::move(taskQueue_.front());
+                taskQueue_.pop_front();
+            } else {
+                handleDevices = inbox_->devicesDirty.exchange(false, std::memory_order_acq_rel);
+                handleSessions = inbox_->sessionsDirty.exchange(false, std::memory_order_acq_rel);
+            }
+        }
+
+        if (task) {
+            task();
+            continue;
+        }
+        if (handleDevices) {
+            std::vector<std::pair<std::wstring, int>> devBatch;
+            {
+                std::lock_guard<std::mutex> lk(inbox_->mu);
+                devBatch.swap(inbox_->pendingDevEvents);
+            }
+            bool needRefresh = devBatch.empty(); // e.g., power resume sets devicesDirty directly
+            const auto now = std::chrono::steady_clock::now();
+            for (const auto& ev : devBatch) {
+                if (ev.second == 2 && now < wSuppressSelfDefaultUntil_) continue;
+                if (ev.second == 2 && wGlobalModeRunning_ && ev.first == wActiveVirtualId_) continue;
+                needRefresh = true;
+                break;
+            }
+            if (needRefresh) {
+                workerRefreshEndpoints(true, false);
+            }
+        }
+        if (handleSessions) {
+            std::vector<std::pair<uint32_t, std::wstring>> batch;
+            {
+                std::lock_guard<std::mutex> lk(inbox_->mu);
+                batch.swap(inbox_->pendingNewSessions);
+            }
+            for (const auto& item : batch) {
+                workerHandleNewSession(item.first, item.second);
+            }
+            workerRefreshSessions();
+        }
+    }
+
+    workerShutdownAudio();
+    if (SUCCEEDED(hrRo)) RoUninitialize();
+}
+
+void AudioControlWorker::workerInitializeAudio() {
+    wProbingDevices_ = true;
+    publishSnapshotFromWorker();
+
+    wEndpoints_ = AudioDeviceManager::enumerateRenderEndpoints();
+    std::vector<std::wstring> allVirtualIds;
+    for (const auto& ep : wEndpoints_) {
+        if (ep.isVirtualSink) allVirtualIds.push_back(ep.id);
+    }
+    router_.initialize(allVirtualIds);
+
+    workerRefreshEndpoints(true, false);
+
+    // Automatically snapshot user's current default playback & microphone devices when no virtual sink is found,
+    // so after VB-Cable installs (and hijacks Windows defaults), one click on "安装后刷新检测" restores them!
+    if (!wPreflight_.hasVirtualSink && !wPreInstallSnap_.valid) {
+        wPreInstallSnap_ = AudioDeviceManager::captureDefaultSnapshot();
+    }
+
+    wInstalledGames_ = ProcessSentinel::discoverInstalledGames();
+    for (auto& g : wInstalledGames_) {
+        g.autoRoute71 = containsExeIgnoreCase(wGameProfiles71_, g.exeName);
+    }
+    workerRefreshSessions();
+
+    if (!wSmokeTestMode_) {
+        if (wStartInGlobalMode_ && wPreflight_.hasVirtualSink && wPreflight_.virtualSinkPassesAudio) {
+            workerSetGlobalSpatialMode(true, false);
+        } else {
+            workerAutoRouteMatchingSessions();
+        }
+    }
+
+    // Bind shared_ptr<NotifyInbox> (NEVER raw `this`!) so late Audiosrv RPC callbacks after
+    // stop()/Unregister* can NEVER UAF a destroyed AudioControlWorker!
+    std::shared_ptr<NotifyInbox> inboxRef = inbox_;
+    sentinel_.startSessionNotifications([inboxRef](uint32_t pid, const std::wstring& exe) {
+        std::lock_guard<std::mutex> lk(inboxRef->mu);
+        if (!inboxRef->alive) return;
+        inboxRef->pendingNewSessions.emplace_back(pid, exe);
+        inboxRef->sessionsDirty.store(true, std::memory_order_release);
+        if (inboxRef->taskCv) inboxRef->taskCv->notify_one();
+    });
+
+    devMgr_.startHotplugMonitor([inboxRef](const std::wstring& id, int ev) {
+        std::lock_guard<std::mutex> lk(inboxRef->mu);
+        if (!inboxRef->alive) return;
+        inboxRef->pendingDevEvents.emplace_back(id, ev);
+        inboxRef->devicesDirty.store(true, std::memory_order_release);
+        if (inboxRef->taskCv) inboxRef->taskCv->notify_one();
+    });
+
+    wAudioInitialized_ = true;
+    wProbingDevices_ = false;
+    publishSnapshotFromWorker();
+}
+
+void AudioControlWorker::workerShutdownAudio() {
+    devMgr_.stopHotplugMonitor();
+    sentinel_.stopSessionNotifications();
+    if (wGlobalModeRunning_) {
+        workerSetGlobalSpatialMode(false, false);
+    }
+    devMgr_.stopVolumeMirror();
+    transport_.stop();
+    router_.shutdown();
+}
+
+void AudioControlWorker::workerRefreshEndpoints(bool restartBridgeIfChanged, bool probeAllVirtualSinks) {
+    wProbingDevices_ = true;
+    publishSnapshotFromWorker();
+
+    wEndpoints_ = AudioDeviceManager::enumerateRenderEndpoints();
+
+    auto findById = [&](const std::wstring& id) -> AudioEndpointInfo* {
+        for (auto& ep : wEndpoints_) {
+            if (ep.id == id) return &ep;
+        }
+        return nullptr;
+    };
+
+    if (probeAllVirtualSinks) {
+        for (auto& ep : wEndpoints_) {
+            if (ep.isVirtualSink) {
+                bool passes = false, postVol = false;
+                AudioDeviceManager::probeVirtualSinkLoopback(ep.id, &passes, &postVol);
+                ep.loopbackProbed = true;
+                ep.loopbackVerified = passes;
+                ep.loopbackIsPostVolume = postVol;
+            }
+        }
+    }
+
+    // Validate preferred virtual sink with loopback audio self-test (auto-rejects closed VBMatrix!)
+    std::wstring nextVirt = wPreferredVirtualId_;
+    bool virtHealthy = false;
+    if (!nextVirt.empty()) {
+        if (auto* ep = findById(nextVirt)) {
+            if (ep->isVirtualSink) {
+                if (!ep->loopbackProbed) {
+                    bool passes = false, postVol = false;
+                    AudioDeviceManager::probeVirtualSinkLoopback(ep->id, &passes, &postVol);
+                    ep->loopbackProbed = true;
+                    ep->loopbackVerified = passes;
+                    ep->loopbackIsPostVolume = postVol;
+                }
+                virtHealthy = ep->loopbackVerified;
+            }
+        }
+    }
+    if (!virtHealthy && !probeAllVirtualSinks) {
+        std::wstring chosen = AudioDeviceManager::chooseBestVirtualSink(wEndpoints_);
+        if (!chosen.empty()) {
+            const auto* chosenEp = findById(chosen);
+            const bool chosenVerified = (chosenEp && chosenEp->loopbackVerified);
+            if (chosenVerified || nextVirt.empty() || !findById(nextVirt)) {
+                nextVirt = chosen;
+                wPreferredVirtualId_ = chosen;
+            }
+        }
+    }
+
+    // Resolve Physical Output (hot-plug lock!)
+    std::wstring nextPhys = wPreferredPhysicalId_;
+    wPreferredPhysicalUnplugged_ = false;
+    if (!nextPhys.empty()) {
+        const auto* ep = findById(nextPhys);
+        if (!ep || ep->isVirtualSink) {
+            if (!wActivePhysicalId_.empty() && wActivePhysicalId_ == nextPhys) {
+                wPreferredPhysicalUnplugged_ = true;
+                if (wGlobalModeRunning_) workerSetGlobalSpatialMode(false, true);
+                transport_.pauseForUnplug();
+                wPreflight_ = AudioDeviceManager::runPreflightAudit(wEndpoints_, nextVirt, nextPhys);
+                wProbingDevices_ = false;
+                publishSnapshotFromWorker();
+                return;
+            }
+            nextPhys = AudioDeviceManager::chooseBestPhysicalOutput(wEndpoints_);
+            if (!nextPhys.empty()) wPreferredPhysicalId_ = nextPhys;
+        }
+    } else {
+        nextPhys = AudioDeviceManager::chooseBestPhysicalOutput(wEndpoints_);
+        if (!nextPhys.empty()) wPreferredPhysicalId_ = nextPhys;
+    }
+
+    bool forceHp = false;
+    if (const auto* physEp = findById(nextPhys); physEp && physEp->channels < 6 && wOutputTarget_ != OutputTarget::Headphones) {
+        wOutputTarget_ = OutputTarget::Headphones;
+        forceHp = true;
+    }
+
+    wPreflight_ = AudioDeviceManager::runPreflightAudit(wEndpoints_, nextVirt, nextPhys);
+
+    const bool changed = (nextVirt != wActiveVirtualId_) || (nextPhys != wActivePhysicalId_) || !transport_.isRunning();
+    if (restartBridgeIfChanged && changed && !nextVirt.empty() && !nextPhys.empty()) {
+        if (nextVirt != wActiveVirtualId_ && !wActiveVirtualId_.empty()) {
+            if (wGlobalModeRunning_) {
+                wSuppressSelfDefaultUntil_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(1500);
+                AudioDeviceManager::setDefaultRenderEndpoint(nextVirt);
+            } else {
+                router_.rerouteAllTo(nextVirt);
+            }
+        }
+        wActiveVirtualId_ = nextVirt;
+        wActivePhysicalId_ = nextPhys;
+
+        if (!wGlobalModeRunning_ || wPreflight_.virtualSinkIsPostVolume) {
+            AudioDeviceManager::ensureSinkUnityVolume(wActiveVirtualId_);
+        }
+        transport_.start(wActiveVirtualId_, wActivePhysicalId_, wOutputTarget_);
+        if (wGlobalModeRunning_ && !wPreflight_.virtualSinkIsPostVolume) {
+            devMgr_.startVolumeMirror(wActiveVirtualId_, wActivePhysicalId_);
+        } else {
+            devMgr_.stopVolumeMirror();
+        }
+    }
+
+    {
+        std::lock_guard<std::mutex> lk(prefSyncMu_);
+        pendingPrefSync_.preferredVirtualId = wPreferredVirtualId_;
+        pendingPrefSync_.preferredPhysicalId = wPreferredPhysicalId_;
+        pendingPrefSync_.globalMode = wAudioInitialized_ ? wGlobalModeRunning_ : wStartInGlobalMode_;
+        if (forceHp) pendingPrefSync_.forceHeadphones = true;
+        prefSyncDirty_ = true;
+    }
+
+    wProbingDevices_ = false;
+    publishSnapshotFromWorker();
+}
+
+void AudioControlWorker::workerRefreshSessions() {
+    wSessions_ = sentinel_.enumerateSessions(wActiveVirtualId_, wGameProfiles71_);
+    if (!wGlobalModeRunning_ && !wActiveVirtualId_.empty()) {
+        AppRouter::PolicyScope policyScope(router_);
+        for (auto& s : wSessions_) {
+            bool anyPersisted = false;
+            for (uint32_t pid : s.allPids) {
+                if (policyScope.isProcessRoutedTo(pid, wActiveVirtualId_)) {
+                    anyPersisted = true;
+                    break;
+                }
+            }
+            s.isRoutedToVirtual = anyPersisted;
+        }
+    } else {
+        for (auto& s : wSessions_) {
+            s.isRoutedToVirtual = false;
+        }
+    }
+    sessionPollQueued_.store(false, std::memory_order_release);
+    publishSnapshotFromWorker();
+}
+
+void AudioControlWorker::workerPinExcludedAppsForGlobalMode() {
+    if (!wGlobalModeRunning_ || wActivePhysicalId_.empty()) return;
+    for (const auto& s : wSessions_) {
+        if (s.isVoiceExcluded) {
+            router_.routeProcessGroup(s.allPids, s.exeName, wActivePhysicalId_, false);
+        }
+    }
+}
+
+void AudioControlWorker::workerAutoRouteMatchingSessions() {
+    if (wActiveVirtualId_.empty() || wGlobalModeRunning_) return;
+    for (const auto& s : wSessions_) {
+        if (s.isVoiceExcluded || s.isRoutedToVirtual) continue;
+        const bool isAutoApp = containsExeIgnoreCase(wAutoRouteApps_, s.exeName);
+        const bool isGame71  = containsExeIgnoreCase(wGameProfiles71_, s.exeName);
+        if (isAutoApp || isGame71) {
+            router_.routeProcessGroup(s.allPids, s.exeName, wActiveVirtualId_, isGame71);
+        }
+    }
+    workerRefreshSessions();
+}
+
+void AudioControlWorker::workerHandleNewSession(uint32_t pid, const std::wstring& exeHint) {
+    if (wActiveVirtualId_.empty()) return;
+    std::wstring exeName = exeHint.empty() ? ProcessSentinel::resolveExeNameForPid(pid) : exeHint;
+    if (exeName.empty()) return;
+
+    if (wGlobalModeRunning_) {
+        if (ProcessSentinel::isVoiceExcludedExe(exeName) && !wActivePhysicalId_.empty()) {
+            router_.routeProcess(pid, exeName, wActivePhysicalId_, false);
+        }
+        return;
+    }
+    if (ProcessSentinel::isVoiceExcludedExe(exeName)) return;
+    const bool isAutoApp = containsExeIgnoreCase(wAutoRouteApps_, exeName);
+    const bool isGame71  = containsExeIgnoreCase(wGameProfiles71_, exeName);
+    if (isAutoApp || isGame71) {
+        router_.routeProcess(pid, exeName, wActiveVirtualId_, isGame71);
+        if (isGame71) {
+            enqueueOsdFromWorker(L"游戏 7.1 通道已自动接入",
+                                 exeName + L"  ·  原生多声道零延迟直通", true);
+        }
+    }
+}
+
+bool AudioControlWorker::workerSetGlobalSpatialMode(bool enable, bool showOsd) {
+    if (enable) {
+        if (!wActiveVirtualId_.empty() && !wPreflight_.virtualSinkPassesAudio) {
+            bool passes = (transport_.isRunning() &&
+                           meters_.inRmsDb.load(std::memory_order_relaxed) > -72.0f);
+            bool postVol = wPreflight_.virtualSinkIsPostVolume;
+            if (!passes) {
+                AudioDeviceManager::probeVirtualSinkLoopback(wActiveVirtualId_, &passes, &postVol);
+            }
+            if (passes) {
+                wPreflight_.virtualSinkPassesAudio = true;
+                wPreflight_.virtualSinkIsPostVolume = postVol;
+                for (auto& ep : wEndpoints_) {
+                    if (ep.id == wActiveVirtualId_) {
+                        ep.loopbackProbed = true;
+                        ep.loopbackVerified = true;
+                        ep.loopbackIsPostVolume = postVol;
+                    }
+                }
+                publishSnapshotFromWorker();
+            }
+        }
+        if (wActiveVirtualId_.empty() || wActivePhysicalId_.empty() || !wPreflight_.virtualSinkPassesAudio) {
+            wStatusToastMsg_ = "当前虚拟通道无回环信号，请先在设备列表中选择有效虚拟通道。";
+            publishSnapshotFromWorker();
+            return false;
+        }
+        if (wGlobalModeRunning_) return true;
+
+        std::wstring origC, origM;
+        AudioDeviceManager::getDefaultRenderEndpoints(origC, origM);
+        auto isVirtId = [&](const std::wstring& id) {
+            for (const auto& ep : wEndpoints_) if (ep.id == id) return ep.isVirtualSink;
+            return false;
+        };
+        if (origC.empty() || isVirtId(origC)) origC = wActivePhysicalId_;
+        if (origM.empty() || isVirtId(origM)) origM = wActivePhysicalId_;
+
+        wGlobalOrigConsoleId_ = origC;
+        wGlobalOrigMultiId_ = origM;
+
+        router_.unrouteAll(true);
+        router_.setGlobalModeWatchdogState(true, wGlobalOrigConsoleId_, wGlobalOrigMultiId_);
+
+        workerRefreshSessions();
+        wGlobalModeRunning_ = true;
+        workerPinExcludedAppsForGlobalMode();
+
+        if (!wPreflight_.virtualSinkIsPostVolume) {
+            devMgr_.startVolumeMirror(wActiveVirtualId_, wActivePhysicalId_);
+        }
+
+        wSuppressSelfDefaultUntil_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(1500);
+        if (!AudioDeviceManager::setDefaultRenderEndpoint(wActiveVirtualId_)) {
+            devMgr_.stopVolumeMirror();
+            router_.setGlobalModeWatchdogState(false, L"", L"");
+            wGlobalModeRunning_ = false;
+            publishSnapshotFromWorker();
+            return false;
+        }
+
+        {
+            std::lock_guard<std::mutex> lk(prefSyncMu_);
+            pendingPrefSync_.preferredVirtualId = wPreferredVirtualId_;
+            pendingPrefSync_.preferredPhysicalId = wPreferredPhysicalId_;
+            pendingPrefSync_.globalMode = true;
+            prefSyncDirty_ = true;
+        }
+        workerRefreshSessions();
+        if (showOsd) {
+            enqueueOsdFromWorker(L"全局空间环绕已开启", L"所有音乐/视频/游戏自动接入 · 通话与专业音频软件直通保护", true);
+        }
+        return true;
+    } else {
+        if (!wGlobalModeRunning_) return true;
+        devMgr_.stopVolumeMirror();
+        wSuppressSelfDefaultUntil_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(1500);
+
+        const std::wstring restoreId = !wGlobalOrigConsoleId_.empty() ? wGlobalOrigConsoleId_ : wActivePhysicalId_;
+        if (!restoreId.empty()) {
+            AudioDeviceManager::setDefaultRenderEndpoint(restoreId);
+        }
+        router_.unrouteAll(true);
+        router_.setGlobalModeWatchdogState(false, L"", L"");
+        wGlobalModeRunning_ = false;
+
+        {
+            std::lock_guard<std::mutex> lk(prefSyncMu_);
+            pendingPrefSync_.preferredVirtualId = wPreferredVirtualId_;
+            pendingPrefSync_.preferredPhysicalId = wPreferredPhysicalId_;
+            pendingPrefSync_.globalMode = false;
+            prefSyncDirty_ = true;
+        }
+        workerRefreshSessions();
+        if (showOsd) {
+            enqueueOsdFromWorker(L"全局空间环绕已关闭", L"已还原系统默认音频输出设备", false);
+        }
+        return true;
+    }
+}
+
+}  // namespace spatial

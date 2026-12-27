@@ -66,13 +66,14 @@ if(SPATIALSTAGE_INTERNAL_AB_BENCH)
     target_compile_definitions(spatial_dsp PUBLIC SPATIALSTAGE_INTERNAL_AB_BENCH)
 endif()
 
-# Phase 2/3 Windows Audio Bridge + Router + Session Sentinel + Game Preset Engine library
+# Phase 2/3 Windows Audio Bridge + Router + Session Sentinel + Game Preset Engine + MTA Control Worker library
 add_library(spatial_audio STATIC
     src/audio/audio_device.cpp
     src/audio/app_router.cpp
     src/audio/game_preset_engine.cpp
     src/audio/process_sentinel.cpp
     src/audio/wasapi_bridge.cpp
+    src/audio/audio_control_worker.cpp
 )
 target_include_directories(spatial_audio PUBLIC src)
 target_link_libraries(spatial_audio PUBLIC spatial_dsp ole32 advapi32 runtimeobject avrt shell32 uuid)
@@ -138,14 +139,19 @@ add_executable(SpatialStage WIN32
     src/app/osd_window.cpp
     src/app/tray_and_hotkey.cpp
     src/app/ui_widgets.cpp
+    src/app/gui_shell_chrome.cpp
     src/app/gui_radar.cpp
     src/app/gui_soundstage_pages.cpp
     src/app/gui_eq_state.cpp
     src/app/gui_eq_proq.cpp
     src/app/gui_eq_headphone.cpp
     src/app/gui_ear_page.cpp
+    src/app/gui_hearing_wizard.cpp
     src/app/gui_workshop_page.cpp
-    src/app/gui_tools_pages.cpp
+    src/app/gui_workshop_dome.cpp
+    src/app/gui_apps_page.cpp
+    src/app/gui_advanced_page.cpp
+    src/app/gui_settings_page.cpp
     src/app/gui_app.cpp
     src/app/main.cpp
     assets/autoeq_db.rc

@@ -66,45 +66,98 @@ void SpatialStageApp::renderLeftPresetSidebar(float width, float height) {
 
 // =============================================================================
 // COMPACT 1-ROW LIVE RUNNING APP STRIP (TOP AUDIO-ROUTING BAR FOR ALL 4 SCENES!)
+// 2-tier owned-value cache: 0 allocs / sorts / UTF-8 / CalcTextSize per 60 FPS frame!
 // =============================================================================
 void SpatialStageApp::renderLiveSceneAppStrip(SceneSlot slot, bool isGreen, float width, float stripH) {
     const bool globalOn = uiSnap_.globalModeRunning;
     const bool tightStrip = (width < dp(350.0f));
 
-    // Collect sessions matching this scenario (prefer active & virtual-routed first)
-    std::vector<const AudioSessionEntry*> matched;
-    std::vector<std::string> isolatedVoiceNames;
-    for (const auto& s : uiSnap_.sessions) {
-        if (s.isVoiceExcluded) {
-            if (s.isActive) {
-                std::string vn = AudioDeviceManager::wideToUtf8(s.exeName);
-                if (vn.size() > 4 && (vn.substr(vn.size() - 4) == ".exe" || vn.substr(vn.size() - 4) == ".EXE")) {
-                    vn.resize(vn.size() - 4);
-                }
-                isolatedVoiceNames.push_back(vn);
-            }
-            continue;
-        }
-        bool match = false;
-        if (slot == SceneSlot::Music) {
-            match = (s.category == AppCategory::Music);
-        } else if (slot == SceneSlot::Movie) {
-            match = (s.category == AppCategory::Movie || (s.isBrowser && s.isActive));
-        } else if (slot == SceneSlot::Game) {
-            match = (s.category == AppCategory::Game || s.isKnownGame);
-        } else {
-            // SceneSlot::Custom: match any non-voice active/routed audio application!
-            match = (s.category != AppCategory::Voice);
-        }
-        if (match) matched.push_back(&s);
-    }
+    // Tier 1: Rebuild owned session summary ONLY when snapshot version or scene slot changes
+    if (!stripCache_.matchValid || stripCache_.matchSnapVer != lastReadSnapVersion_ || stripCache_.matchSlot != slot) {
+        stripCache_.hasMatch = false;
+        stripCache_.hasVoiceIso = false;
+        stripCache_.voiceTooltip.clear();
 
-    std::sort(matched.begin(), matched.end(), [](const AudioSessionEntry* a, const AudioSessionEntry* b) {
-        if (a->activeStreamOnVirtual != b->activeStreamOnVirtual) return a->activeStreamOnVirtual;
-        if (a->isActive != b->isActive) return a->isActive;
-        if (a->isRoutedToVirtual != b->isRoutedToVirtual) return a->isRoutedToVirtual;
-        return a->exeName < b->exeName;
-    });
+        auto stripExeSuffix = [](std::string& s) {
+            if (s.size() > 4) {
+                const char* tail = s.c_str() + (s.size() - 4);
+                if ((tail[0] == '.') &&
+                    (tail[1] == 'e' || tail[1] == 'E') &&
+                    (tail[2] == 'x' || tail[2] == 'X') &&
+                    (tail[3] == 'e' || tail[3] == 'E')) {
+                    s.resize(s.size() - 4);
+                }
+            }
+        };
+
+        auto isBetterMatch = [](const AudioSessionEntry& a, const AudioSessionEntry& b) noexcept -> bool {
+            if (a.activeStreamOnVirtual != b.activeStreamOnVirtual) return a.activeStreamOnVirtual;
+            if (a.isActive != b.isActive) return a.isActive;
+            if (a.isRoutedToVirtual != b.isRoutedToVirtual) return a.isRoutedToVirtual;
+            return a.exeName < b.exeName;
+        };
+
+        int bestIdx = -1;
+        size_t matchCount = 0;
+        for (size_t i = 0; i < uiSnap_.sessions.size(); ++i) {
+            const auto& s = uiSnap_.sessions[i];
+            if (s.isVoiceExcluded) {
+                if (slot == SceneSlot::Game && s.isActive && !stripCache_.hasVoiceIso) {
+                    std::string vn = AudioDeviceManager::wideToUtf8(s.exeName);
+                    stripExeSuffix(vn);
+                    stripCache_.hasVoiceIso = true;
+                    stripCache_.voiceTooltip = "语音已隔离直通：" + vn;
+                }
+                continue;
+            }
+            bool match = false;
+            if (slot == SceneSlot::Music) {
+                match = (s.category == AppCategory::Music);
+            } else if (slot == SceneSlot::Movie) {
+                match = (s.category == AppCategory::Movie || (s.isBrowser && s.isActive));
+            } else if (slot == SceneSlot::Game) {
+                match = (s.category == AppCategory::Game || s.isKnownGame);
+            } else {
+                // SceneSlot::Custom: match any non-voice active/routed audio application!
+                match = (s.category != AppCategory::Voice);
+            }
+            if (match) {
+                ++matchCount;
+                if (bestIdx < 0 || isBetterMatch(s, uiSnap_.sessions[static_cast<size_t>(bestIdx)])) {
+                    bestIdx = static_cast<int>(i);
+                }
+            }
+        }
+
+        if (bestIdx >= 0) {
+            const auto& top = uiSnap_.sessions[static_cast<size_t>(bestIdx)];
+            stripCache_.hasMatch = true;
+            stripCache_.topIsActive = top.isActive;
+            stripCache_.topIsRoutedToVirtual = top.isRoutedToVirtual;
+            stripCache_.topActiveStreamOnVirtual = top.activeStreamOnVirtual;
+            stripCache_.topExeName = top.exeName;
+            stripCache_.topAllPids = top.allPids;
+
+            std::string appName = AudioDeviceManager::wideToUtf8(top.exeName);
+            stripExeSuffix(appName);
+            if (matchCount > 1) {
+                appName += " +" + std::to_string(matchCount - 1);
+            }
+            stripCache_.fullAppName = std::move(appName);
+        } else {
+            stripCache_.topIsActive = false;
+            stripCache_.topIsRoutedToVirtual = false;
+            stripCache_.topActiveStreamOnVirtual = false;
+            stripCache_.topExeName.clear();
+            stripCache_.topAllPids.clear();
+            stripCache_.fullAppName.clear();
+        }
+
+        stripCache_.matchValid = true;
+        stripCache_.matchSnapVer = lastReadSnapVersion_;
+        stripCache_.matchSlot = slot;
+        stripCache_.layoutValid = false;
+    }
 
     const ImVec2 p0 = ImGui::GetCursorScreenPos();
     const ImVec2 p1(p0.x + width, p0.y + stripH);
@@ -117,29 +170,115 @@ void SpatialStageApp::renderLiveSceneAppStrip(SceneSlot slot, bool isGreen, floa
     const float localX0 = ImGui::GetCursorPosX();
 
     ImGui::PushFont(fonts_.regular, tightStrip ? typo::kCaption : typo::kBody);
-    const char* prefix = tightStrip
-                             ? ((slot == SceneSlot::Music) ? "音乐"
-                                : (slot == SceneSlot::Movie) ? "视频"
-                                : (slot == SceneSlot::Game)  ? "游戏" : "应用")
-                             : ((slot == SceneSlot::Music) ? "当前音乐"
-                                : (slot == SceneSlot::Movie) ? "当前视频"
-                                : (slot == SceneSlot::Game)  ? "当前游戏" : "当前应用");
-    const ImVec2 pfxTs = ImGui::CalcTextSize(prefix);
-    dl->AddText(ImVec2(p0.x + dp(10.0f), cy - pfxTs.y * 0.5f), kColTextMuted, prefix);
-    float curX = p0.x + dp(10.0f) + pfxTs.x + dp(9.0f);
+
+    // Tier 2: Recompute font-dependent measurements & truncations ONLY when layout inputs change
+    const uint32_t wBits = eq_ui::canonFloatBits(width);
+    const uint32_t dBits = eq_ui::canonFloatBits(dpiScale_);
+    if (!stripCache_.layoutValid ||
+        stripCache_.layoutSnapVer != lastReadSnapVersion_ ||
+        stripCache_.layoutSlot != slot ||
+        stripCache_.layoutIsGreen != isGreen ||
+        stripCache_.layoutGlobalOn != globalOn ||
+        stripCache_.layoutPolicyDegraded != uiSnap_.routerPolicyDegraded ||
+        stripCache_.layoutWidthBits != wBits ||
+        stripCache_.layoutDpiBits != dBits) {
+        stripCache_.tightStrip = tightStrip;
+        stripCache_.prefix = tightStrip
+                                 ? ((slot == SceneSlot::Music) ? "音乐"
+                                    : (slot == SceneSlot::Movie) ? "视频"
+                                    : (slot == SceneSlot::Game)  ? "游戏" : "应用")
+                                 : ((slot == SceneSlot::Music) ? "当前音乐"
+                                    : (slot == SceneSlot::Movie) ? "当前视频"
+                                    : (slot == SceneSlot::Game)  ? "当前游戏" : "当前应用");
+        stripCache_.pfxTs = ImGui::CalcTextSize(stripCache_.prefix);
+        const float curXRel = dp(10.0f) + stripCache_.pfxTs.x + dp(9.0f);
+
+        if (!stripCache_.hasMatch) {
+            const char* emptyTxt = tightStrip
+                                       ? ((slot == SceneSlot::Music) ? "暂无音乐应用"
+                                          : (slot == SceneSlot::Movie) ? "暂无视频应用"
+                                          : (slot == SceneSlot::Game)  ? "暂无游戏运行" : "暂无活跃应用")
+                                       : ((slot == SceneSlot::Music) ? "未检测到运行中的音乐播放器"
+                                          : (slot == SceneSlot::Movie) ? "未检测到运行中的视频播放器"
+                                          : (slot == SceneSlot::Game)  ? "未检测到运行中的游戏" : "暂无活跃音频应用");
+            float rightEndRel = width - dp(10.0f);
+            if (stripCache_.hasVoiceIso) {
+                rightEndRel = width - dp(8.0f) - dp(22.0f) - dp(6.0f);
+            }
+            const float maxW = std::max(0.0f, rightEndRel - curXRel);
+            stripCache_.hasEmptyDisp = (maxW >= dp(24.0f));
+            if (stripCache_.hasEmptyDisp) {
+                stripCache_.dispEmptyTxt = TruncateUtf8ToWidth(emptyTxt, maxW);
+                stripCache_.emptyTs = ImGui::CalcTextSize(stripCache_.dispEmptyTxt.c_str());
+            } else {
+                stripCache_.dispEmptyTxt.clear();
+                stripCache_.emptyTs = ImVec2(0.0f, 0.0f);
+            }
+            stripCache_.canInlineToggle = false;
+            stripCache_.actBtnW = 0.0f;
+            stripCache_.stateTag = "";
+            stripCache_.tagW = 0.0f;
+            stripCache_.tts = ImVec2(0.0f, 0.0f);
+            stripCache_.useVoiceIconOnly = true;
+            stripCache_.voiceW = stripCache_.hasVoiceIso ? dp(22.0f) : 0.0f;
+            stripCache_.vts = ImVec2(0.0f, 0.0f);
+            stripCache_.hasDispName = false;
+            stripCache_.dispName.clear();
+            stripCache_.nts = ImVec2(0.0f, 0.0f);
+        } else {
+            const bool routed = globalOn || stripCache_.topIsRoutedToVirtual || stripCache_.topActiveStreamOnVirtual;
+            const float curXNameRel = curXRel + dp(13.0f);
+
+            float rightReservedW = dp(8.0f);
+            stripCache_.canInlineToggle = !globalOn && !uiSnap_.routerPolicyDegraded;
+            const char* btnLbl = routed ? "已接入" : "接入";
+            stripCache_.actBtnW = stripCache_.canInlineToggle ? (ImGui::CalcTextSize(btnLbl).x + dp(18.0f)) : 0.0f;
+            stripCache_.stateTag = isGreen ? "原生 7.1" : (uiSnap_.routerPolicyDegraded ? "需全局" : "");
+            stripCache_.tts = (!stripCache_.canInlineToggle && *stripCache_.stateTag)
+                                  ? ImGui::CalcTextSize(stripCache_.stateTag) : ImVec2(0.0f, 0.0f);
+            stripCache_.tagW = (!stripCache_.canInlineToggle && *stripCache_.stateTag)
+                                   ? (stripCache_.tts.x + dp(16.0f)) : 0.0f;
+            rightReservedW += stripCache_.canInlineToggle
+                                  ? (stripCache_.actBtnW + dp(6.0f))
+                                  : (stripCache_.tagW > 0.0f ? (stripCache_.tagW + dp(6.0f)) : 0.0f);
+
+            const char* voiceHint = stripCache_.hasVoiceIso ? "语音已隔离" : nullptr;
+            stripCache_.vts = stripCache_.hasVoiceIso ? ImGui::CalcTextSize(voiceHint) : ImVec2(0.0f, 0.0f);
+            const float fullVoiceW = stripCache_.hasVoiceIso ? (stripCache_.vts.x + dp(16.0f)) : 0.0f;
+            const float iconVoiceW = stripCache_.hasVoiceIso ? dp(22.0f) : 0.0f;
+            stripCache_.useVoiceIconOnly = stripCache_.hasVoiceIso &&
+                                           ((width - rightReservedW - fullVoiceW - dp(6.0f) - curXNameRel) < dp(72.0f));
+            stripCache_.voiceW = stripCache_.hasVoiceIso ? (stripCache_.useVoiceIconOnly ? iconVoiceW : fullVoiceW) : 0.0f;
+            if (stripCache_.hasVoiceIso) rightReservedW += stripCache_.voiceW + dp(6.0f);
+
+            const float maxNameW = std::max(0.0f, (width - rightReservedW) - curXNameRel);
+            stripCache_.hasDispName = (maxNameW >= dp(18.0f));
+            if (stripCache_.hasDispName) {
+                stripCache_.dispName = TruncateUtf8ToWidth(stripCache_.fullAppName, maxNameW);
+                stripCache_.nts = ImGui::CalcTextSize(stripCache_.dispName.c_str());
+            } else {
+                stripCache_.dispName.clear();
+                stripCache_.nts = ImVec2(0.0f, 0.0f);
+            }
+        }
+
+        stripCache_.layoutSnapVer = lastReadSnapVersion_;
+        stripCache_.layoutSlot = slot;
+        stripCache_.layoutIsGreen = isGreen;
+        stripCache_.layoutGlobalOn = globalOn;
+        stripCache_.layoutPolicyDegraded = uiSnap_.routerPolicyDegraded;
+        stripCache_.layoutWidthBits = wBits;
+        stripCache_.layoutDpiBits = dBits;
+        stripCache_.layoutValid = true;
+    }
+
+    dl->AddText(ImVec2(p0.x + dp(10.0f), cy - stripCache_.pfxTs.y * 0.5f), kColTextMuted, stripCache_.prefix);
+    float curX = p0.x + dp(10.0f) + stripCache_.pfxTs.x + dp(9.0f);
     dl->AddLine(ImVec2(curX - dp(4.5f), p0.y + dp(7.0f)),
                 ImVec2(curX - dp(4.5f), p1.y - dp(7.0f)), kColHairlineMid, 1.0f);
 
-    if (matched.empty()) {
-        const char* emptyTxt = tightStrip
-                                   ? ((slot == SceneSlot::Music) ? "暂无音乐应用"
-                                      : (slot == SceneSlot::Movie) ? "暂无视频应用"
-                                      : (slot == SceneSlot::Game)  ? "暂无游戏运行" : "暂无活跃应用")
-                                   : ((slot == SceneSlot::Music) ? "未检测到运行中的音乐播放器"
-                                      : (slot == SceneSlot::Movie) ? "未检测到运行中的视频播放器"
-                                      : (slot == SceneSlot::Game)  ? "未检测到运行中的游戏" : "暂无活跃音频应用");
-        float rightEnd = p1.x - dp(10.0f);
-        if (slot == SceneSlot::Game && !isolatedVoiceNames.empty()) {
+    if (!stripCache_.hasMatch) {
+        if (stripCache_.hasVoiceIso) {
             // Compact right-aligned shield badge so voice isolation status is NEVER truncated off!
             const float shW = dp(22.0f);
             const float shH = dp(20.0f);
@@ -149,112 +288,69 @@ void SpatialStageApp::renderLiveSceneAppStrip(SceneSlot slot, bool isGreen, floa
             ImGui::SetCursorScreenPos(sp0);
             ImGui::InvisibleButton("##strip_voice_empty", ImVec2(shW, shH));
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-                const std::string tip = "语音已隔离直通：" + isolatedVoiceNames[0];
-                DolbyTooltip(tip.c_str(), dpiScale_);
+                DolbyTooltip(stripCache_.voiceTooltip.c_str(), dpiScale_);
             }
-            rightEnd = sp0.x - dp(6.0f);
         }
-        const float maxW = std::max(0.0f, rightEnd - curX);
-        if (maxW >= dp(24.0f)) {
-            const std::string tr = TruncateUtf8ToWidth(emptyTxt, maxW);
-            const ImVec2 ts = ImGui::CalcTextSize(tr.c_str());
-            dl->AddText(ImVec2(curX, cy - ts.y * 0.5f), kColTextMuted, tr.c_str());
+        if (stripCache_.hasEmptyDisp) {
+            dl->AddText(ImVec2(curX, cy - stripCache_.emptyTs.y * 0.5f), kColTextMuted, stripCache_.dispEmptyTxt.c_str());
         }
     } else {
-        const AudioSessionEntry* top = matched[0];
-        const bool routed = globalOn || top->isRoutedToVirtual || top->activeStreamOnVirtual;
-        const ImU32 dotCol = top->isActive ? (routed ? kColGreen : kColAmber) : kColTextMuted;
+        const bool routed = globalOn || stripCache_.topIsRoutedToVirtual || stripCache_.topActiveStreamOnVirtual;
+        const ImU32 dotCol = stripCache_.topIsActive ? (routed ? kColGreen : kColAmber) : kColTextMuted;
         dl->AddCircleFilled(ImVec2(curX + dp(4.0f), cy), dp(3.8f), dotCol, 12);
         curX += dp(13.0f);
 
-        // Right-side interactive control or compact status badge (omit redundant "全局已接入" since 全局应用 sits beside us!)
-        float rightReservedW = dp(8.0f);
-        const bool canInlineToggle = !globalOn && !uiSnap_.routerPolicyDegraded;
-        const char* btnLbl = routed ? "已接入" : "接入";
-        const float actBtnW = canInlineToggle ? (ImGui::CalcTextSize(btnLbl).x + dp(18.0f)) : 0.0f;
-        const char* stateTag = isGreen ? "原生 7.1" : (uiSnap_.routerPolicyDegraded ? "需全局" : "");
-        const float tagW = (!canInlineToggle && *stateTag) ? (ImGui::CalcTextSize(stateTag).x + dp(16.0f)) : 0.0f;
-        rightReservedW += canInlineToggle ? (actBtnW + dp(6.0f)) : (tagW > 0.0f ? (tagW + dp(6.0f)) : 0.0f);
-
-        // Responsive voice-isolation indicator: full pill when wide, compact shield icon when narrow -> 0px overlap!
-        const bool hasVoiceIso = (slot == SceneSlot::Game && !isolatedVoiceNames.empty());
-        const char* voiceHint = hasVoiceIso ? "语音已隔离" : nullptr;
-        const float fullVoiceW = hasVoiceIso ? (ImGui::CalcTextSize(voiceHint).x + dp(16.0f)) : 0.0f;
-        const float iconVoiceW = hasVoiceIso ? dp(22.0f) : 0.0f;
-        const bool useVoiceIconOnly = hasVoiceIso && ((p1.x - rightReservedW - fullVoiceW - dp(6.0f) - curX) < dp(72.0f));
-        const float voiceW = hasVoiceIso ? (useVoiceIconOnly ? iconVoiceW : fullVoiceW) : 0.0f;
-        if (hasVoiceIso) rightReservedW += voiceW + dp(6.0f);
-
-        std::string appName = AudioDeviceManager::wideToUtf8(top->exeName);
-        if (appName.size() > 4) {
-            const std::string tail = appName.substr(appName.size() - 4);
-            if (tail == ".exe" || tail == ".EXE") appName.resize(appName.size() - 4);
-        }
-        if (matched.size() > 1) {
-            appName += " +" + std::to_string(matched.size() - 1);
-        }
-
-        const float maxNameW = std::max(0.0f, (p1.x - rightReservedW) - curX);
-        if (maxNameW >= dp(18.0f)) {
-            const std::string dispName = TruncateUtf8ToWidth(appName, maxNameW);
-            const ImVec2 nts = ImGui::CalcTextSize(dispName.c_str());
-            dl->AddText(ImVec2(curX, cy - nts.y * 0.5f), kColTextPrimary, dispName.c_str());
+        if (stripCache_.hasDispName) {
+            dl->AddText(ImVec2(curX, cy - stripCache_.nts.y * 0.5f), kColTextPrimary, stripCache_.dispName.c_str());
         }
 
         float rx = p1.x - dp(6.0f);
-        if (canInlineToggle) {
-            rx -= actBtnW;
+        if (stripCache_.canInlineToggle) {
+            rx -= stripCache_.actBtnW;
             const float actBtnH = std::min(dp(24.0f), stripH - dp(4.0f));
             ImGui::SetCursorScreenPos(ImVec2(rx, cy - actBtnH * 0.5f));
-            const bool wantRoute = !top->isRoutedToVirtual;
+            const bool wantRoute = !stripCache_.topIsRoutedToVirtual;
             if (DolbyOutlineButton(wantRoute ? "接入##strip_act" : "已接入##strip_act",
-                                   ImVec2(actBtnW, actBtnH), dpiScale_, top->isRoutedToVirtual)) {
-                auto pidsCopy = top->allPids;
-                auto exeCopy = top->exeName;
+                                   ImVec2(stripCache_.actBtnW, actBtnH), dpiScale_, stripCache_.topIsRoutedToVirtual)) {
+                auto pidsCopy = stripCache_.topAllPids;
+                auto exeCopy = stripCache_.topExeName;
                 toggleInWList(config_.autoRouteApps, exeCopy, wantRoute);
                 configDirty_ = true;
-                auto listCopy = config_.autoRouteApps;
-                postControlTask([this, wantRoute, pidsCopy, exeCopy, listCopy]() {
-                    wAutoRouteApps_ = listCopy;
-                    if (wantRoute && !wActiveVirtualId_.empty()) {
-                        router_.routeProcessGroup(pidsCopy, exeCopy, wActiveVirtualId_, false);
-                    } else {
-                        router_.unrouteProcessGroup(pidsCopy, exeCopy);
-                    }
-                    workerRefreshSessions();
-                });
+                audioCtrl_.setAppRouted(std::move(pidsCopy), std::move(exeCopy), wantRoute, config_.autoRouteApps);
             }
             rx -= dp(6.0f);
-        } else if (tagW > 0.0f) {
-            rx -= tagW;
-            const ImVec2 tts = ImGui::CalcTextSize(stateTag);
-            const float ph = tts.y + dp(5.0f);
+        } else if (stripCache_.tagW > 0.0f) {
+            rx -= stripCache_.tagW;
+            const float ph = stripCache_.tts.y + dp(5.0f);
             const ImVec2 tp(rx, cy - ph * 0.5f);
             const ImU32 tc = isGreen ? kColGreen : kColAmber;
-            dl->AddRectFilled(tp, ImVec2(tp.x + tagW, tp.y + ph), (tc & 0x00FFFFFFu) | (34u << 24), ph * 0.5f);
-            dl->AddText(ImVec2(tp.x + (tagW - tts.x) * 0.5f, tp.y + (ph - tts.y) * 0.5f), tc, stateTag);
+            dl->AddRectFilled(tp, ImVec2(tp.x + stripCache_.tagW, tp.y + ph), (tc & 0x00FFFFFFu) | (34u << 24), ph * 0.5f);
+            dl->AddText(ImVec2(tp.x + (stripCache_.tagW - stripCache_.tts.x) * 0.5f,
+                               tp.y + (ph - stripCache_.tts.y) * 0.5f), tc, stripCache_.stateTag);
             rx -= dp(6.0f);
         }
 
-        if (hasVoiceIso) {
-            rx -= voiceW;
-            if (useVoiceIconOnly) {
+        if (stripCache_.hasVoiceIso) {
+            rx -= stripCache_.voiceW;
+            if (stripCache_.useVoiceIconOnly) {
                 const float shH = dp(20.0f);
                 const ImVec2 vp(rx, cy - shH * 0.5f);
-                dl->AddRectFilled(vp, ImVec2(vp.x + voiceW, vp.y + shH), (kColAmber & 0x00FFFFFFu) | (32u << 24), shH * 0.5f);
-                DrawVectorIcon(dl, VectorIcon::Shield, ImVec2(vp.x + voiceW * 0.5f, cy), dp(6.0f), kColAmber, dpiScale_);
+                dl->AddRectFilled(vp, ImVec2(vp.x + stripCache_.voiceW, vp.y + shH),
+                                  (kColAmber & 0x00FFFFFFu) | (32u << 24), shH * 0.5f);
+                DrawVectorIcon(dl, VectorIcon::Shield, ImVec2(vp.x + stripCache_.voiceW * 0.5f, cy),
+                               dp(6.0f), kColAmber, dpiScale_);
                 ImGui::SetCursorScreenPos(vp);
-                ImGui::InvisibleButton("##strip_voice_iso", ImVec2(voiceW, shH));
+                ImGui::InvisibleButton("##strip_voice_iso", ImVec2(stripCache_.voiceW, shH));
                 if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-                    const std::string tip = "语音已隔离直通：" + isolatedVoiceNames[0];
-                    DolbyTooltip(tip.c_str(), dpiScale_);
+                    DolbyTooltip(stripCache_.voiceTooltip.c_str(), dpiScale_);
                 }
             } else {
-                const ImVec2 vts = ImGui::CalcTextSize(voiceHint);
-                const float ph = vts.y + dp(5.0f);
+                const float ph = stripCache_.vts.y + dp(5.0f);
                 const ImVec2 vp(rx, cy - ph * 0.5f);
-                dl->AddRectFilled(vp, ImVec2(vp.x + voiceW, vp.y + ph), (kColAmber & 0x00FFFFFFu) | (28u << 24), ph * 0.5f);
-                dl->AddText(ImVec2(vp.x + (voiceW - vts.x) * 0.5f, vp.y + (ph - vts.y) * 0.5f), kColAmber, voiceHint);
+                dl->AddRectFilled(vp, ImVec2(vp.x + stripCache_.voiceW, vp.y + ph),
+                                  (kColAmber & 0x00FFFFFFu) | (28u << 24), ph * 0.5f);
+                dl->AddText(ImVec2(vp.x + (stripCache_.voiceW - stripCache_.vts.x) * 0.5f,
+                                   vp.y + (ph - stripCache_.vts.y) * 0.5f), kColAmber, "语音已隔离");
             }
         }
     }
@@ -877,12 +973,7 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
         ImGui::SetCursorPosX(cardX + cardPadX);
         if (DolbyOutlineButton("下载免费 VB-Cable##ob_vbc", ImVec2(innerW, bPrimaryH), dpiScale_, !onboardingDownloadClicked_)) {
             onboardingDownloadClicked_ = true;
-            postControlTask([this]() {
-                if (!wPreInstallSnap_.valid) {
-                    wPreInstallSnap_ = AudioDeviceManager::captureDefaultSnapshot();
-                    publishSnapshotFromWorker();
-                }
-            });
+            audioCtrl_.capturePreInstallDefaults();
             ShellExecuteW(nullptr, L"open", L"https://vb-audio.com/Cable/", nullptr, nullptr, SW_SHOWNORMAL);
         }
 
@@ -890,10 +981,7 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
         ImGui::PushFont(fonts_.regular, typo::kBody);
         ImGui::SetCursorPosX(cardX + cardPadX);
         if (DolbyOutlineButton("刷新检测##ob_ref", ImVec2(bHalfW, bSecH), dpiScale_, onboardingDownloadClicked_)) {
-            postControlTask([this]() {
-                if (wPreInstallSnap_.valid) AudioDeviceManager::restoreDefaultSnapshot(wPreInstallSnap_);
-                workerRefreshEndpoints(true, false);
-            });
+            audioCtrl_.restorePreInstallDefaultsAndRefresh();
         }
         ImGui::SameLine(0, bGap);
         if (DolbyOutlineButton("打开系统声音面板 (7.1)##ob_cpl", ImVec2(bHalfW, bSecH), dpiScale_)) {

@@ -27,6 +27,8 @@
 #include "app/config_store.h"
 #include "app/update_checker.h"
 #include "audio/app_router.h"
+#include "audio/audio_control_worker.h"
+#include "audio/audio_transport.h"
 #include "dsp/spatial_engine.h"
 #endif
 
@@ -1498,6 +1500,124 @@ static void testConfigStoreV14RoundTripAndCollisionGuard() {
               "Per-scene headphone persistence, scene switch, and zero-glitch identical-epoch guard passed");
     }
 }
+
+static void testWave2AtomicConfigAndAudioControlWorker() {
+    std::printf("\n=== Wave 2: Atomic ConfigStore & Headless IAudioTransport / AudioControlWorker ===\n");
+
+    // 1. Atomic ConfigStore::saveToPath + live migration persist (loadFromPath(..., persistMigration=true))
+    {
+        std::error_code ec;
+        const auto testDir = std::filesystem::temp_directory_path() / L"spatialstage_wave2_atomic_cfg";
+        std::filesystem::remove_all(testDir, ec);
+        std::filesystem::create_directories(testDir, ec);
+        const auto cfgFile = testDir / L"config.ini";
+
+        {
+            std::ofstream ofs(cfgFile, std::ios::binary | std::ios::trunc);
+            ofs << "[General]\n"
+                << "dspTuningVersion=15\n"
+                << "personalHearingStrength=0.60\n"
+                << "hpCalUserPreampDb=-4.5\n";
+        }
+
+        // Must close ifstream BEFORE atomic MoveFileExW so NTFS never hits ERROR_SHARING_VIOLATION!
+        AppConfig migCfg{};
+        const bool loadOk = ConfigStore::loadFromPath(cfgFile.wstring(), migCfg, /*persistMigration=*/true);
+
+        std::string rawAfterMig;
+        {
+            std::ifstream ifs(cfgFile, std::ios::binary);
+            rawAfterMig.assign((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        }
+        const bool wroteV16 = (rawAfterMig.find("dspTuningVersion=16") != std::string::npos);
+
+        // Verify both non-write-through (GUI hot path) and write-through (shutdown) + empty-path guard
+        const bool saveFastOk = ConfigStore::saveToPath(cfgFile.wstring(), migCfg, /*writeThrough=*/false);
+        const bool saveSyncOk = ConfigStore::saveToPath(cfgFile.wstring(), migCfg, /*writeThrough=*/true);
+        const bool rejectEmpty = !ConfigStore::saveToPath(L"", migCfg, false);
+
+        int strayTmpFiles = 0;
+        for (const auto& entry : std::filesystem::directory_iterator(testDir, ec)) {
+            const std::wstring fn = entry.path().filename().wstring();
+            if (fn.ends_with(L".tmp")) ++strayTmpFiles;
+        }
+        std::filesystem::remove_all(testDir, ec);
+
+        CHECK(loadOk && wroteV16 && saveFastOk && saveSyncOk && rejectEmpty && strayTmpFiles == 0 &&
+              std::abs(migCfg.params.personalHearingStrength - 1.00f) < 0.005f &&
+              std::abs(migCfg.params.hpCalUserPreampDb) < 0.005f,
+              "Atomic ConfigStore migration persist + fast/sync save + 0 stray .tmp files passed (wroteV16=%d, tmp=%d)",
+              wroteV16 ? 1 : 0, strayTmpFiles);
+    }
+
+    // 2. Headless IAudioTransport polymorphism & AudioControlWorker decoupling (ZERO ImGui/GUI deps!)
+    {
+        class MockAudioTransport final : public IAudioTransport {
+        public:
+            bool start(const std::wstring& virtId, const std::wstring& physId,
+                       OutputTarget target) override {
+                lastVirt = virtId;
+                lastPhys = physId;
+                lastTarget = target;
+                running.store(true, std::memory_order_release);
+                tel.state.store(static_cast<int>(BridgeState::Running), std::memory_order_release);
+                return true;
+            }
+            void stop() override {
+                running.store(false, std::memory_order_release);
+                tel.state.store(static_cast<int>(BridgeState::Stopped), std::memory_order_release);
+            }
+            void requestReconnect() override { ++reconnects; }
+            void pauseForUnplug() override { unplugged = true; }
+            void setLatencyProfile(BridgeLatencyProfile p) override { profile.store(p, std::memory_order_release); }
+            BridgeLatencyProfile latencyProfile() const noexcept override { return profile.load(std::memory_order_acquire); }
+            void setExclusiveAllowed(bool allowed) override { exclusiveAllowed = allowed; }
+            bool isRunning() const noexcept override { return running.load(std::memory_order_acquire); }
+            const BridgeTelemetry& telemetry() const noexcept override { return tel; }
+
+            std::wstring lastVirt;
+            std::wstring lastPhys;
+            OutputTarget lastTarget = OutputTarget::Headphones;
+            std::atomic<bool> running{false};
+            std::atomic<BridgeLatencyProfile> profile{BridgeLatencyProfile::Standard};
+            bool exclusiveAllowed = false;
+            bool unplugged = false;
+            int reconnects = 0;
+            BridgeTelemetry tel{};
+        };
+
+        MockAudioTransport mock;
+        SpatialMeters meters{};
+        AudioControlWorker worker(mock, meters);
+
+        worker.setLatencyProfile(BridgeLatencyProfile::LowLatency);
+        worker.setExclusiveAllowed(true);
+
+        const bool startOk = mock.start(L"virt-mock", L"phys-mock", OutputTarget::Headphones);
+        const bool sawRunning = worker.isBridgeRunning();
+        const bool sameTel = (&worker.telemetry() == &mock.telemetry());
+        mock.stop();
+        const bool sawStopped = !worker.isBridgeRunning();
+
+        // Safe no-op lifecycle when never started (matches --smoke-test path, zero real HKCU/watchdog touches)
+        uint64_t snapVer = 0;
+        AudioControlSnapshot snap{};
+        WorkerPrefSync pref{};
+        std::deque<PendingWorkerOsd> osds;
+        worker.requestSessionRefresh(true);
+        worker.detachWakeCallback();
+        const bool noSnap = !worker.pollSnapshot(snapVer, snap);
+        const bool noPref = !worker.consumePreferenceSync(pref);
+        worker.drainPendingOsds(osds);
+        worker.stop();
+        worker.stop(); // idempotent
+
+        CHECK(startOk && sawRunning && sawStopped && sameTel &&
+              worker.latencyProfile() == BridgeLatencyProfile::LowLatency &&
+              mock.exclusiveAllowed && noSnap && noPref && osds.empty(),
+              "Headless IAudioTransport + AudioControlWorker control-plane forwarding & safe no-op lifecycle passed");
+    }
+}
 #endif
 
 int main() {
@@ -1515,6 +1635,7 @@ int main() {
     testAppRouterSehSelfProbe();
     testAutoEqStoreSecurityAndConfigPersistence();
     testConfigStoreV14RoundTripAndCollisionGuard();
+    testWave2AtomicConfigAndAudioControlWorker();
 #endif
 
     std::printf("\n============================================\n");

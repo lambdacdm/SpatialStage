@@ -1,0 +1,212 @@
+#pragma once
+
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <deque>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "audio/app_router.h"
+#include "audio/audio_device.h"
+#include "audio/audio_transport.h"
+#include "audio/process_sentinel.h"
+#include "dsp/spatial_types.h"
+
+namespace spatial {
+
+// Thread-safe read-only UI snapshot published by the background MTA Control Worker Thread.
+struct AudioControlSnapshot {
+    std::vector<AudioEndpointInfo> endpoints;
+    AudioPreflightReport preflight{};
+    std::vector<AudioSessionEntry> sessions;
+    std::vector<KnownGameEntry> installedGames;
+    std::wstring activeVirtualId;
+    std::wstring activePhysicalId;
+    bool globalModeRunning = false;
+    bool preferredPhysicalUnplugged = false;
+    bool audioInitialized = false;
+    bool probingDevices = false;
+    bool preInstallSnapValid = false;
+    bool routerPolicyDegraded = false;
+    std::string routerPolicyReason;
+    std::string statusToastMsg;
+};
+
+struct WorkerPrefSync {
+    std::wstring preferredVirtualId;
+    std::wstring preferredPhysicalId;
+    bool globalMode = false;
+    bool forceHeadphones = false;
+};
+
+struct PendingWorkerOsd {
+    std::wstring title;
+    std::wstring subtitle;
+    bool active = false;
+};
+
+struct AudioControlInitConfig {
+    std::wstring preferredVirtualId;
+    std::wstring preferredPhysicalId;
+    OutputTarget outputTarget = OutputTarget::Headphones;
+    std::vector<std::wstring> autoRouteApps;
+    std::vector<std::wstring> gameProfiles71;
+    bool osdEnabled = true;
+    bool startInGlobalMode = false;
+    bool smokeTestMode = false;
+};
+
+// Dedicated MTA Audio Control Worker Thread (ZERO ImGui / Win32-GUI dependencies!).
+// Owns ALL CoreAudio / WASAPI / WinRT PolicyConfig / Hotplug / SessionSentinel orchestration
+// so the STA GUI thread never blocks on COM and future System-Level APO transports can plug
+// into `IAudioTransport` cleanly without touching UI code.
+class AudioControlWorker {
+public:
+    using WakeUiCallback = std::function<void()>;
+
+    AudioControlWorker(IAudioTransport& transport, const SpatialMeters& meters);
+    ~AudioControlWorker();
+
+    AudioControlWorker(const AudioControlWorker&) = delete;
+    AudioControlWorker& operator=(const AudioControlWorker&) = delete;
+
+    // Launch MTA control worker thread and run workerInitializeAudio() first (strict FIFO).
+    void start(const AudioControlInitConfig& initCfg, WakeUiCallback onWakeUi);
+
+    // Synchronously detach UI wake callback BEFORE DestroyWindow(hwnd) so no PostMessageW can
+    // race with or execute after HWND destruction during Global Mode teardown.
+    void detachWakeCallback();
+
+    // Stop worker thread, restore Global Mode default device, stop transport & watchdog (idempotent).
+    void stop();
+
+    // ---- Lock-free / mutex-isolated UI reads ----
+    bool pollSnapshot(uint64_t& inOutLastVersion, AudioControlSnapshot& outSnap);
+    bool consumePreferenceSync(WorkerPrefSync& outSync);
+    void drainPendingOsds(std::deque<PendingWorkerOsd>& out);
+
+    // ---- Thread-safe transport control pass-throughs ----
+    IAudioTransport& transport() noexcept { return transport_; }
+    const IAudioTransport& transport() const noexcept { return transport_; }
+    const BridgeTelemetry& telemetry() const noexcept { return transport_.telemetry(); }
+    bool isBridgeRunning() const noexcept { return transport_.isRunning(); }
+    BridgeLatencyProfile latencyProfile() const noexcept { return transport_.latencyProfile(); }
+    void setLatencyProfile(BridgeLatencyProfile profile) { transport_.setLatencyProfile(profile); }
+    void setExclusiveAllowed(bool allowed) { transport_.setExclusiveAllowed(allowed); }
+
+    // ---- Typed asynchronous GUI -> MTA worker commands ----
+    void requestGlobalSpatialMode(bool enable, bool showOsd);
+    void setOutputTarget(OutputTarget target);
+    void selectPreferredVirtualSink(std::wstring id);
+    void selectPreferredPhysicalOutput(std::wstring id);
+    void setOsdEnabled(bool enabled);
+    void setAppRouted(std::vector<uint32_t> pids, std::wstring exeName, bool route,
+                      std::vector<std::wstring> updatedAutoRouteApps);
+    void routeAllEligibleApps(std::vector<AudioSessionEntry> apps,
+                              std::vector<std::wstring> updatedAutoRouteApps);
+    void unrouteAllApps();
+    void setGameProfiles71(std::vector<std::wstring> updatedGameProfiles71);
+    void capturePreInstallDefaults();
+    void restorePreInstallDefaultsAndRefresh();
+    void markActiveVirtualSinkSignalLive();
+    void requestProbeAllVirtualSinks();
+    void requestSessionRefresh(bool coalesced);
+    void onPowerSuspend();
+    void onPowerResume();
+
+private:
+    // Shared inbox outlives `AudioControlWorker` so late Audiosrv COM RPC callbacks after
+    // UnregisterEndpointNotificationCallback / UnregisterSessionNotification can NEVER UAF!
+    struct NotifyInbox {
+        std::mutex mu;
+        std::condition_variable* taskCv = nullptr;
+        bool alive = false;
+        std::atomic<bool> devicesDirty{false};
+        std::atomic<bool> sessionsDirty{false};
+        std::vector<std::pair<std::wstring, int>> pendingDevEvents;
+        std::vector<std::pair<uint32_t, std::wstring>> pendingNewSessions;
+    };
+
+    void postControlTask(std::function<void()> task);
+    void notifyUiWake();
+    void publishSnapshotFromWorker();
+    void enqueueOsdFromWorker(const std::wstring& title, const std::wstring& subtitle, bool active);
+
+    void controlWorkerMain();
+    void workerInitializeAudio();
+    void workerRefreshEndpoints(bool restartBridgeIfChanged, bool probeAllVirtualSinks);
+    void workerRefreshSessions();
+    void workerAutoRouteMatchingSessions();
+    void workerPinExcludedAppsForGlobalMode();
+    void workerHandleNewSession(uint32_t pid, const std::wstring& exeHint);
+    bool workerSetGlobalSpatialMode(bool enable, bool showOsd);
+    void workerShutdownAudio();
+
+    IAudioTransport& transport_;
+    const SpatialMeters& meters_;
+
+    // Worker-owned OS audio subsystems (strictly touched on MTA control thread)
+    AudioDeviceManager devMgr_;
+    AppRouter router_;
+    ProcessSentinel sentinel_;
+
+    // Worker-thread-only audio state
+    std::vector<AudioEndpointInfo> wEndpoints_;
+    AudioPreflightReport wPreflight_{};
+    std::vector<AudioSessionEntry> wSessions_;
+    std::vector<KnownGameEntry> wInstalledGames_;
+    std::wstring wPreferredVirtualId_;
+    std::wstring wPreferredPhysicalId_;
+    std::wstring wActiveVirtualId_;
+    std::wstring wActivePhysicalId_;
+    OutputTarget wOutputTarget_ = OutputTarget::Headphones;
+    std::vector<std::wstring> wAutoRouteApps_;
+    std::vector<std::wstring> wGameProfiles71_;
+    bool wOsdEnabled_ = true;
+    bool wStartInGlobalMode_ = false;
+    bool wSmokeTestMode_ = false;
+    bool wGlobalModeRunning_ = false;
+    bool wPreferredPhysicalUnplugged_ = false;
+    bool wAudioInitialized_ = false;
+    bool wProbingDevices_ = false;
+    std::wstring wGlobalOrigConsoleId_;
+    std::wstring wGlobalOrigMultiId_;
+    AudioDeviceManager::DefaultEndpointSnapshot wPreInstallSnap_{};
+    std::string wStatusToastMsg_;
+    std::chrono::steady_clock::time_point wSuppressSelfDefaultUntil_{};
+
+    // Synchronization between caller thread <-> MTA worker thread
+    std::mutex snapMu_;
+    AudioControlSnapshot sharedSnap_{};
+    std::atomic<uint64_t> snapVersion_{0};
+
+    std::mutex prefSyncMu_;
+    bool prefSyncDirty_ = false;
+    WorkerPrefSync pendingPrefSync_{};
+
+    std::mutex osdMu_;
+    std::deque<PendingWorkerOsd> pendingOsds_;
+
+    std::mutex wakeMu_; // Leaf mutex: NEVER acquired while holding snapMu_ / osdMu_ / taskMu_!
+    WakeUiCallback onWakeUi_;
+
+    std::mutex taskMu_;
+    std::condition_variable taskCv_;
+    std::deque<std::function<void()>> taskQueue_;
+    // Default `true` until start() launches thread -> prevents queued leaks / wedged flags in smoke mode!
+    std::atomic<bool> controlStop_{true};
+    std::atomic<bool> sessionPollQueued_{false};
+
+    std::shared_ptr<NotifyInbox> inbox_;
+
+    // MUST be declared LAST so destructor joins controlThread_ before tearing down any member!
+    std::thread controlThread_;
+};
+
+}  // namespace spatial
