@@ -68,15 +68,17 @@ bool CreateDeviceD3D(HWND hWnd) {
     sd.BufferDesc.Width = 0;
     sd.BufferDesc.Height = 0;
     sd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-    sd.BufferDesc.RefreshRate.Numerator = 60;
+    sd.BufferDesc.RefreshRate.Numerator = 0;
     sd.BufferDesc.RefreshRate.Denominator = 1;
-    sd.Flags = DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH;
+    sd.Flags = 0;
     sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
     sd.OutputWindow = hWnd;
     sd.SampleDesc.Count = 1;
     sd.SampleDesc.Quality = 0;
     sd.Windowed = TRUE;
-    sd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
+    // Prefer modern Win10/11 FLIP_DISCARD (zero extra DWM Blt copy & rock-solid VSync pacing),
+    // falling back cleanly to legacy DISCARD -> WARP on older drivers/VMs.
+    sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
 
     D3D_FEATURE_LEVEL featureLevel;
     const D3D_FEATURE_LEVEL featureLevelArray[2] = { D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0 };
@@ -84,6 +86,13 @@ bool CreateDeviceD3D(HWND hWnd) {
                                                 featureLevelArray, 2, D3D11_SDK_VERSION,
                                                 &sd, &g_pSwapChain, &g_pd3dDevice, &featureLevel,
                                                 &g_pd3dDeviceContext);
+    if (FAILED(res)) {
+        sd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
+        res = D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0,
+                                            featureLevelArray, 2, D3D11_SDK_VERSION,
+                                            &sd, &g_pSwapChain, &g_pd3dDevice, &featureLevel,
+                                            &g_pd3dDeviceContext);
+    }
     if (FAILED(res)) {
         res = D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0,
                                             featureLevelArray, 2, D3D11_SDK_VERSION,
@@ -93,6 +102,25 @@ bool CreateDeviceD3D(HWND hWnd) {
     if (FAILED(res)) return false;
     CreateRenderTarget();
     return true;
+}
+
+UINT queryMonitorSyncInterval(HWND hWnd) noexcept {
+    int hz = 60;
+    if (HMONITOR hMon = MonitorFromWindow(hWnd, MONITOR_DEFAULTTONEAREST)) {
+        MONITORINFOEXW mi{};
+        mi.cbSize = sizeof(mi);
+        if (GetMonitorInfoW(hMon, &mi)) {
+            DEVMODEW dm{};
+            dm.dmSize = sizeof(dm);
+            if (EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm) &&
+                dm.dmDisplayFrequency >= 30 && dm.dmDisplayFrequency <= 1000) {
+                hz = static_cast<int>(dm.dmDisplayFrequency);
+            }
+        }
+    }
+    // Exact integer VSync divisor -> silky tear-free 60..90 FPS on 60/75/120/144/165/180/240/360 Hz
+    // displays with ZERO post-Present sleep jitter and ZERO 60 Hz -> 30 FPS VBlank misses!
+    return static_cast<UINT>(std::clamp(hz / 60, 1, 4));
 }
 
 void CleanupDeviceD3D() {
@@ -368,6 +396,11 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
     const ULONGLONG startTick = GetTickCount64();
     int smokeFrameCount = 0;
     bool smokeShotTaken = false;
+    UINT cachedSyncInterval = cliSmokeTest ? 1u : queryMonitorSyncInterval(hwnd);
+    ULONGLONG lastHzCheckTick = startTick;
+    LARGE_INTEGER qpcFreq{}, lastPresentQpc{};
+    QueryPerformanceFrequency(&qpcFreq);
+    QueryPerformanceCounter(&lastPresentQpc);
 
     bool done = false;
     while (!done) {
@@ -505,12 +538,37 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
             PostMessageW(hwnd, WM_CLOSE, 0, 0);
         }
 
+        if (!cliSmokeTest) {
+            const ULONGLONG nowTick = GetTickCount64();
+            if (nowTick - lastHzCheckTick >= 2000) {
+                cachedSyncInterval = queryMonitorSyncInterval(hwnd);
+                lastHzCheckTick = nowTick;
+            }
+        }
+
         const bool isFocused = (GetForegroundWindow() == hwnd);
-        g_pSwapChain->Present(1, 0);
-        // Cap refresh smoothly on high-Hz (240/280/360 Hz) monitors (~60 FPS focused, ~15 FPS unfocused)
-        // while still waking in <0.1 ms on any Win32/mouse/keyboard/taskbar/hotkey message!
-        const DWORD waitMs = isFocused ? 14 : 60;
-        MsgWaitForMultipleObjectsEx(0, nullptr, waitMs, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        const bool keepSmooth = isFocused || app.needsSmoothRefresh();
+        const HRESULT presentHr = g_pSwapChain->Present(cachedSyncInterval, 0);
+
+        LARGE_INTEGER nowQpc{};
+        QueryPerformanceCounter(&nowQpc);
+        const double frameMs = (qpcFreq.QuadPart > 0)
+            ? (static_cast<double>(nowQpc.QuadPart - lastPresentQpc.QuadPart) * 1000.0 /
+               static_cast<double>(qpcFreq.QuadPart))
+            : 16.0;
+        lastPresentQpc = nowQpc;
+
+        if (presentHr == DXGI_STATUS_OCCLUDED) {
+            // Window completely hidden behind fullscreen app or locked desktop -> ultra-low power
+            MsgWaitForMultipleObjectsEx(0, nullptr, 50, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        } else if (!cliSmokeTest && !keepSmooth) {
+            // Unfocused on static pages (Settings/Apps/Advanced/EQ) -> gentle low-power throttle,
+            // waking immediately on mouse/keyboard interaction while visible Soundstage/Workshop radar stays smooth!
+            MsgWaitForMultipleObjectsEx(0, nullptr, 30, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        } else if (!cliSmokeTest && frameMs < 4.0) {
+            // Safety guard ONLY if GPU driver globally forces VSync OFF (prevents 1000+ FPS runaway spin!)
+            MsgWaitForMultipleObjectsEx(0, nullptr, 10, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        }
     }
 
     KillTimer(hwnd, 1);

@@ -154,6 +154,9 @@ public:
     bool closeToTray() const noexcept { return config_.closeToTray; }
     bool startMinimized() const noexcept { return config_.startMinimized; }
     bool wantsExit() const noexcept { return wantsExit_; }
+    bool needsSmoothRefresh() const noexcept {
+        return activePage_ == AppPage::Soundstage || activePage_ == AppPage::Workshop;
+    }
     void requestExit() noexcept { wantsExit_ = true; }
     void setActivePage(AppPage page) noexcept { activePage_ = page; }
     void setEqSubTab(int tab) noexcept { eqSubTab_ = std::clamp(tab, 0, 1); }
