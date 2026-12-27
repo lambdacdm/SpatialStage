@@ -9,6 +9,7 @@
 #include "app/gui_eq_internal.h"
 #include "app/ui_typography.h"
 #include "app/ui_widgets.h"
+#include "app/win32_shell_utils.h"
 #include "imgui.h"
 
 namespace spatial {
@@ -17,49 +18,6 @@ using namespace ui;
 using namespace eq_ui;
 
 namespace {
-
-// Bounded Win32 clipboard reader (checks GlobalSize & uses wcsnlen/strnlen -> zero OOB/OOM on huge clipboards!).
-bool readBoundedClipboardUtf8(std::string& out, bool& outTooLarge) {
-    out.clear();
-    outTooLarge = false;
-    if (!OpenClipboard(nullptr)) return false;
-
-    bool ok = false;
-    if (HANDLE hUni = GetClipboardData(CF_UNICODETEXT)) {
-        const SIZE_T bytes = GlobalSize(hUni);
-        if (bytes > kMaxImportTextBytes * 2u) {
-            outTooLarge = true;
-        } else if (const wchar_t* ws = static_cast<const wchar_t*>(GlobalLock(hUni))) {
-            const size_t maxChars = bytes / sizeof(wchar_t);
-            const size_t len = wcsnlen(ws, maxChars);
-            if (len > 0) {
-                const int need = WideCharToMultiByte(CP_UTF8, 0, ws, static_cast<int>(len), nullptr, 0, nullptr, nullptr);
-                if (need > 0 && static_cast<size_t>(need) <= kMaxImportTextBytes) {
-                    out.resize(static_cast<size_t>(need));
-                    WideCharToMultiByte(CP_UTF8, 0, ws, static_cast<int>(len), out.data(), need, nullptr, nullptr);
-                    ok = true;
-                } else if (need > 0) {
-                    outTooLarge = true;
-                }
-            }
-            GlobalUnlock(hUni);
-        }
-    } else if (HANDLE hAnsi = GetClipboardData(CF_TEXT)) {
-        const SIZE_T bytes = GlobalSize(hAnsi);
-        if (bytes > kMaxImportTextBytes) {
-            outTooLarge = true;
-        } else if (const char* s = static_cast<const char*>(GlobalLock(hAnsi))) {
-            const size_t len = strnlen(s, bytes);
-            if (len > 0) {
-                out.assign(s, len);
-                ok = true;
-            }
-            GlobalUnlock(hAnsi);
-        }
-    }
-    CloseClipboard();
-    return ok;
-}
 
 const char* formFactorShortZh(HeadphoneFormFactor ff) noexcept {
     switch (ff) {
@@ -82,6 +40,24 @@ const char* formFactorFullZh(HeadphoneFormFactor ff) noexcept {
 }
 
 }  // namespace
+
+const std::vector<AutoEqCatalogItem>& SpatialStageApp::resolveRecentHeadphones() {
+    const uint64_t epoch = autoEqStore_.catalogEpoch();
+    if (hpUi_.cachedRecentEpoch != epoch || hpUi_.cachedRecentKeys != config_.hpCalRecentKeys) {
+        hpUi_.cachedRecentItems.clear();
+        hpUi_.cachedRecentItems.reserve(4);
+        for (const auto& rk : config_.hpCalRecentKeys) {
+            if (hpUi_.cachedRecentItems.size() >= 4u) break;
+            AutoEqCatalogItem ri{};
+            if (autoEqStore_.findByKey(rk, ri)) {
+                hpUi_.cachedRecentItems.push_back(std::move(ri));
+            }
+        }
+        hpUi_.cachedRecentKeys = config_.hpCalRecentKeys;
+        hpUi_.cachedRecentEpoch = epoch;
+    }
+    return hpUi_.cachedRecentItems;
+}
 
 // =============================================================================
 // SOUNDSTAGE CENTERED QUICK HEADPHONE SELECTOR + CLEAN IME-SAFE DROPDOWN POPUP
@@ -304,17 +280,8 @@ void SpatialStageApp::renderSoundstageHeadphoneQuickBar(float clusterStartX, flo
             hpUi_.resetPopupScroll = false;
         }
         const bool emptyQuery = (hpUi_.popupQueryBuf[0] == '\0');
-        std::vector<AutoEqCatalogItem> recentItems;
-        if (emptyQuery) {
-            recentItems.reserve(4);
-            for (const auto& rk : config_.hpCalRecentKeys) {
-                if (recentItems.size() >= 4u) break;
-                AutoEqCatalogItem ri{};
-                if (autoEqStore_.findByKey(rk, ri)) {
-                    recentItems.push_back(std::move(ri));
-                }
-            }
-        }
+        static const std::vector<AutoEqCatalogItem> kEmptyRecent;
+        const auto& recentItems = emptyQuery ? resolveRecentHeadphones() : kEmptyRecent;
         auto isInRecent = [&](const std::string& key) -> bool {
             for (const auto& ri : recentItems) {
                 if (ri.key == key) return true;
@@ -495,10 +462,10 @@ void SpatialStageApp::renderEqualizerHeadphoneSubPage(float width, float height,
     ImGui::SetCursorPos(ImVec2(bx0 + bImpW + bGap, topY + dp(1.0f)));
     if (DolbyOutlineButton("粘贴##hp_paste", ImVec2(bPstW, bH), dpiScale_)) {
         std::string clip;
-        bool tooLarge = false;
-        if (readBoundedClipboardUtf8(clip, tooLarge)) {
+        const auto st = shell_utils::readClipboardUtf8(hwnd_, kMaxImportTextBytes, clip);
+        if (st == shell_utils::TextReadStatus::Ok) {
             applyCustomHpCalText(clip, "剪贴板配置", /*asHeadphonePreset=*/true);
-        } else if (tooLarge) {
+        } else if (st == shell_utils::TextReadStatus::TooLarge) {
             setHpCalToast("剪贴板文本超过 256 KB 上限，请确认复制的是 EQ 配置", kColAmber);
         } else {
             setHpCalToast("剪贴板中没有可用的文本内容", kColAmber);
@@ -676,14 +643,11 @@ void SpatialStageApp::renderEqualizerHeadphoneSubPage(float width, float height,
                 ImGui::PopID();
             };
 
-            std::vector<AutoEqCatalogItem> pageRecent;
-            if (hpUi_.pageQueryBuf[0] == '\0' && hpUi_.formFilter == 0) {
-                for (const auto& rk : config_.hpCalRecentKeys) {
-                    if (pageRecent.size() >= 4u) break;
-                    AutoEqCatalogItem ri{};
-                    if (autoEqStore_.findByKey(rk, ri)) pageRecent.push_back(std::move(ri));
-                }
-            }
+            static const std::vector<AutoEqCatalogItem> kEmptyPageRecent;
+            const auto& pageRecent =
+                (hpUi_.pageQueryBuf[0] == '\0' && hpUi_.formFilter == 0)
+                    ? resolveRecentHeadphones()
+                    : kEmptyPageRecent;
             if (!pageRecent.empty()) {
                 ImGui::PushFont(fonts_.regular, typo::kAxisTick);
                 ImGui::SetCursorPosY(ImGui::GetCursorPosY() + dp(2.0f));

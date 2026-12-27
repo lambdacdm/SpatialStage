@@ -3,16 +3,17 @@
 
 #include "app/gui_app.h"
 
-#include <commdlg.h>
-
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <string>
 
+#include "app/gui_eq_internal.h"
 #include "app/ui_typography.h"
 #include "app/ui_widgets.h"
+#include "app/win32_shell_utils.h"
 #include "imgui.h"
 
 namespace spatial {
@@ -118,18 +119,14 @@ void SpatialStageApp::applyPinnaSelection(PinnaProfileId id, bool rebuildSlot, b
 }
 
 bool SpatialStageApp::openPinnaWavFileDialog() {
-    wchar_t fileBuf[MAX_PATH] = {};
-    OPENFILENAMEW ofn{};
-    ofn.lStructSize = sizeof(ofn);
-    ofn.hwndOwner = hwnd_;
-    ofn.lpstrFilter = L"HeSuVi / Impulcifer WAV (*.wav)\0*.wav\0所有文件 (*.*)\0*.*\0";
-    ofn.lpstrFile = fileBuf;
-    ofn.nMaxFile = MAX_PATH;
-    ofn.lpstrTitle = L"导入 14ch / 7ch 离散耳模或房间 BRIR (.wav)";
-    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
-    if (!GetOpenFileNameW(&ofn)) return false;
+    const auto picked = shell_utils::showOpenFileDialog({
+        hwnd_,
+        L"导入 14ch / 7ch 离散耳模或房间 BRIR (.wav)",
+        { { L"HeSuVi / Impulcifer WAV (*.wav)", L"*.wav" }, { L"所有文件 (*.*)", L"*.*" } }
+    });
+    if (!picked) return false;
 
-    const std::wstring wpath(fileBuf);
+    const std::wstring& wpath = *picked;
     std::wstring ext = std::filesystem::path(wpath).extension().wstring();
     for (auto& c : ext) if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c - L'A' + L'a');
     if (ext == L".sofa") {
@@ -237,10 +234,21 @@ void SpatialStageApp::renderEarCalibrationSubPage(float width, float height, flo
             engine_.hearingTestMut().keepAlive(HearingTestMode::AuditionPreview, 3, 1000.0f, -20.0f, 0.0f);
         }
     }
-    const HearingScoreResult score = computeHearingScore(
-        config_.hearingProfile.rawThreshLDbfs.data(),
-        config_.hearingProfile.rawThreshRDbfs.data(),
-        config_.hearingProfile.hasMeasurement);
+    EarUiState::EarScoreCacheKey scKey{};
+    scKey.hasMeasurement = config_.hearingProfile.hasMeasurement;
+    for (int i = 0; i < kHearingBands; ++i) {
+        scKey.rawLBits[static_cast<size_t>(i)] = eq_ui::canonFloatBits(config_.hearingProfile.rawThreshLDbfs[static_cast<size_t>(i)]);
+        scKey.rawRBits[static_cast<size_t>(i)] = eq_ui::canonFloatBits(config_.hearingProfile.rawThreshRDbfs[static_cast<size_t>(i)]);
+    }
+    if (!earUi_.scoreCacheValid || !(earUi_.scoreCacheKey == scKey)) {
+        earUi_.cachedScore = computeHearingScore(
+            config_.hearingProfile.rawThreshLDbfs.data(),
+            config_.hearingProfile.rawThreshRDbfs.data(),
+            config_.hearingProfile.hasMeasurement);
+        earUi_.scoreCacheKey = scKey;
+        earUi_.scoreCacheValid = true;
+    }
+    const HearingScoreResult& score = earUi_.cachedScore;
 
     // =========================================================================
     // TOP CARD: Left Interactive L/R Audiogram Drag + Right 3-Tier Score Card
@@ -401,22 +409,49 @@ void SpatialStageApp::renderEarCalibrationSubPage(float width, float height, flo
         }
     }
 
-    // 2. Sample smooth analytical curves using POST-DRAG state (zero 1-frame curve/node/label detach!)
+    // 2. Sample smooth analytical curves using POST-DRAG state with pure-dB value cache
+    //    (0 transcendental evals/frame when idle; linear screen projection stays 100% resize/DPI exact!)
     const bool curveActive = config_.params.personalHearingEnabled && !config_.params.personalHearingAbBypass && !isHt;
     const float alphaMul = curveActive ? 1.0f : 0.42f;
 
-    constexpr int kPts = 64;
+    constexpr int kPts = EarUiState::kEarCurvePts;
+    static const std::array<float, kPts> kEarCurveFreqs = []() {
+        std::array<float, kPts> freqs{};
+        const float logMin = std::log(180.0f);
+        const float logMax = std::log(11000.0f);
+        for (int i = 0; i < kPts; ++i) {
+            const float u = static_cast<float>(i) / static_cast<float>(kPts - 1);
+            freqs[static_cast<size_t>(i)] = std::exp(logMin + (logMax - logMin) * u);
+        }
+        return freqs;
+    }();
+
+    EarUiState::EarCurveCacheKey curveKey{};
+    for (int i = 0; i < kHearingBands; ++i) {
+        curveKey.leftBits[static_cast<size_t>(i)] = eq_ui::canonFloatBits(config_.params.personalLeftDb[i]);
+        curveKey.rightBits[static_cast<size_t>(i)] = eq_ui::canonFloatBits(config_.params.personalRightDb[i]);
+    }
+    curveKey.strengthBits = eq_ui::canonFloatBits(effStrength);
+    curveKey.balanceBits = eq_ui::canonFloatBits(balDb);
+    if (!earUi_.curveCacheValid || !(earUi_.curveCacheKey == curveKey)) {
+        for (int i = 0; i < kPts; ++i) {
+            const float f = kEarCurveFreqs[static_cast<size_t>(i)];
+            earUi_.curveDbL[static_cast<size_t>(i)] =
+                PersonalHearingEq::evalCurveDb(config_.params.personalLeftDb, effStrength, f, 48000.0, balL);
+            earUi_.curveDbR[static_cast<size_t>(i)] =
+                PersonalHearingEq::evalCurveDb(config_.params.personalRightDb, effStrength, f, 48000.0, balR);
+        }
+        earUi_.curveCacheKey = curveKey;
+        earUi_.curveCacheValid = true;
+    }
+
     ImVec2 ptsL[kPts], ptsR[kPts];
-    const float logMin = std::log(180.0f);
-    const float logMax = std::log(11000.0f);
+    constexpr float kInvEarPts = 1.0f / static_cast<float>(kPts - 1);
     for (int i = 0; i < kPts; ++i) {
-        const float u = static_cast<float>(i) / static_cast<float>(kPts - 1);
-        const float f = std::exp(logMin + (logMax - logMin) * u);
+        const float u = static_cast<float>(i) * kInvEarPts;
         const float x = plotX0 + u * plotW;
-        const float dbL = PersonalHearingEq::evalCurveDb(config_.params.personalLeftDb, effStrength, f, 48000.0, balL);
-        const float dbR = PersonalHearingEq::evalCurveDb(config_.params.personalRightDb, effStrength, f, 48000.0, balR);
-        ptsL[i] = ImVec2(x, earDbToY(dbL, plotY0, plotH));
-        ptsR[i] = ImVec2(x, earDbToY(dbR, plotY0, plotH));
+        ptsL[i] = ImVec2(x, earDbToY(earUi_.curveDbL[static_cast<size_t>(i)], plotY0, plotH));
+        ptsR[i] = ImVec2(x, earDbToY(earUi_.curveDbR[static_cast<size_t>(i)], plotY0, plotH));
     }
 
     auto scaleAlpha = [&](ImU32 col, float mul) noexcept -> ImU32 {
@@ -1095,7 +1130,7 @@ void SpatialStageApp::renderEarCalibrationSubPage(float width, float height, flo
             pushParamsAndSave(true);
         }
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-            DolbyTooltip(pinnaHotkeyConflict_ ? "快捷键冲突，请在设置中更换" : "游戏中快捷键循环切换耳模", dpiScale_);
+            DolbyTooltip(pinnaHotkeyConflict_ ? "快捷键与系统热键冲突" : "游戏中快捷键循环切换耳模", dpiScale_);
         }
         cy += dp(28.0f);
 

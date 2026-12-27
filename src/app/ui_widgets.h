@@ -26,14 +26,10 @@ enum class VectorIcon {
     Logo,
     Headphones,
     HomeTheater,
-    WideStage,
     MusicNote,
-    Orbit360,
     FilmClapper,
     Gamepad,
     Sliders,
-    MoreDots,
-    Gear,
     Check,
     ChevronRight,
     ChevronDown,
@@ -42,12 +38,13 @@ enum class VectorIcon {
     Shield,
     GlobalGlobe,
     CloseX,
-    RoomStudio,
-    RoomAnechoic,
-    RoomHall,
-    Sparkle,
-    CodeBrackets
+    Sparkle
 };
+
+// Per-frame widget animation / tooltip tracking for smart idle frame pacing.
+void BeginWidgetAnimFrame() noexcept;
+bool HasActiveWidgetAnimations() noexcept;
+bool WasTooltipRenderedThisFrame() noexcept;
 
 // Multi-stop dark twilight-aurora ambient canvas (0 custom shader cost!)
 void DrawAuroraBackground(ImDrawList* dl, ImVec2 p0, ImVec2 size);
@@ -71,14 +68,6 @@ bool DolbyHSlider(const char* id, float width, float* v, float vMin, float vMax,
 // Translucent glass segmented pill selector
 bool DolbySegmented(const char* id, const char* const* labels, int count, int* selected,
                     float totalWidth, float height, float s);
-
-// Virtual listening room card (supports classic icon card or compact text-only card)
-bool DolbyRoomCard(const char* id, VectorIcon icon, const char* title, const char* badge,
-                   bool selected, float width, float height, float s, bool showIcon = true);
-
-// Sleek glass option card for 2x2 grids (e.g., Advanced core engine selection)
-bool DolbyGridOptionCard(const char* id, const char* title, const char* subtitle,
-                         bool selected, float width, float height, float s);
 
 // Custom styled radio row for modals (replaces raw ImGui RadioButton)
 bool DolbyRadioRow(const char* id, const char* primaryText, const char* tagText,
@@ -108,7 +97,6 @@ bool DolbyHeadphonePill(const char* id, const char* text, int state, float maxWi
 // Compact IME-safe editable numeric Preamp capsule ("Preamp [ 0.0 ] dB", ~147 dp wide, 32 dp tall).
 // Maps Chinese IME punctuation (。/、/full-width digits/minus), commits on Enter/blur, Esc cancels,
 // wheel steps +-0.5 dB, double-click "Preamp" label resets to 0.0 dB.
-float CalcDolbyPreampBoxWidth(float s);
 bool ParsePreampInputText(const char* buf, float vMin, float vMax, float& outClamped) noexcept;
 void FormatPreampText(float val, char* buf, size_t bufSize) noexcept;
 bool DolbyPreampBox(const char* id, float* val, float vMin, float vMax,
@@ -131,9 +119,6 @@ bool DolbyInlineFloatBox(const char* id, const char* label, const char* unit,
                          char* buf, size_t bufSize, int resetEpoch,
                          ImFont* monoFont, float s,
                          bool* outIsActive = nullptr, float* outTotalWidth = nullptr);
-
-// Clickable status pill button (e.g. lightweight Global Mode toggle on main page)
-bool DolbyPillButton(const char* id, const char* text, bool active, ImU32 accentCol, float s);
 
 // Dolby Access-inspired rectangular EQ Preset Tile with authentic live mini frequency-curve preview!
 //  - `curveDb[curvePts]` in [-6..+6 dB] renders a delicate luminous vector EQ silhouette above the centered label

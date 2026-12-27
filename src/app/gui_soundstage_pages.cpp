@@ -389,6 +389,7 @@ void SpatialStageApp::renderSceneEqPresetBlock(SceneSlot slot, bool isGreen, flo
         if (gameEqOverlayActive_) {
             gameEqOverlayActive_ = false;
             gamePresetResolver_.notifyUserManualEqChange(appMonotonicMs());
+            gamePresetDirty_ = true;
         }
         pushParamsAndSave(true);
     }
@@ -434,8 +435,24 @@ void SpatialStageApp::renderSceneEqPresetBlock(SceneSlot slot, bool isGreen, flo
     const float blockHUse = blockHAdj;
 
     // Render 4 Dolby tiles directly spanning full width (NO outer box, NO hover tooltips!)
-    constexpr int kMiniPts = 28;
-    float miniCurve[kMiniPts]{};
+    constexpr int kMiniPts = EqPlotCaches::kCustomMiniPts;
+    static const std::array<float, kMiniPts> kMiniFreqs = []() {
+        std::array<float, kMiniPts> freqs{};
+        const double logMin = std::log(30.0);
+        const double logMax = std::log(16000.0);
+        for (int k = 0; k < kMiniPts; ++k) {
+            freqs[static_cast<size_t>(k)] = static_cast<float>(
+                std::exp(logMin + (logMax - logMin) * (static_cast<double>(k) / (kMiniPts - 1))));
+        }
+        return freqs;
+    }();
+    static const std::array<std::array<float, kMiniPts>, static_cast<size_t>(EqPresetId::Count)> kBuiltinMiniCurves = []() {
+        std::array<std::array<float, kMiniPts>, static_cast<size_t>(EqPresetId::Count)> tbl{};
+        for (size_t id = 0; id < tbl.size(); ++id) {
+            eq_presets::samplePresetMiniCurve(static_cast<EqPresetId>(id), tbl[id].data(), kMiniPts);
+        }
+        return tbl;
+    }();
 
     ImGui::PushFont(fonts_.regular, compact ? typo::kCaption : typo::kBody);
     if (slot == SceneSlot::Custom) {
@@ -449,13 +466,27 @@ void SpatialStageApp::renderSceneEqPresetBlock(SceneSlot slot, bool isGreen, flo
             ImGui::SetCursorPos(ImVec2(baseX + s * (tileW + tileGap), tilesYUse));
             const float* curvePtr = nullptr;
             if (uSlot.hasData && uSlot.bandCount > 0 && !compact) {
-                const double logMin = std::log(30.0);
-                const double logMax = std::log(16000.0);
-                for (int k = 0; k < kMiniPts; ++k) {
-                    const float f = static_cast<float>(std::exp(logMin + (logMax - logMin) * (static_cast<double>(k) / (kMiniPts - 1))));
-                    miniCurve[k] = eq_presets::evalBandsMagDb(uSlot.bands.data(), uSlot.bandCount, f, 48000.0);
+                auto& cache = eqCaches_.customMiniCaches[static_cast<size_t>(s)];
+                const int bCnt = std::clamp(uSlot.bandCount, 0, kMaxCustomPeqBands);
+                std::array<uint32_t, kMaxCustomPeqBands * 4> curBits{};
+                for (int b = 0; b < bCnt; ++b) {
+                    const auto& bd = uSlot.bands[static_cast<size_t>(b)];
+                    const size_t base = static_cast<size_t>(b) * 4u;
+                    curBits[base + 0] = (bd.enabled ? 1u : 0u) | (static_cast<uint32_t>(bd.type) << 1);
+                    curBits[base + 1] = eq_ui::canonFloatBits(bd.freqHz);
+                    curBits[base + 2] = eq_ui::canonFloatBits(bd.gainDb);
+                    curBits[base + 3] = eq_ui::canonFloatBits(bd.q);
                 }
-                curvePtr = miniCurve;
+                if (!cache.valid || cache.bandCount != bCnt || cache.bandBits != curBits) {
+                    for (int k = 0; k < kMiniPts; ++k) {
+                        cache.db[static_cast<size_t>(k)] =
+                            eq_presets::evalBandsMagDb(uSlot.bands.data(), bCnt, kMiniFreqs[static_cast<size_t>(k)], 48000.0);
+                    }
+                    cache.bandCount = bCnt;
+                    cache.bandBits = curBits;
+                    cache.valid = true;
+                }
+                curvePtr = cache.db.data();
             }
             if (DolbyEqPresetTile(tid, lbl.c_str(), curvePtr, kMiniPts, sel, !uSlot.hasData, tileW, tileH, dpiScale_)) {
                 applyUserEqSlot(s);
@@ -493,12 +524,12 @@ void SpatialStageApp::renderSceneEqPresetBlock(SceneSlot slot, bool isGreen, flo
 
         for (int i = 0; i < 4; ++i) {
             const auto& def = eq_presets::get(ids[i]);
-            eq_presets::samplePresetMiniCurve(ids[i], miniCurve, kMiniPts);
+            const float* miniCurvePtr = kBuiltinMiniCurves[static_cast<size_t>(ids[i])].data();
             const bool sel = (activeId == ids[i]);
             char tid[32];
             std::snprintf(tid, sizeof(tid), "##eq_tile_%d", i);
             ImGui::SetCursorPos(ImVec2(baseX + i * (tileW + tileGap), tilesYUse));
-            if (DolbyEqPresetTile(tid, def.shortLabel, miniCurve, kMiniPts, sel, false, tileW, tileH, dpiScale_)) {
+            if (DolbyEqPresetTile(tid, def.shortLabel, miniCurvePtr, kMiniPts, sel, false, tileW, tileH, dpiScale_)) {
                 toggleOrApplySceneFlavorPreset(ids[i]);
             }
         }

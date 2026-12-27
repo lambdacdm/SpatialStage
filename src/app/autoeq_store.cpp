@@ -856,6 +856,11 @@ bool AutoEqStore::loadFromMemory(const uint8_t* data, size_t size) {
     {
         std::lock_guard<std::mutex> lk(dataMu_);
         items_ = std::move(parsed);
+        keyIndex_.clear();
+        keyIndex_.reserve(items_.size() + 64u);
+        for (size_t i = 0; i < items_.size(); ++i) {
+            keyIndex_.try_emplace(items_[i].key, i);
+        }
         commitSha_ = std::move(sha);
         loaded_ = true;
         catalogEpoch_.fetch_add(1, std::memory_order_release);
@@ -919,11 +924,9 @@ std::string AutoEqStore::embeddedCommitSha() const {
 
 bool AutoEqStore::findByKey(std::string_view key, AutoEqCatalogItem& outItem) const {
     std::lock_guard<std::mutex> lk(dataMu_);
-    for (const auto& it : items_) {
-        if (it.key == key) {
-            outItem = it;
-            return true;
-        }
+    if (auto it = keyIndex_.find(key); it != keyIndex_.end() && it->second < items_.size()) {
+        outItem = items_[it->second];
+        return true;
     }
     return false;
 }
@@ -1203,14 +1206,16 @@ void AutoEqStore::enforceCacheQuota() const {
 }
 
 int AutoEqStore::mergeCloudIndexLocked(const std::vector<CloudIndexEntry>& cloudEntries) {
-    std::unordered_map<std::string, int> keyToIdx;
     std::unordered_map<std::string, int> rigHd650Idx;
-    keyToIdx.reserve(items_.size() + 256);
-    for (int i = 0; i < static_cast<int>(items_.size()); ++i) {
-        keyToIdx[items_[static_cast<size_t>(i)].key] = i;
-        if (items_[static_cast<size_t>(i)].hd650EntryIdx >= 0) {
-            rigHd650Idx[items_[static_cast<size_t>(i)].source + "|" + items_[static_cast<size_t>(i)].rigFolder] =
-                items_[static_cast<size_t>(i)].hd650EntryIdx;
+    if (keyIndex_.size() < items_.size()) {
+        keyIndex_.reserve(items_.size() + 256u);
+        for (size_t i = 0; i < items_.size(); ++i) {
+            keyIndex_.try_emplace(items_[i].key, i);
+        }
+    }
+    for (size_t i = 0; i < items_.size(); ++i) {
+        if (items_[i].hd650EntryIdx >= 0) {
+            rigHd650Idx[items_[i].source + "|" + items_[i].rigFolder] = items_[i].hd650EntryIdx;
         }
     }
 
@@ -1218,7 +1223,7 @@ int AutoEqStore::mergeCloudIndexLocked(const std::vector<CloudIndexEntry>& cloud
     const std::wstring cdir = smokeTestMode_ ? L"" : cacheDirPath();
     for (const auto& ce : cloudEntries) {
         const std::string key = makeCatalogKey(ce.source, ce.rigFolder, ce.leafFolder);
-        if (keyToIdx.count(key)) continue;
+        if (keyIndex_.find(key) != keyIndex_.end()) continue;
 
         AutoEqCatalogItem item{};
         item.index = static_cast<int>(items_.size());
@@ -1261,7 +1266,8 @@ int AutoEqStore::mergeCloudIndexLocked(const std::vector<CloudIndexEntry>& cloud
             }
         }
 
-        keyToIdx[key] = item.index;
+        const size_t newIdx = static_cast<size_t>(item.index);
+        keyIndex_.try_emplace(key, newIdx);
         if (item.name == "Sennheiser HD 650" && item.formFactor == HeadphoneFormFactor::OverEar) {
             rigHd650Idx[rigKey] = item.index;
         }
@@ -1650,20 +1656,18 @@ void AutoEqStore::workerLoop() {
             };
             {
                 std::lock_guard<std::mutex> lk(dataMu_);
-                for (const auto& it : items_) {
-                    if (it.key == job.key) {
-                        relFolder = it.relFolderPath;
-                        splitKey3(it.key, itemSrc, itemRig, itemLeaf);
-                        if (it.hd650EntryIdx >= 0 && static_cast<size_t>(it.hd650EntryIdx) < items_.size()) {
-                            const auto& hd = items_[static_cast<size_t>(it.hd650EntryIdx)];
-                            if (!hd.hasRawProfile) {
-                                needHd650Fetch = true;
-                                hd650RelFolder = hd.relFolderPath;
-                                hd650Key = hd.key;
-                                splitKey3(hd.key, hdSrc, hdRig, hdLeaf);
-                            }
+                if (auto fit = keyIndex_.find(job.key); fit != keyIndex_.end() && fit->second < items_.size()) {
+                    const auto& it = items_[fit->second];
+                    relFolder = it.relFolderPath;
+                    splitKey3(it.key, itemSrc, itemRig, itemLeaf);
+                    if (it.hd650EntryIdx >= 0 && static_cast<size_t>(it.hd650EntryIdx) < items_.size()) {
+                        const auto& hd = items_[static_cast<size_t>(it.hd650EntryIdx)];
+                        if (!hd.hasRawProfile) {
+                            needHd650Fetch = true;
+                            hd650RelFolder = hd.relFolderPath;
+                            hd650Key = hd.key;
+                            splitKey3(hd.key, hdSrc, hdRig, hdLeaf);
                         }
-                        break;
                     }
                 }
             }
@@ -1690,16 +1694,14 @@ void AutoEqStore::workerLoop() {
                 }
                 {
                     std::lock_guard<std::mutex> lk(dataMu_);
-                    for (auto& it : items_) {
-                        if (it.key == key) {
-                            it.raw = parsed.raw;
-                            it.raw.formFactor = it.formFactor;
-                            it.raw.targetBassDb = it.targetBassDb;
-                            it.hasRawProfile = true;
-                            it.isCloudOnly = false;
-                            catalogEpoch_.fetch_add(1, std::memory_order_release);
-                            break;
-                        }
+                    if (auto fit = keyIndex_.find(key); fit != keyIndex_.end() && fit->second < items_.size()) {
+                        auto& it = items_[fit->second];
+                        it.raw = parsed.raw;
+                        it.raw.formFactor = it.formFactor;
+                        it.raw.targetBassDb = it.targetBassDb;
+                        it.hasRawProfile = true;
+                        it.isCloudOnly = false;
+                        catalogEpoch_.fetch_add(1, std::memory_order_release);
                     }
                 }
                 const std::wstring dir = cacheDirPath();

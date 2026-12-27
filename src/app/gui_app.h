@@ -31,6 +31,8 @@
 
 namespace spatial {
 
+inline constexpr UINT WM_SPATIAL_UI_WAKE = WM_APP + 12;
+
 enum class AppPage : int {
     Soundstage = 0, // 空间声场 (5 Peer Scenes: 音乐 / 电影 / 游戏 / 自定义 / 创意工坊)
     Equalizer = 1,  // 均衡 (2 Sub-Tabs: 曲线 / 耳机; Home Theater hides 耳机)
@@ -59,7 +61,7 @@ struct TelemetryDisplayState {
 
     void update(float dt, float rawLatMs, float rawCpuPct, float rawPpm,
                 float rawOutDb, const SpatialMeters& m) noexcept {
-        dt = std::clamp(dt, 0.001f, 0.1f);
+        dt = std::clamp(dt, 0.001f, 0.25f);
         rawOutDb = std::clamp(rawOutDb, -60.0f, 0.0f);
         auto alpha = [&](float tau) { return 1.0f - std::exp(-dt / tau); };
 
@@ -130,6 +132,33 @@ struct UiAudioSnapshot {
     std::string statusToastMsg;
 };
 
+// Cheap POD snapshot of UI-visible async state for true 0-FPS idle frame pacing.
+struct UiFrameFingerprint {
+    uint64_t snapVersion = 0;
+    int bridgeState = 0;
+    int captureCh = 0;
+    int renderCh = 0;
+    bool renderRaw = false;
+    bool exclusiveActive = false;
+    bool feedbackTripped = false;
+    bool activeNativeSurround = false;
+    bool isGreenMode = false;
+    bool gameOverlayEngaged = false;
+    bool gameEqOverlayActive = false;
+    int autoEqNetState = 0;
+    uint64_t autoEqProfileGen = 0;
+    uint64_t autoEqCatalogEpoch = 0;
+    int updateCheckStatus = 0;
+    bool hasAnyToast = false;
+    bool openDeviceModal = false;
+    bool openEarWizard = false;
+    int activePage = 0;
+    int activeScene = 0;
+    bool spatialEnabled = false;
+
+    bool operator==(const UiFrameFingerprint&) const noexcept = default;
+};
+
 class SpatialStageApp {
 public:
     SpatialStageApp();
@@ -163,11 +192,15 @@ public:
     bool closeToTray() const noexcept { return config_.closeToTray; }
     bool startMinimized() const noexcept { return config_.startMinimized; }
     bool wantsExit() const noexcept { return wantsExit_; }
-    bool needsSmoothRefresh() const noexcept {
-        return activePage_ == AppPage::Soundstage ||
-               (activePage_ == AppPage::Hearing &&
-                (earUi_.wizardOpen || earUi_.auditionPreviewOn || engine_.hearingTest().isActive()));
+    AppPage activePage() const noexcept { return activePage_; }
+    void ackUiWake() noexcept { uiWakePosted_.store(false, std::memory_order_release); }
+    UiFrameFingerprint computeUiFrameFingerprint() const noexcept;
+    bool isHearingTestActive() const noexcept {
+        return activePage_ == AppPage::Hearing &&
+               (earUi_.wizardOpen || earUi_.auditionPreviewOn || engine_.hearingTest().isActive());
     }
+    bool hasActiveVisualMotion() const noexcept;
+    bool needsSmoothRefresh() const noexcept { return hasActiveVisualMotion(); }
     void requestExit() noexcept { wantsExit_ = true; }
     void setActivePage(AppPage page) noexcept { activePage_ = page; }
     void setEqSubTab(int tab) noexcept { eqSubTab_ = std::clamp(tab, 0, static_cast<int>(EqSubTab::Count) - 1); }
@@ -278,6 +311,7 @@ private:
     bool openHpCalFileDialog(bool asHeadphonePreset = true);
     void getCachedHpCalPreampBreakdown(double sampleRate, float& outAutoLoudDb, float& outTotalPreDb) noexcept;
     void getCachedFlavorPreampBreakdown(double sampleRate, float& outAutoLoudDb, float& outTotalPreDb) noexcept;
+    const std::vector<AutoEqCatalogItem>& resolveRecentHeadphones();
     float calcSoundstageHeadphoneClusterWidth(float maxPillW, float btnH, bool& outVisible, std::string& outLabel,
                                               int& outState, bool& outHasDetail) const;
     void renderSoundstageHeadphoneQuickBar(float clusterStartX, float topY, float maxPillW, float btnH);
@@ -405,6 +439,15 @@ private:
         bool hpPlotValid = false;
         eq_ui::EqBankCurveKey hpPlotKey{};
         std::array<double, kHpPlotPts> hpPlotDb{};
+
+        static constexpr int kCustomMiniPts = 28;
+        struct CustomSlotMiniCache {
+            bool valid = false;
+            int bandCount = 0;
+            std::array<uint32_t, kMaxCustomPeqBands * 4> bandBits{};
+            std::array<float, kCustomMiniPts> db{};
+        };
+        std::array<CustomSlotMiniCache, 3> customMiniCaches{};
     } eqCaches_{};
 
     // v1.3 Personal Hearing Calibration & Discrete 14ch 7.1 Pinna UI state
@@ -412,6 +455,30 @@ private:
         int editEar = 0;          // 0 = 左耳, 1 = 右耳, 2 = 双耳同步
         int draggingBand = -1;    // 0..5 while dragging node on L/R audiogram
         int draggingEar = 0;      // 0 = L, 1 = R
+
+        // Value-keyed pure-dB curve & score caches (projected linearly to current plot rect -> 0 resize/DPI drift!)
+        static constexpr int kEarCurvePts = 64;
+        struct EarCurveCacheKey {
+            std::array<uint32_t, kHearingBands> leftBits{};
+            std::array<uint32_t, kHearingBands> rightBits{};
+            uint32_t strengthBits = 0;
+            uint32_t balanceBits = 0;
+            bool operator==(const EarCurveCacheKey&) const noexcept = default;
+        };
+        bool curveCacheValid = false;
+        EarCurveCacheKey curveCacheKey{};
+        std::array<float, kEarCurvePts> curveDbL{};
+        std::array<float, kEarCurvePts> curveDbR{};
+
+        struct EarScoreCacheKey {
+            bool hasMeasurement = false;
+            std::array<uint32_t, kHearingBands> rawLBits{};
+            std::array<uint32_t, kHearingBands> rawRBits{};
+            bool operator==(const EarScoreCacheKey&) const noexcept = default;
+        };
+        bool scoreCacheValid = false;
+        EarScoreCacheKey scoreCacheKey{};
+        HearingScoreResult cachedScore{};
 
         // 1:1 HP Sound Calibration Modal Wizard & Audition Preview state
         // Strictly uses ISO 8253-1 Modified Hughson-Westlake Automated Staircase
@@ -460,6 +527,9 @@ private:
         int popupClosedFrame = -10;
         std::vector<AutoEqCatalogItem> popupResults;
         std::vector<AutoEqCatalogItem> pageResults;
+        std::vector<std::string> cachedRecentKeys;
+        uint64_t cachedRecentEpoch = 0;
+        std::vector<AutoEqCatalogItem> cachedRecentItems;
 
         HeadphoneFormFactor activeFormFactor = HeadphoneFormFactor::OverEar;
         bool activeHasSameRigHd650 = false;
@@ -585,6 +655,7 @@ private:
     UiAudioSnapshot sharedSnap_{};
     std::atomic<uint64_t> snapVersion_{0};
     uint64_t lastReadSnapVersion_ = 0;
+    std::atomic<bool> uiWakePosted_{false};
 
     // Synced preference write-back from worker to GUI config (e.g. auto-migrated working sink!)
     std::mutex prefSyncMu_;
@@ -616,12 +687,29 @@ private:
     std::chrono::steady_clock::time_point lastSessionPoll_{};
     std::chrono::steady_clock::time_point lastConfigSave_{};
     std::chrono::steady_clock::time_point appStartTime_{};
+    std::chrono::steady_clock::time_point lastToastTick_{};
+    std::chrono::steady_clock::time_point lastTelTick_{};
     bool configDirty_ = false;
     bool onboardingDownloadClicked_ = false;
 
     // Per-Game Auto-Preset & Low-Latency Bridge state machine (Step 4)
+    struct GamePresetTickKey {
+        uint64_t snapVersion = 0;
+        bool isGreenMode = false;
+        OutputTarget outputTarget = OutputTarget::Headphones;
+        bool autoPresetEnabled = false;
+        SceneSlot sceneSlot = SceneSlot::Music;
+        BridgeLatencyProfile bridgeLatency = BridgeLatencyProfile::Standard;
+        bool workshopEnabled = false;
+        bool gameEqOverlayActive = false;
+        bool operator==(const GamePresetTickKey&) const noexcept = default;
+    };
     GamePresetResolver gamePresetResolver_;
     GameResolverDecision lastGameDecision_{};
+    bool gamePresetTickedOnce_ = false;
+    bool gamePresetDirty_ = true;
+    GamePresetTickKey lastGameTickKey_{};
+    int64_t lastGameTickMs_ = 0;
     bool gameOverlayEngaged_ = false;
     bool gameEqOverlayActive_ = false;
     bool gameEngagedPlaneWasGreen_ = false;

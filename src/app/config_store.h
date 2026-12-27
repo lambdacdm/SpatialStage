@@ -6,7 +6,7 @@
 #include <vector>
 
 #include "audio/bridge_low_latency.h"
-#include "audio/game_preset_engine.h"
+#include "audio/game_preset_types.h"
 #include "dsp/discrete_pinna.h"
 #include "dsp/eq_presets.h"
 #include "dsp/personal_hearing.h"

@@ -1,18 +1,17 @@
 #include "app/gui_app.h"
 
-#include <commdlg.h>
-
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
-#include <sstream>
 #include <string>
 #include <vector>
 
 #include "app/ui_typography.h"
 #include "app/ui_widgets.h"
+#include "app/win32_shell_utils.h"
 #include "dsp/workshop_sandbox.h"
 #include "imgui.h"
 
@@ -22,48 +21,13 @@ using namespace ui;
 
 namespace {
 
+constexpr size_t kMaxWorkshopImportBytes = 32u * 1024u;
+
 static void copyStringToBuf(const std::string& src, char* dst, size_t dstCap) noexcept {
     if (!dst || dstCap == 0) return;
     const size_t n = std::min(src.size(), dstCap - 1);
     if (n > 0) std::memcpy(dst, src.data(), n);
     dst[n] = '\0';
-}
-
-static std::string readWin32ClipboardUtf8(HWND hwnd) {
-    if (!OpenClipboard(hwnd)) return {};
-    std::string out;
-    if (HANDLE h = GetClipboardData(CF_UNICODETEXT)) {
-        if (const wchar_t* ws = static_cast<const wchar_t*>(GlobalLock(h))) {
-            out = AudioDeviceManager::wideToUtf8(ws);
-            GlobalUnlock(h);
-        }
-    } else if (HANDLE h = GetClipboardData(CF_TEXT)) {
-        if (const char* s = static_cast<const char*>(GlobalLock(h))) {
-            out = s;
-            GlobalUnlock(h);
-        }
-    }
-    CloseClipboard();
-    return out;
-}
-
-static bool writeWin32ClipboardUtf8(HWND hwnd, const std::string& utf8) {
-    const std::wstring wide = AudioDeviceManager::utf8ToWide(utf8);
-    if (!OpenClipboard(hwnd)) return false;
-    EmptyClipboard();
-    const size_t bytes = (wide.size() + 1) * sizeof(wchar_t);
-    HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, bytes);
-    if (!hMem) {
-        CloseClipboard();
-        return false;
-    }
-    if (void* ptr = GlobalLock(hMem)) {
-        std::memcpy(ptr, wide.c_str(), bytes);
-        GlobalUnlock(hMem);
-    }
-    SetClipboardData(CF_UNICODETEXT, hMem);
-    CloseClipboard();
-    return true;
 }
 
 static std::string formatAzimuthChinese(float azDeg) {
@@ -308,6 +272,7 @@ bool SpatialStageApp::applyWorkshopScriptText(std::string_view raw,
     if (autoEnable) {
         if (gameOverlayEngaged_) {
             gamePresetResolver_.notifyUserManualWorkshopChange(true, appMonotonicMs());
+            gamePresetDirty_ = true;
             gameOverlayEngaged_ = false;
         }
         if (activeSceneSlot() != SceneSlot::Workshop) {
@@ -325,21 +290,28 @@ bool SpatialStageApp::applyWorkshopScriptText(std::string_view raw,
 }
 
 bool SpatialStageApp::openWorkshopSsfxFileDialog() {
-    wchar_t fileBuf[MAX_PATH] = {};
-    OPENFILENAMEW ofn{};
-    ofn.lStructSize = sizeof(ofn);
-    ofn.hwndOwner   = hwnd_;
-    ofn.lpstrFilter = L"SpatialStage 创意工坊脚本 (*.ssfx;*.lua)\0*.ssfx;*.lua\0All Files (*.*)\0*.*\0";
-    ofn.lpstrFile   = fileBuf;
-    ofn.nMaxFile    = MAX_PATH;
-    ofn.Flags       = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
-    if (!GetOpenFileNameW(&ofn)) return false;
+    const auto picked = shell_utils::showOpenFileDialog({
+        hwnd_,
+        nullptr,
+        { { L"SpatialStage 创意工坊脚本 (*.ssfx;*.lua)", L"*.ssfx;*.lua" }, { L"All Files (*.*)", L"*.*" } }
+    });
+    if (!picked) return false;
 
-    std::ifstream ifs(fileBuf, std::ios::binary);
-    if (!ifs) return false;
-    std::stringstream ss;
-    ss << ifs.rdbuf();
-    if (applyWorkshopScriptText(ss.str(), /*autoEnable=*/true, /*saveAsDraft=*/true, /*preserveParamValues=*/false)) {
+    std::string content;
+    const auto st = shell_utils::readTextFileBounded(std::filesystem::path(*picked), kMaxWorkshopImportBytes, content);
+    if (st == shell_utils::TextReadStatus::TooLarge || st == shell_utils::TextReadStatus::Empty) {
+        wsUi_.toastText     = "文件为空或超过 32 KB 脚本体积上限";
+        wsUi_.toastCol      = kColAmber;
+        wsUi_.toastTimerSec = 3.5f;
+        return false;
+    }
+    if (st != shell_utils::TextReadStatus::Ok) {
+        wsUi_.toastText     = "读取脚本文件失败";
+        wsUi_.toastCol      = kColAmber;
+        wsUi_.toastTimerSec = 3.5f;
+        return false;
+    }
+    if (applyWorkshopScriptText(content, /*autoEnable=*/true, /*saveAsDraft=*/true, /*preserveParamValues=*/false)) {
         wsUi_.toastText     = "已导入并启用：" + wsUi_.activeTitle;
         wsUi_.toastCol      = kColGreen;
         wsUi_.toastTimerSec = 3.5f;
@@ -349,22 +321,19 @@ bool SpatialStageApp::openWorkshopSsfxFileDialog() {
 }
 
 bool SpatialStageApp::saveWorkshopSsfxFileDialog() {
-    wchar_t fileBuf[MAX_PATH] = {};
     std::wstring initName = AudioDeviceManager::utf8ToWide(activeWorkshopTitle()) + L".ssfx";
     for (wchar_t& c : initName) {
         if (c == L'\\' || c == L'/' || c == L':' || c == L'*' || c == L'?' || c == L'"' || c == L'<' || c == L'>' || c == L'|') c = L'_';
     }
-    std::wcsncpy(fileBuf, initName.c_str(), MAX_PATH - 1);
 
-    OPENFILENAMEW ofn{};
-    ofn.lStructSize = sizeof(ofn);
-    ofn.hwndOwner   = hwnd_;
-    ofn.lpstrFilter = L"SpatialStage 创意工坊脚本 (*.ssfx)\0*.ssfx\0Lua Script (*.lua)\0*.lua\0";
-    ofn.lpstrFile   = fileBuf;
-    ofn.nMaxFile    = MAX_PATH;
-    ofn.lpstrDefExt = L"ssfx";
-    ofn.Flags       = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
-    if (!GetSaveFileNameW(&ofn)) return false;
+    const auto picked = shell_utils::showSaveFileDialog({
+        hwnd_,
+        nullptr,
+        L"ssfx",
+        initName,
+        { { L"SpatialStage 创意工坊脚本 (*.ssfx)", L"*.ssfx" }, { L"Lua Script (*.lua)", L"*.lua" } }
+    });
+    if (!picked) return false;
 
     const std::string& exportSrc = !wsUi_.activeCleanCode.empty() ? wsUi_.activeCleanCode : std::string(wsUi_.codeBuf.data());
     const std::string shareCard = exportWorkshopShareCard(
@@ -374,7 +343,7 @@ bool SpatialStageApp::saveWorkshopSsfxFileDialog() {
         &config_.params.workshopOrbAzOffsetDeg,
         &config_.params.workshopOrbElOffsetDeg,
         &config_.params.workshopOrbGainMul);
-    std::ofstream ofs(fileBuf, std::ios::binary | std::ios::trunc);
+    std::ofstream ofs(std::filesystem::path(*picked), std::ios::binary | std::ios::trunc);
     if (!ofs) return false;
     ofs.write(shareCard.data(), static_cast<std::streamsize>(shareCard.size()));
     wsUi_.toastText     = "已导出 .ssfx 音效脚本文件";
@@ -462,6 +431,7 @@ bool SpatialStageApp::drawWorkshopDome(float width, float height) {
     auto resumeWorkshopIfSuspended = [&]() {
         if (gameOverlayEngaged_) {
             gamePresetResolver_.notifyUserManualWorkshopChange(true, appMonotonicMs());
+            gamePresetDirty_ = true;
             gameOverlayEngaged_ = false;
             applyActiveSceneToParams();
         }
@@ -764,9 +734,6 @@ void SpatialStageApp::renderPageWorkshop(float width, float height) {
         wsUi_.orbHistoryHead = (wsUi_.orbHistoryHead + 1) % WorkshopUiState::kTrailLen;
         wsUi_.orbHistory[static_cast<size_t>(wsUi_.orbHistoryHead)] = wsUi_.liveTel.objects;
     }
-    if (wsUi_.toastTimerSec > 0.0f) {
-        wsUi_.toastTimerSec = std::max(0.0f, wsUi_.toastTimerSec - dtUi);
-    }
 
     ImGui::BeginChild("##page_workshop", ImVec2(width, height), ImGuiChildFlags_None,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
@@ -795,6 +762,7 @@ void SpatialStageApp::renderPageWorkshop(float width, float height) {
     auto resumeWorkshopIfSuspended = [&]() {
         if (gameOverlayEngaged_) {
             gamePresetResolver_.notifyUserManualWorkshopChange(true, appMonotonicMs());
+            gamePresetDirty_ = true;
             gameOverlayEngaged_ = false;
             applyActiveSceneToParams();
         }
@@ -1048,7 +1016,7 @@ void SpatialStageApp::renderPageWorkshop(float width, float height) {
                 &config_.params.workshopOrbAzOffsetDeg,
                 &config_.params.workshopOrbElOffsetDeg,
                 &config_.params.workshopOrbGainMul);
-            if (writeWin32ClipboardUtf8(hwnd_, card)) {
+            if (shell_utils::writeClipboardUtf8(hwnd_, card)) {
                 wsUi_.toastText     = "已复制分享卡，好友粘贴即可同款听歌";
                 wsUi_.toastCol      = kColCyanBright;
                 wsUi_.toastTimerSec = 3.5f;
@@ -1425,7 +1393,7 @@ void SpatialStageApp::renderPageWorkshop(float width, float height) {
         if (DolbyOutlineButton("复制提示词##ws_copy_prompt", ImVec2(copyW, stepHdrH), dpiScale_,
                                !wsUi_.highlightPasteStep)) {
             const std::string prompt = buildWorkshopAiPrompt(wsUi_.promptBuf.data());
-            if (writeWin32ClipboardUtf8(hwnd_, prompt)) {
+            if (shell_utils::writeClipboardUtf8(hwnd_, prompt)) {
                 wsUi_.highlightPasteStep = true;
                 wsUi_.toastText     = "已复制提示词！发给任意 AI 后，把回复复制回来点第 ② 步「粘贴并运行」";
                 wsUi_.toastCol      = kColCyanBright;
@@ -1509,8 +1477,13 @@ void SpatialStageApp::renderPageWorkshop(float width, float height) {
         ImGui::SetCursorPos(ImVec2(px + innerW - rightScriptBtnsW, curY));
         if (DolbyOutlineButton("粘贴并运行##ws_paste_run", ImVec2(pasteW, stepHdrH), dpiScale_,
                                wsUi_.highlightPasteStep)) {
-            const std::string clip = readWin32ClipboardUtf8(hwnd_);
-            if (clip.empty()) {
+            std::string clip;
+            const auto st = shell_utils::readClipboardUtf8(hwnd_, kMaxWorkshopImportBytes, clip);
+            if (st == shell_utils::TextReadStatus::TooLarge) {
+                wsUi_.toastText     = "剪贴板文本超过 32 KB 上限，请确认复制的是创意工坊脚本";
+                wsUi_.toastCol      = kColAmber;
+                wsUi_.toastTimerSec = 3.5f;
+            } else if (st != shell_utils::TextReadStatus::Ok) {
                 wsUi_.toastText     = "剪贴板为空，请先复制 AI 回复或音效分享卡";
                 wsUi_.toastCol      = kColAmber;
                 wsUi_.toastTimerSec = 3.5f;
@@ -1562,7 +1535,7 @@ void SpatialStageApp::renderPageWorkshop(float width, float height) {
                 std::string fixPrompt = "刚才在 SpatialStage 创意工坊运行脚本时报错：\n" + errDetail +
                                         "\n\n请修复下面的 Lua 脚本并只输出一个可直接运行的 ```lua 代码块：\n```lua\n" +
                                         std::string(wsUi_.codeBuf.data()) + "\n```";
-                if (writeWin32ClipboardUtf8(hwnd_, fixPrompt)) {
+                if (shell_utils::writeClipboardUtf8(hwnd_, fixPrompt)) {
                     wsUi_.highlightPasteStep = true;
                     wsUi_.toastText     = "已复制报错与代码，发给 AI 修复后点「粘贴并运行」即可";
                     wsUi_.toastCol      = kColCyanBright;

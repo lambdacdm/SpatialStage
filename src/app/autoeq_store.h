@@ -4,11 +4,13 @@
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include "dsp/autoeq_calibrator.h"
@@ -160,8 +162,19 @@ private:
                                 HeadphoneFormFactor& outForm, uint8_t& outAuth,
                                 float& outTargetBassDb, std::string& outRigDisp);
 
+    struct TransparentStrHash {
+        using is_transparent = void;
+        size_t operator()(std::string_view sv) const noexcept {
+            return std::hash<std::string_view>{}(sv);
+        }
+        size_t operator()(const std::string& s) const noexcept {
+            return std::hash<std::string_view>{}(s);
+        }
+    };
+
     mutable std::mutex dataMu_;
     std::vector<AutoEqCatalogItem> items_;
+    std::unordered_map<std::string, size_t, TransparentStrHash, std::equal_to<>> keyIndex_;
     std::string commitSha_;
     std::atomic<uint64_t> catalogEpoch_{1};
     bool loaded_ = false;

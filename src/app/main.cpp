@@ -14,16 +14,20 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <string>
 #include <vector>
 
 #include "app/gui_app.h"
+#include "app/ui_widgets.h"
 #include "imgui.h"
 #include "imgui_impl_dx11.h"
 #include "imgui_impl_win32.h"
+#include "imgui_internal.h"
 
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "dxgi.lib")
@@ -40,12 +44,118 @@ ID3D11RenderTargetView* g_mainRenderTargetView = nullptr;
 UINT                    g_resizeWidth = 0;
 UINT                    g_resizeHeight = 0;
 bool                    g_windowVisible = true;
+bool                    g_justBecameVisible = false;
 bool                    g_needKeyboardResync = false;
 float                   g_currentDpiScale = 1.0f;
 spatial::SpatialStageApp* g_app = nullptr;
 
 constexpr wchar_t kMainWindowClass[] = L"SpatialStage_MainWindow";
 constexpr UINT WM_SHOW_EXISTING = WM_APP + 202;
+
+// Zero-copy read-only Win32 memory-mapped font view.
+// Closes hFile & hMapping immediately after MapViewOfFile; UnmapViewOfFile runs strictly in
+// destructor (MUST outlive ImGui::DestroyContext() since ImGui 1.93+ rasterizes glyphs on demand!).
+class MappedFontView {
+public:
+    MappedFontView() = default;
+    ~MappedFontView() { reset(); }
+    MappedFontView(const MappedFontView&) = delete;
+    MappedFontView& operator=(const MappedFontView&) = delete;
+    MappedFontView(MappedFontView&& o) noexcept : view_(o.view_), size_(o.size_) {
+        o.view_ = nullptr;
+        o.size_ = 0;
+    }
+    MappedFontView& operator=(MappedFontView&& o) noexcept {
+        if (this != &o) {
+            reset();
+            view_ = o.view_;
+            size_ = o.size_;
+            o.view_ = nullptr;
+            o.size_ = 0;
+        }
+        return *this;
+    }
+
+    bool open(const wchar_t* path) noexcept {
+        reset();
+        HANDLE hFile = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE,
+                                   nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (hFile == INVALID_HANDLE_VALUE) return false;
+
+        LARGE_INTEGER fileSize{};
+        if (!GetFileSizeEx(hFile, &fileSize) ||
+            fileSize.QuadPart <= 100 ||
+            fileSize.QuadPart > 256LL * 1024LL * 1024LL) {
+            CloseHandle(hFile);
+            return false;
+        }
+
+        HANDLE hMap = CreateFileMappingW(hFile, nullptr, PAGE_READONLY, 0, 0, nullptr);
+        CloseHandle(hFile);
+        if (!hMap) return false;
+
+        void* ptr = MapViewOfFile(hMap, FILE_MAP_READ, 0, 0, 0);
+        CloseHandle(hMap);
+        if (!ptr) return false;
+
+        view_ = ptr;
+        size_ = static_cast<size_t>(fileSize.QuadPart);
+        return true;
+    }
+
+    void reset() noexcept {
+        if (view_) {
+            UnmapViewOfFile(view_);
+            view_ = nullptr;
+            size_ = 0;
+        }
+    }
+
+    void* data() const noexcept { return view_; }
+    int sizeInt() const noexcept { return static_cast<int>(size_); }
+    bool valid() const noexcept { return view_ != nullptr && size_ > 0; }
+
+private:
+    void* view_ = nullptr;
+    size_t size_ = 0;
+};
+
+// Classify Win32 messages that represent real UI input/window/async state changes.
+// WM_TIMER deliberately returns false so our 200 ms periodic heartbeat never breaks 0-FPS idle sleep!
+bool shouldArmSettleFrames(UINT msg) noexcept {
+    if (msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST) return true;
+    if (msg >= WM_KEYFIRST && msg <= WM_KEYLAST) return true;
+    if (msg >= WM_IME_STARTCOMPOSITION && msg <= WM_IME_KEYLAST) return true;
+    switch (msg) {
+        case WM_NCMOUSEMOVE:
+        case WM_MOUSELEAVE:
+        case WM_NCMOUSELEAVE:
+        case WM_INPUTLANGCHANGE:
+        case WM_PAINT:
+        case WM_SIZE:
+        case WM_MOVE:
+        case WM_WINDOWPOSCHANGED:
+        case WM_DPICHANGED:
+        case WM_SETFOCUS:
+        case WM_KILLFOCUS:
+        case WM_ACTIVATE:
+        case WM_ACTIVATEAPP:
+        case WM_SHOWWINDOW:
+        case WM_DISPLAYCHANGE:
+        case WM_HOTKEY:
+        case WM_COMMAND:
+        case WM_POWERBROADCAST:
+        case WM_CAPTURECHANGED:
+        case WM_CANCELMODE:
+        case WM_EXITMENULOOP:
+        case WM_SHOW_EXISTING:
+        case spatial::WM_SPATIAL_TRAY:
+        case spatial::WM_SPATIAL_UI_WAKE:
+            return true;
+        default:
+            return false;
+    }
+}
 
 void CreateRenderTarget() {
     ID3D11Texture2D* pBackBuffer = nullptr;
@@ -171,9 +281,14 @@ LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 g_windowVisible = false;
                 return 0;
             }
+            if (!g_windowVisible) g_justBecameVisible = true;
             g_windowVisible = true;
             g_resizeWidth = static_cast<UINT>(LOWORD(lParam));
             g_resizeHeight = static_cast<UINT>(HIWORD(lParam));
+            return 0;
+
+        case spatial::WM_SPATIAL_UI_WAKE:
+            if (g_app) g_app->ackUiWake();
             return 0;
 
         case WM_HOTKEY:
@@ -190,6 +305,7 @@ LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                     ShowWindow(hWnd, SW_RESTORE);
                     SetForegroundWindow(hWnd);
                     g_windowVisible = true;
+                    g_justBecameVisible = true;
                 } else if (lParam == WM_RBUTTONUP) {
                     g_app->showTrayMenu();
                 }
@@ -211,6 +327,7 @@ LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             ShowWindow(hWnd, SW_RESTORE);
             SetForegroundWindow(hWnd);
             g_windowVisible = true;
+            g_justBecameVisible = true;
             return 0;
 
         case WM_CLOSE:
@@ -347,6 +464,29 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
         return 1;
     }
 
+    // Declare read-only memory-mapped font views BEFORE ImGui::CreateContext() so C++ LIFO
+    // destruction unmaps views strictly AFTER ImGui::DestroyContext() (zero on-demand glyph UAF!).
+    std::vector<MappedFontView> mappedFonts;
+    mappedFonts.reserve(4);
+    auto mapFontView = [&](const wchar_t* path) -> const MappedFontView* {
+        MappedFontView mv;
+        if (!mv.open(path)) return nullptr;
+        mappedFonts.push_back(std::move(mv));
+        return &mappedFonts.back();
+    };
+    auto addMappedFont = [&](ImFontAtlas* atlas, const MappedFontView* mv, float sizePx,
+                             const char* debugName, int fontNo = 0, bool mergeMode = false) -> ImFont* {
+        if (!atlas || !mv || !mv->valid()) return nullptr;
+        ImFontConfig cfg;
+        cfg.FontNo = fontNo;
+        cfg.MergeMode = mergeMode;
+        cfg.FontDataOwnedByAtlas = false; // Read-only OS file mapping — NEVER free() via ImGui!
+        if (debugName) {
+            std::snprintf(cfg.Name, sizeof(cfg.Name), "%s, %.0fpx", debugName, sizePx);
+        }
+        return atlas->AddFontFromMemoryTTF(mv->data(), mv->sizeInt(), sizePx, &cfg);
+    };
+
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
@@ -356,66 +496,67 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
     ImGui_ImplWin32_Init(hwnd);
     ImGui_ImplDX11_Init(g_pd3dDevice, g_pd3dDeviceContext);
 
-    // Load 3 crisp fonts at UNSCALED logical base size (21.0 dp) — FontScaleDpi handles DPI cleanly!
+    // Zero-copy read-only memory-mapped font loading at UNSCALED logical base size (21.0 dp):
+    // shares ONE msyh.ttc mapping between regular & mono CJK merge (~60 MB private commit saved!).
     spatial::UiFonts fonts{};
-    ImFontConfig fc;
-    fc.FontNo = 0;
-    if (std::filesystem::exists("C:\\Windows\\Fonts\\msyh.ttc")) {
-        fonts.regular = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\msyh.ttc", 21.0f, &fc);
-    } else if (std::filesystem::exists("C:\\Windows\\Fonts\\segoeui.ttf")) {
-        fonts.regular = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf", 21.0f);
+    const MappedFontView* msyhView = mapFontView(L"C:\\Windows\\Fonts\\msyh.ttc");
+    if (msyhView) {
+        fonts.regular = addMappedFont(io.Fonts, msyhView, 21.0f, "msyh.ttc", 0, false);
+    } else if (const MappedFontView* segoeView = mapFontView(L"C:\\Windows\\Fonts\\segoeui.ttf")) {
+        fonts.regular = addMappedFont(io.Fonts, segoeView, 21.0f, "segoeui.ttf", 0, false);
     }
-    if (std::filesystem::exists("C:\\Windows\\Fonts\\msyhbd.ttc")) {
-        fonts.bold = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\msyhbd.ttc", 21.0f, &fc);
-    } else {
+    if (!fonts.regular) {
+        fonts.regular = io.Fonts->AddFontDefault();
+    }
+
+    if (const MappedFontView* msyhBdView = mapFontView(L"C:\\Windows\\Fonts\\msyhbd.ttc")) {
+        fonts.bold = addMappedFont(io.Fonts, msyhBdView, 21.0f, "msyhbd.ttc", 0, false);
+    }
+    if (!fonts.bold) {
         fonts.bold = fonts.regular;
     }
-    if (std::filesystem::exists("C:\\Windows\\Fonts\\CascadiaMono.ttf")) {
-        fonts.mono = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\CascadiaMono.ttf", 19.0f);
-        if (std::filesystem::exists("C:\\Windows\\Fonts\\msyh.ttc")) {
-            ImFontConfig fcMerge;
-            fcMerge.FontNo = 0;
-            fcMerge.MergeMode = true;
-            io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\msyh.ttc", 19.0f, &fcMerge);
+
+    if (const MappedFontView* cascadiaView = mapFontView(L"C:\\Windows\\Fonts\\CascadiaMono.ttf")) {
+        fonts.mono = addMappedFont(io.Fonts, cascadiaView, 19.0f, "CascadiaMono.ttf", 0, false);
+        if (fonts.mono && msyhView) {
+            addMappedFont(io.Fonts, msyhView, 19.0f, "msyh.ttc (mono-merge)", 0, true);
         }
-    } else if (std::filesystem::exists("C:\\Windows\\Fonts\\consola.ttf")) {
-        fonts.mono = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\consola.ttf", 19.0f);
-        if (std::filesystem::exists("C:\\Windows\\Fonts\\msyh.ttc")) {
-            ImFontConfig fcMerge;
-            fcMerge.FontNo = 0;
-            fcMerge.MergeMode = true;
-            io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\msyh.ttc", 19.0f, &fcMerge);
+    } else if (const MappedFontView* consolaView = mapFontView(L"C:\\Windows\\Fonts\\consola.ttf")) {
+        fonts.mono = addMappedFont(io.Fonts, consolaView, 19.0f, "consola.ttf", 0, false);
+        if (fonts.mono && msyhView) {
+            addMappedFont(io.Fonts, msyhView, 19.0f, "msyh.ttc (mono-merge)", 0, true);
         }
-    } else {
+    }
+    if (!fonts.mono) {
         fonts.mono = fonts.regular;
     }
 
-    spatial::SpatialStageApp app;
-    g_app = &app;
-    app.initialize(hwnd, hInstance, g_currentDpiScale, fonts, cliSmokeTest);
-    if (cliSmokeGreen) app.smokeForceGreenMode();
-    if (cliStartScene >= 0) app.selectScene(static_cast<spatial::SceneSlot>(cliStartScene), false, false);
-    if (cliStartPage > 0) app.setActivePage(static_cast<spatial::AppPage>(cliStartPage));
+    auto app = std::make_unique<spatial::SpatialStageApp>();
+    g_app = app.get();
+    app->initialize(hwnd, hInstance, g_currentDpiScale, fonts, cliSmokeTest);
+    if (cliSmokeGreen) app->smokeForceGreenMode();
+    if (cliStartScene >= 0) app->selectScene(static_cast<spatial::SceneSlot>(cliStartScene), false, false);
+    if (cliStartPage > 0) app->setActivePage(static_cast<spatial::AppPage>(cliStartPage));
     if (cliEqTab >= 0) {
         if (cliEqTab == 2) {
-            app.setActivePage(spatial::AppPage::Hearing);
+            app->setActivePage(spatial::AppPage::Hearing);
         } else {
-            app.setActivePage(spatial::AppPage::Equalizer);
-            app.setEqSubTab(cliEqTab);
+            app->setActivePage(spatial::AppPage::Equalizer);
+            app->setEqSubTab(cliEqTab);
         }
     } else if (cliCalTab >= 0) {
         if (cliCalTab == 1) {
-            app.setActivePage(spatial::AppPage::Hearing);
+            app->setActivePage(spatial::AppPage::Hearing);
         } else {
-            app.setActivePage(spatial::AppPage::Equalizer);
-            app.setEqSubTab(static_cast<int>(spatial::EqSubTab::Headphone));
+            app->setActivePage(spatial::AppPage::Equalizer);
+            app->setEqSubTab(static_cast<int>(spatial::EqSubTab::Headphone));
         }
     }
-    if (cliSmokeTest && !cliSmokeHp.empty()) app.smokeSelectHeadphoneByQuery(cliSmokeHp);
-    if (cliSmokeOpenPopup) app.smokeRequestOpenHpPopup();
-    if (cliSmokeTest && cliSmokeEarWizard >= 0) app.smokeOpenEarWizard(cliSmokeEarWizard);
+    if (cliSmokeTest && !cliSmokeHp.empty()) app->smokeSelectHeadphoneByQuery(cliSmokeHp);
+    if (cliSmokeOpenPopup) app->smokeRequestOpenHpPopup();
+    if (cliSmokeTest && cliSmokeEarWizard >= 0) app->smokeOpenEarWizard(cliSmokeEarWizard);
 
-    if (!cliSmokeTest && (cliMinimized || app.startMinimized())) {
+    if (!cliSmokeTest && (cliMinimized || app->startMinimized())) {
         ShowWindow(hwnd, SW_HIDE);
         g_windowVisible = false;
     } else {
@@ -434,30 +575,79 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
     QueryPerformanceFrequency(&qpcFreq);
     QueryPerformanceCounter(&lastPresentQpc);
 
+    // 3-tier smart frame pacing state:
+    //   Tier 1: smooth VSync (input/animations/active radar/workshop/hearing test)
+    //   Tier 2: 100..120 ms polling (text caret blink, focused Advanced telemetry, silent Soundstage onset)
+    //   Tier 3: true 0-FPS idle sleep (200 ms MsgWait skipping ImGui/D3D11 completely!)
+    int settleFrames = 6;
+    bool idleGateActive = false;
+    bool skippedIdleFrames = false;
+    bool lastRenderedValid = false;
+    spatial::UiFrameFingerprint lastRenderedFp{};
+    ULONGLONG lastRenderTickMs = startTick;
+
     bool done = false;
     while (!done) {
         MSG msg;
         if (!g_windowVisible) {
+            skippedIdleFrames = true;
             BOOL r = GetMessageW(&msg, nullptr, 0, 0);
             if (r <= 0) break;
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
-            app.tickPeriodic(false);
+            app->tickPeriodic(false);
             continue;
         }
 
         while (PeekMessageW(&msg, nullptr, 0U, 0U, PM_REMOVE)) {
+            if (shouldArmSettleFrames(msg.message)) {
+                settleFrames = std::max(settleFrames, 4);
+            }
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
             if (msg.message == WM_QUIT) done = true;
         }
         if (done) break;
 
-        app.tickPeriodic(true);
+        if (g_justBecameVisible) {
+            g_justBecameVisible = false;
+            settleFrames = std::max(settleFrames, 4);
+        }
+
+        app->tickPeriodic(true);
 
         if (cliSmokeTest && (GetTickCount64() - startTick) > 2600) {
-            app.requestExit();
+            app->requestExit();
             PostMessageW(hwnd, WM_CLOSE, 0, 0);
+        }
+
+        // True 0-FPS Idle Gate: when static and no input/state/motion change occurred, skip ImGui & D3D11!
+        if (!cliSmokeTest && idleGateActive) {
+            const bool isFocused = (GetForegroundWindow() == hwnd);
+            const ULONGLONG nowMs = GetTickCount64();
+            const bool wantCaretPoll = isFocused && io.WantTextInput;
+            const bool wantAdvPoll   = isFocused && (app->activePage() == spatial::AppPage::Advanced);
+            const DWORD periodicRenderMs = wantCaretPoll ? 120u : (wantAdvPoll ? 100u : 0u);
+            const bool periodicRenderDue = (periodicRenderMs > 0u) && ((nowMs - lastRenderTickMs) >= periodicRenderMs);
+            const spatial::UiFrameFingerprint curFp = app->computeUiFrameFingerprint();
+            const bool fpChanged = !lastRenderedValid || !(curFp == lastRenderedFp);
+            const bool needRender = (settleFrames > 0) ||
+                                    (g_resizeWidth != 0 && g_resizeHeight != 0) ||
+                                    fpChanged ||
+                                    app->hasActiveVisualMotion() ||
+                                    periodicRenderDue;
+            if (!needRender) {
+                skippedIdleFrames = true;
+                DWORD waitMs = 200u;
+                if (wantAdvPoll || app->activePage() == spatial::AppPage::Soundstage) waitMs = 100u;
+                else if (wantCaretPoll) waitMs = 120u;
+                MsgWaitForMultipleObjectsEx(0, nullptr, waitMs, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                continue;
+            }
+            if (fpChanged && settleFrames < 2) {
+                settleFrames = 2;
+            }
+            idleGateActive = false;
         }
 
         if (g_resizeWidth != 0 && g_resizeHeight != 0) {
@@ -469,6 +659,15 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
 
         ImGui_ImplDX11_NewFrame();
         ImGui_ImplWin32_NewFrame();
+
+        // Clamp io.DeltaTime right after ImGui_ImplWin32_NewFrame so waking from a 0-FPS idle gap
+        // NEVER teleports toggle slides, tooltip fades, or hover timers!
+        if (skippedIdleFrames) {
+            io.DeltaTime = 1.0f / 60.0f;
+            skippedIdleFrames = false;
+        } else {
+            io.DeltaTime = std::clamp(io.DeltaTime, 1.0f / 1000.0f, 0.05f);
+        }
 
         // Guard against OS-swallowed WM_KEYUP (e.g. Alt+Tab / Win+Tab / elevated overlays leaving
         // ImGuiKey_Tab or ImGuiMod_* stuck down -> 20 Hz InputText ping-pong!).
@@ -506,9 +705,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
             g_needKeyboardResync = false;
         }
 
+        spatial::ui::BeginWidgetAnimFrame();
         ImGui::NewFrame();
 
-        app.renderUi(io.DisplaySize.x, io.DisplaySize.y);
+        app->renderUi(io.DisplaySize.x, io.DisplaySize.y);
 
         ImGui::Render();
         const float clearCol[4] = { 0.043f, 0.051f, 0.082f, 1.0f };
@@ -566,21 +766,21 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
                 }
                 backBuf->Release();
             }
-            app.requestExit();
+            app->requestExit();
             PostMessageW(hwnd, WM_CLOSE, 0, 0);
         }
 
-        if (!cliSmokeTest) {
-            const ULONGLONG nowTick = GetTickCount64();
-            if (nowTick - lastHzCheckTick >= 2000) {
-                cachedSyncInterval = queryMonitorSyncInterval(hwnd);
-                lastHzCheckTick = nowTick;
-            }
+        const ULONGLONG nowTick = GetTickCount64();
+        if (!cliSmokeTest && (nowTick - lastHzCheckTick >= 2000)) {
+            cachedSyncInterval = queryMonitorSyncInterval(hwnd);
+            lastHzCheckTick = nowTick;
         }
 
-        const bool isFocused = (GetForegroundWindow() == hwnd);
-        const bool keepSmooth = isFocused || app.needsSmoothRefresh();
         const HRESULT presentHr = g_pSwapChain->Present(cachedSyncInterval, 0);
+        lastRenderedFp = app->computeUiFrameFingerprint();
+        lastRenderedValid = true;
+        lastRenderTickMs = nowTick;
+        if (settleFrames > 0) --settleFrames;
 
         LARGE_INTEGER nowQpc{};
         QueryPerformanceCounter(&nowQpc);
@@ -590,23 +790,56 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
             : 16.0;
         lastPresentQpc = nowQpc;
 
-        if (presentHr == DXGI_STATUS_OCCLUDED) {
-            // Window completely hidden behind fullscreen app or locked desktop -> ultra-low power
-            MsgWaitForMultipleObjectsEx(0, nullptr, 50, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
-        } else if (!cliSmokeTest && !keepSmooth) {
-            // Unfocused on static pages (Settings/Apps/Advanced/EQ) -> gentle low-power throttle,
-            // waking immediately on mouse/keyboard interaction while visible Soundstage/Workshop radar stays smooth!
-            MsgWaitForMultipleObjectsEx(0, nullptr, 30, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
-        } else if (!cliSmokeTest && frameMs < 4.0) {
-            // Safety guard ONLY if GPU driver globally forces VSync OFF (prevents 1000+ FPS runaway spin!)
-            MsgWaitForMultipleObjectsEx(0, nullptr, 10, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        if (!cliSmokeTest) {
+            const bool isFocused = (GetForegroundWindow() == hwnd);
+            ImGuiContext* g = ImGui::GetCurrentContext();
+            const bool dimTransitioning = g && (g->DimBgRatio > 0.0f && g->DimBgRatio < 1.0f);
+            const bool wheelMomentum    = g && (g->WheelingWindowReleaseTimer > 0.0f);
+            const bool hoverCountdown   = g && (g->HoverItemDelayId != 0) &&
+                                          !spatial::ui::WasTooltipRenderedThisFrame() &&
+                                          (g->HoverItemDelayTimer < (g->Style.HoverDelayNormal + 0.08f));
+            const bool draggingItem     = ImGui::IsAnyItemActive() && !io.WantTextInput;
+            const bool tier1Smooth      = (settleFrames > 0) ||
+                                          spatial::ui::HasActiveWidgetAnimations() ||
+                                          ImGui::IsAnyMouseDown() ||
+                                          draggingItem ||
+                                          dimTransitioning ||
+                                          wheelMomentum ||
+                                          hoverCountdown ||
+                                          app->hasActiveVisualMotion();
+
+            if (presentHr == DXGI_STATUS_OCCLUDED) {
+                // Window completely hidden behind fullscreen app or locked desktop -> ultra-low power
+                idleGateActive = !app->isHearingTestActive();
+                MsgWaitForMultipleObjectsEx(0, nullptr, 50, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            } else if (tier1Smooth) {
+                idleGateActive = false;
+                if (!isFocused && !app->isHearingTestActive()) {
+                    // Unfocused active motion (e.g., visible Soundstage/Workshop radar) -> gentle ~30 FPS cap
+                    MsgWaitForMultipleObjectsEx(0, nullptr, 30, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                } else if (frameMs < 4.0) {
+                    // Safety guard ONLY if GPU driver globally forces VSync OFF (prevents 1000+ FPS runaway spin!)
+                    MsgWaitForMultipleObjectsEx(0, nullptr, 10, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                }
+            } else {
+                // Static UI frame settled -> engage 0-FPS Idle Gate & wait for input/timer/worker wakeup!
+                idleGateActive = true;
+                DWORD waitMs = 200u;
+                if (isFocused && io.WantTextInput) {
+                    waitMs = 120u;
+                } else if ((isFocused && app->activePage() == spatial::AppPage::Advanced) ||
+                           app->activePage() == spatial::AppPage::Soundstage) {
+                    waitMs = 100u;
+                }
+                MsgWaitForMultipleObjectsEx(0, nullptr, waitMs, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            }
         }
     }
 
     KillTimer(hwnd, 1);
     // CRITICAL SHUTDOWN ORDER: Detach tray icon + OSD + destroy HWND FIRST so Windows
     // explorer.exe taskbar can NEVER send synchronous messages while audio threads stop!
-    app.detachShellUi();
+    app->detachShellUi();
     g_app = nullptr;
 
     ImGui_ImplDX11_Shutdown();
@@ -619,7 +852,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
     if (appIcon) DestroyIcon(appIcon);
 
     // Now safely stop MTA control worker, restore Global Mode default device, stop WASAPI & watchdog!
-    app.shutdown();
+    app->shutdown();
+    app.reset();
     RoUninitialize();
     if (hSingleMutex) CloseHandle(hSingleMutex);
     return 0;

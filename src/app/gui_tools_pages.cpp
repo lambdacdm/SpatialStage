@@ -826,7 +826,7 @@ void SpatialStageApp::renderPageSettings(float width, float height) {
     const float cardPadX = dp(compactSet ? 16.0f : 20.0f);
     const float cardPadY = dp(compactSet ? 12.0f : 18.0f);
 
-    auto beginGlassCard = [&](const char* id, ImVec2 pos, ImVec2 sz) {
+    auto beginGlassCard = [&](const char* id, ImVec2 pos, ImVec2 sz, ImGuiWindowFlags extraFlags = 0) {
         ImGui::SetCursorPos(pos);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(cardPadX, cardPadY));
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(dp(8.0f), dp(compactSet ? 4.0f : 8.0f)));
@@ -834,7 +834,7 @@ void SpatialStageApp::renderPageSettings(float width, float height) {
         ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(1.0f, 1.0f, 1.0f, 0.15f));
         ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 1.0f);
         ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, dp(12.0f));
-        ImGui::BeginChild(id, sz, ImGuiChildFlags_Borders);
+        ImGui::BeginChild(id, sz, ImGuiChildFlags_Borders, extraFlags);
     };
     auto endGlassCard = []() {
         ImGui::EndChild();
@@ -842,10 +842,13 @@ void SpatialStageApp::renderPageSettings(float width, float height) {
         ImGui::PopStyleColor(2);
     };
 
-    // ---- LEFT CARD: 常规与快捷键设置 ----
-    beginGlassCard("##set_left_card", ImVec2(padX, colY), ImVec2(leftW, availH));
+    // ---- LEFT CARD: 常规与快捷键设置 (strictly zero-scrollbar across 1020x670..4K!) ----
+    beginGlassCard("##set_left_card", ImVec2(padX, colY), ImVec2(leftW, availH),
+                   ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     {
+        const float topPadL = ImGui::GetCursorPosY();
         const float lw = ImGui::GetContentRegionAvail().x;
+        const float cardInnerH = ImGui::GetContentRegionAvail().y;
         ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, compactSet ? typo::kCardTitleCompact : typo::kCardTitle);
         ImGui::Text("常规与快捷键");
         ImGui::PopFont();
@@ -930,47 +933,20 @@ void SpatialStageApp::renderPageSettings(float width, float height) {
             changed = true;
         }
 
-        // Compact single-row 7.1 Pinna Hot-Swap Hotkey selector (fits 1020x670 with zero scrollbar!)
-        ImGui::Dummy(ImVec2(0, compactSet ? dp(4) : dp(8)));
-        {
-            const float rowY = ImGui::GetCursorPosY();
-            ImGui::SetCursorPosY(rowY + dp(4.0f));
-            ImGui::TextColored(pinnaHotkeyConflict_ ? ImVec4(1.0f, 0.55f, 0.30f, 1.0f)
-                                                    : ImVec4(0.84f, 0.88f, 0.96f, 1.0f),
-                               "耳模热切");
-            const float phBtnH = dp(compactSet ? 26.0f : 30.0f);
-            const float phSegW = std::min(lw - dp(78.0f), dp(compactSet ? 246.0f : 276.0f));
-            ImGui::SetCursorPos(ImVec2(cardPadX + lw - phSegW, rowY));
-            ImGui::PushFont(fonts_.regular, compactSet ? typo::kAxisTick : typo::kCaption);
-            const char* phLabels[3] = { "关闭", "Win+Alt+H", "Win+Alt+P" };
-            int phIdx = !config_.pinnaHotkeyEnabled ? 0 : (config_.pinnaHotkeyVk == 'P' ? 2 : 1);
-            if (DolbySegmented("##set_pinna_hk", phLabels, 3, &phIdx, phSegW, phBtnH, dpiScale_)) {
-                if (phIdx == 0) {
-                    config_.pinnaHotkeyEnabled = false;
-                } else {
-                    config_.pinnaHotkeyEnabled = true;
-                    config_.pinnaHotkeyModifiers = MOD_WIN | MOD_ALT;
-                    config_.pinnaHotkeyVk = (phIdx == 2) ? 'P' : 'H';
-                }
-                updatePinnaHotkeyRegistration();
-                changed = true;
-            }
-            ImGui::PopFont();
-            if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-                DolbyTooltip("快捷键循环切换 7.1 耳模", dpiScale_);
-            }
-        }
-
-        ImGui::Dummy(ImVec2(0, compactSet ? dp(4) : dp(7)));
+        ImGui::Dummy(ImVec2(0, compactSet ? dp(8) : dp(12)));
         if (DolbyOutlineButton("测试桌面提示弹窗##set_test_osd", ImVec2(lw, setBtnH), dpiScale_)) {
             osd_.showToast(L"空间环绕声已启用", L"音乐  |  135° 全景空间声场", true);
         }
 
-        ImGui::Dummy(ImVec2(0, compactSet ? dp(4) : dp(8)));
+        // Anchor exit button cleanly near bottom of card with crisp divider (zero scrollbar, balanced height!)
+        const float exitBtnH = dp(compactSet ? 32.0f : 38.0f);
+        const float sepPad = dp(compactSet ? 8.0f : 12.0f);
+        const float minSepY = ImGui::GetCursorPosY() + dp(compactSet ? 6.0f : 10.0f);
+        const float bottomExitY = std::max(minSepY + sepPad, topPadL + cardInnerH - exitBtnH);
+        ImGui::SetCursorPosY(bottomExitY - sepPad);
         ImGui::Separator();
-        ImGui::Dummy(ImVec2(0, compactSet ? dp(4) : dp(8)));
-
-        if (DolbyOutlineButton("完全退出并还原所有音频路由##set_exit", ImVec2(lw, dp(compactSet ? 30.0f : 36.0f)), dpiScale_)) {
+        ImGui::SetCursorPosY(bottomExitY);
+        if (DolbyOutlineButton("完全退出并还原所有音频路由##set_exit", ImVec2(lw, exitBtnH), dpiScale_)) {
             requestExit();
             PostMessageW(hwnd_, WM_CLOSE, 0, 0);
         }

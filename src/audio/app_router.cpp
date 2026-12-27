@@ -80,10 +80,10 @@ std::wstring AppRouter::extractEndpointGuid(const std::wstring& mmDeviceId) {
     return toLowerW(mmDeviceId);
 }
 
-bool AppRouter::setPersistedEndpointRaw(uint32_t pid, const std::wstring* swdRenderIdOrNull) {
-    if (s_policyFaulted.load(std::memory_order_acquire)) return false;
-    ComPtr<IAudioPolicyConfigFactoryVtbl> factory;
-    if (!acquirePolicyFactory(factory)) return false;
+bool setPersistedEndpointWithFactory(IAudioPolicyConfigFactoryVtbl* factory,
+                                     uint32_t pid,
+                                     const std::wstring* swdRenderIdOrNull) {
+    if (!factory || s_policyFaulted.load(std::memory_order_acquire)) return false;
 
     HSTRING hDev = nullptr;
     if (swdRenderIdOrNull && !swdRenderIdOrNull->empty()) {
@@ -93,10 +93,10 @@ bool AppRouter::setPersistedEndpointRaw(uint32_t pid, const std::wstring* swdRen
         }
     }
 
-    const PolicySehResult r1 = sehSetPersistedEndpoint(factory.Get(), pid, eRender, eConsole, hDev);
+    const PolicySehResult r1 = sehSetPersistedEndpoint(factory, pid, eRender, eConsole, hDev);
     PolicySehResult r2{};
     if (!r1.faulted) {
-        r2 = sehSetPersistedEndpoint(factory.Get(), pid, eRender, eMultimedia, hDev);
+        r2 = sehSetPersistedEndpoint(factory, pid, eRender, eMultimedia, hDev);
     }
     if (hDev) WindowsDeleteString(hDev);
     if (r1.faulted || r2.faulted) {
@@ -106,14 +106,14 @@ bool AppRouter::setPersistedEndpointRaw(uint32_t pid, const std::wstring* swdRen
     return SUCCEEDED(r1.hr) && SUCCEEDED(r2.hr);
 }
 
-bool AppRouter::getPersistedEndpointRaw(uint32_t pid, std::wstring& outSwdId) {
+bool getPersistedEndpointWithFactory(IAudioPolicyConfigFactoryVtbl* factory,
+                                     uint32_t pid,
+                                     std::wstring& outSwdId) {
     outSwdId.clear();
-    if (s_policyFaulted.load(std::memory_order_acquire)) return false;
-    ComPtr<IAudioPolicyConfigFactoryVtbl> factory;
-    if (!acquirePolicyFactory(factory)) return false;
+    if (!factory || s_policyFaulted.load(std::memory_order_acquire)) return false;
 
     wchar_t buf[512] = {};
-    const PolicySehResult r = sehGetPersistedEndpoint(factory.Get(), pid, eRender, eMultimedia, buf, 512);
+    const PolicySehResult r = sehGetPersistedEndpoint(factory, pid, eRender, eMultimedia, buf, 512);
     if (r.faulted) {
         s_policyFaulted.store(true, std::memory_order_release);
         return false;
@@ -121,6 +121,21 @@ bool AppRouter::getPersistedEndpointRaw(uint32_t pid, std::wstring& outSwdId) {
     if (FAILED(r.hr)) return false;
     if (buf[0] != L'\0') outSwdId.assign(buf);
     return true;
+}
+
+bool AppRouter::setPersistedEndpointRaw(uint32_t pid, const std::wstring* swdRenderIdOrNull) {
+    if (s_policyFaulted.load(std::memory_order_acquire)) return false;
+    ComPtr<IAudioPolicyConfigFactoryVtbl> factory;
+    if (!acquirePolicyFactory(factory)) return false;
+    return setPersistedEndpointWithFactory(factory.Get(), pid, swdRenderIdOrNull);
+}
+
+bool AppRouter::getPersistedEndpointRaw(uint32_t pid, std::wstring& outSwdId) {
+    outSwdId.clear();
+    if (s_policyFaulted.load(std::memory_order_acquire)) return false;
+    ComPtr<IAudioPolicyConfigFactoryVtbl> factory;
+    if (!acquirePolicyFactory(factory)) return false;
+    return getPersistedEndpointWithFactory(factory.Get(), pid, outSwdId);
 }
 
 int AppRouter::recoverOrphanedRegistryRoutes(const std::vector<std::wstring>& knownVirtualSinkIds) {
@@ -567,10 +582,15 @@ bool AppRouter::initialize(const std::vector<std::wstring>& knownVirtualSinkIds)
             CloseHandle(hMap);
         }
     }
+    initialized_.store(true, std::memory_order_release);
     return ready;
 }
 
 void AppRouter::shutdown() {
+    // Idempotent guard: prevents ~AppRouter() after main()'s RoUninitialize() from touching COM/WAL!
+    if (!initialized_.exchange(false, std::memory_order_acq_rel)) {
+        return;
+    }
     // CRITICAL: ALWAYS pass includePersistent=true on shutdown so NO app or game
     // can EVER stay pinned to a closed virtual sink after SpatialStage exits!
     unrouteAll(true);
@@ -715,16 +735,23 @@ void AppRouter::unrouteAll(bool includePersistent) {
         }
     }
 
-    for (uint32_t pid : toRestore) {
-        setPersistedEndpointRaw(pid, nullptr);
-    }
-    for (const auto& exe : exesToScrub) {
-        // Live sibling/respawned PIDs (e.g. Spotify/Chrome audio subprocesses)
-        for (uint32_t lpid : findLivePidsByExeName(exe)) {
-            setPersistedEndpointRaw(lpid, nullptr);
+    if (!toRestore.empty() || !exesToScrub.empty()) {
+        ComPtr<IAudioPolicyConfigFactoryVtbl> batchFactory;
+        const bool haveFactory = !s_policyFaulted.load(std::memory_order_acquire) &&
+                                 acquirePolicyFactory(batchFactory);
+        for (uint32_t pid : toRestore) {
+            if (haveFactory) setPersistedEndpointWithFactory(batchFactory.Get(), pid, nullptr);
         }
-        // Dead-PID registry cleanup (e.g. Spotify closed before SpatialStage exited!)
-        scrubRegistryRoutesForExe(exe, sinksCopy);
+        for (const auto& exe : exesToScrub) {
+            // Live sibling/respawned PIDs (e.g. Spotify/Chrome audio subprocesses)
+            if (haveFactory) {
+                for (uint32_t lpid : findLivePidsByExeName(exe)) {
+                    setPersistedEndpointWithFactory(batchFactory.Get(), lpid, nullptr);
+                }
+            }
+            // Dead-PID registry cleanup (e.g. Spotify closed before SpatialStage exited!)
+            scrubRegistryRoutesForExe(exe, sinksCopy);
+        }
     }
 
     {
@@ -750,14 +777,41 @@ void AppRouter::rerouteAllTo(const std::wstring& newSinkEndpointId) {
     }
 }
 
-bool AppRouter::isProcessRoutedTo(uint32_t pid, const std::wstring& sinkEndpointId) const {
-    if (!factoryReady_.load(std::memory_order_acquire) || s_policyFaulted.load(std::memory_order_acquire)) {
+AppRouter::PolicyScope::PolicyScope(const AppRouter& router) : router_(router) {
+    if (!router_.factoryReady_.load(std::memory_order_acquire) ||
+        s_policyFaulted.load(std::memory_order_acquire)) {
+        return;
+    }
+    ComPtr<IAudioPolicyConfigFactoryVtbl> f;
+    if (acquirePolicyFactory(f)) {
+        factory_ = f.Detach();
+    }
+}
+
+AppRouter::PolicyScope::~PolicyScope() {
+    if (factory_) {
+        static_cast<IAudioPolicyConfigFactoryVtbl*>(factory_)->Release();
+        factory_ = nullptr;
+    }
+}
+
+bool AppRouter::PolicyScope::isProcessRoutedTo(uint32_t pid, const std::wstring& sinkEndpointId) const {
+    if (!factory_ || !router_.factoryReady_.load(std::memory_order_acquire) ||
+        s_policyFaulted.load(std::memory_order_acquire)) {
         return false;
     }
     std::wstring current;
-    if (!getPersistedEndpointRaw(pid, current) || current.empty()) return false;
+    if (!getPersistedEndpointWithFactory(static_cast<IAudioPolicyConfigFactoryVtbl*>(factory_), pid, current) ||
+        current.empty()) {
+        return false;
+    }
     const std::wstring targetGuid = extractEndpointGuid(sinkEndpointId);
     return toLowerW(current).find(targetGuid) != std::wstring::npos;
+}
+
+bool AppRouter::isProcessRoutedTo(uint32_t pid, const std::wstring& sinkEndpointId) const {
+    PolicyScope scope(*this);
+    return scope.isProcessRoutedTo(pid, sinkEndpointId);
 }
 
 std::vector<RoutedProcessInfo> AppRouter::listRoutedProcesses() const {

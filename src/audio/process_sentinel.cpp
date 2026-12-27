@@ -9,7 +9,9 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <memory>
 #include <unordered_map>
+#include <unordered_set>
 
 using Microsoft::WRL::ComPtr;
 
@@ -40,7 +42,7 @@ struct CachedGameStore {
     std::mutex mu;
     std::chrono::steady_clock::time_point lastScan{};
     bool valid = false;
-    std::vector<KnownGameEntry> entries;
+    std::shared_ptr<const std::unordered_set<std::wstring>> gameSet;
 };
 
 CachedGameStore& gameStoreCache() {
@@ -237,51 +239,50 @@ AppCategory ProcessSentinel::classifyApp(const std::wstring& exeName, bool inUse
 
 std::vector<KnownGameEntry> ProcessSentinel::discoverInstalledGames() {
     std::vector<KnownGameEntry> games;
+    auto setPtr = std::make_shared<std::unordered_set<std::wstring>>();
     HKEY hRoot = nullptr;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"System\\GameConfigStore\\Children", 0, KEY_READ, &hRoot) != ERROR_SUCCESS) {
-        return games;
-    }
-
-    std::unordered_map<std::wstring, bool> seen;
-    wchar_t subName[256];
-    for (DWORD idx = 0; ; ++idx) {
-        DWORD subLen = 256;
-        if (RegEnumKeyExW(hRoot, idx, subName, &subLen, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) {
-            break;
-        }
-        HKEY hSub = nullptr;
-        if (RegOpenKeyExW(hRoot, subName, 0, KEY_READ, &hSub) != ERROR_SUCCESS) continue;
-
-        wchar_t pathBuf[1024] = {};
-        DWORD pathBytes = sizeof(pathBuf);
-        DWORD type = 0;
-        if (RegQueryValueExW(hSub, L"MatchedExeFullPath", nullptr, &type,
-                             reinterpret_cast<BYTE*>(pathBuf), &pathBytes) == ERROR_SUCCESS &&
-            type == REG_SZ) {
-            std::wstring fullPath(pathBuf);
-            std::wstring exe = basenameOf(fullPath);
-            std::wstring low = toLowerW(exe);
-            // Filter out browsers/media players/launchers accidentally registered in GameConfigStore via Win+G!
-            if (!exe.empty() && !isVoiceExcludedExe(exe) && !isBrowserExe(exe) &&
-                !isMusicPlayerExe(exe) && !isVideoPlayerExe(exe) && !isNonGameHelperExe(exe) && !seen[low]) {
-                seen[low] = true;
-                KnownGameEntry e;
-                e.exeName = exe;
-                e.fullPath = fullPath;
-                games.push_back(std::move(e));
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"System\\GameConfigStore\\Children", 0, KEY_READ, &hRoot) == ERROR_SUCCESS) {
+        wchar_t subName[256];
+        for (DWORD idx = 0; ; ++idx) {
+            DWORD subLen = 256;
+            if (RegEnumKeyExW(hRoot, idx, subName, &subLen, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) {
+                break;
             }
-        }
-        RegCloseKey(hSub);
-    }
-    RegCloseKey(hRoot);
-    std::sort(games.begin(), games.end(), [](const KnownGameEntry& a, const KnownGameEntry& b) {
-        return toLowerW(a.exeName) < toLowerW(b.exeName);
-    });
+            HKEY hSub = nullptr;
+            if (RegOpenKeyExW(hRoot, subName, 0, KEY_READ, &hSub) != ERROR_SUCCESS) continue;
 
+            wchar_t pathBuf[1024] = {};
+            DWORD pathBytes = sizeof(pathBuf);
+            DWORD type = 0;
+            if (RegQueryValueExW(hSub, L"MatchedExeFullPath", nullptr, &type,
+                                 reinterpret_cast<BYTE*>(pathBuf), &pathBytes) == ERROR_SUCCESS &&
+                type == REG_SZ) {
+                std::wstring fullPath(pathBuf);
+                std::wstring exe = basenameOf(fullPath);
+                std::wstring low = toLowerW(exe);
+                // Filter out browsers/media players/launchers accidentally registered in GameConfigStore via Win+G!
+                if (!exe.empty() && !isVoiceExcludedExe(exe) && !isBrowserExe(exe) &&
+                    !isMusicPlayerExe(exe) && !isVideoPlayerExe(exe) && !isNonGameHelperExe(exe) &&
+                    setPtr->insert(low).second) {
+                    KnownGameEntry e;
+                    e.exeName = std::move(exe);
+                    e.fullPath = std::move(fullPath);
+                    games.push_back(std::move(e));
+                }
+            }
+            RegCloseKey(hSub);
+        }
+        RegCloseKey(hRoot);
+        std::sort(games.begin(), games.end(), [](const KnownGameEntry& a, const KnownGameEntry& b) {
+            return toLowerW(a.exeName) < toLowerW(b.exeName);
+        });
+    }
+
+    // Publish TTL cache even when empty/missing so clean PCs don't rescan registry every 2.5 s!
     {
         auto& c = gameStoreCache();
         std::lock_guard<std::mutex> lk(c.mu);
-        c.entries = games;
+        c.gameSet = std::move(setPtr);
         c.lastScan = std::chrono::steady_clock::now();
         c.valid = true;
     }
@@ -293,25 +294,31 @@ std::vector<AudioSessionEntry> ProcessSentinel::enumerateSessions(
     const std::vector<std::wstring>& userGameProfiles) const {
     std::vector<AudioSessionEntry> out;
     const DWORD selfPid = GetCurrentProcessId();
-    auto pidMap = snapshotPidToExeMap();
+    // Lazy OS process snapshot: only invoked if a session fails GetSessionIdentifier()!
+    bool pidMapLoaded = false;
+    std::unordered_map<uint32_t, std::wstring> pidMap;
 
-    // 60s TTL cache avoids full GameConfigStore registry scan on 2.5s background gaming polls!
-    std::vector<KnownGameEntry> knownGames;
+    // 60s TTL cache using immutable shared_ptr<unordered_set> -> 0 copies & 0 hash rebuilds per 2.5s poll!
+    std::shared_ptr<const std::unordered_set<std::wstring>> gameSetPtr;
     {
         auto& c = gameStoreCache();
         std::lock_guard<std::mutex> lk(c.mu);
         const auto now = std::chrono::steady_clock::now();
-        if (c.valid && (now - c.lastScan) < std::chrono::seconds(60)) {
-            knownGames = c.entries;
+        if (c.valid && c.gameSet && (now - c.lastScan) < std::chrono::seconds(60)) {
+            gameSetPtr = c.gameSet;
         }
     }
-    if (knownGames.empty()) {
-        knownGames = discoverInstalledGames();
+    if (!gameSetPtr) {
+        (void)discoverInstalledGames();
+        auto& c = gameStoreCache();
+        std::lock_guard<std::mutex> lk(c.mu);
+        gameSetPtr = c.gameSet;
     }
-    std::unordered_map<std::wstring, bool> gameSet;
-    for (const auto& g : knownGames) gameSet[toLowerW(g.exeName)] = true;
-    std::unordered_map<std::wstring, bool> userGameSet;
-    for (const auto& g : userGameProfiles) userGameSet[toLowerW(g)] = true;
+    std::unordered_set<std::wstring> userGameSet;
+    if (!userGameProfiles.empty()) {
+        userGameSet.reserve(userGameProfiles.size());
+        for (const auto& g : userGameProfiles) userGameSet.insert(toLowerW(g));
+    }
 
     ComPtr<IMMDeviceEnumerator> enumerator;
     if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&enumerator)))) {
@@ -369,6 +376,10 @@ std::vector<AudioSessionEntry> ProcessSentinel::enumerateSessions(
                 CoTaskMemFree(sid);
             }
             if (exeName.empty()) {
+                if (!pidMapLoaded) {
+                    pidMap = snapshotPidToExeMap();
+                    pidMapLoaded = true;
+                }
                 auto it = pidMap.find(pid);
                 if (it != pidMap.end()) exeName = it->second;
             }
@@ -427,8 +438,8 @@ std::vector<AudioSessionEntry> ProcessSentinel::enumerateSessions(
                 continue;
             }
 
-            const bool inUserGames = userGameSet.count(lowExe) > 0;
-            const bool inGameStore = gameSet.count(lowExe) > 0;
+            const bool inUserGames = !userGameSet.empty() && (userGameSet.count(lowExe) > 0);
+            const bool inGameStore = gameSetPtr && (gameSetPtr->count(lowExe) > 0);
             const AppCategory cat = classifyApp(exeName, inUserGames, inGameStore, pathGameHint);
 
             AudioSessionEntry entry;
@@ -460,9 +471,22 @@ std::vector<AudioSessionEntry> ProcessSentinel::enumerateSessions(
 }
 
 std::wstring ProcessSentinel::resolveExeNameForPid(uint32_t pid) {
-    auto pidMap = snapshotPidToExeMap();
-    auto it = pidMap.find(pid);
-    return (it != pidMap.end()) ? it->second : std::wstring{};
+    if (pid == 0) return {};
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return {};
+    std::wstring result;
+    PROCESSENTRY32W pe{};
+    pe.dwSize = sizeof(pe);
+    if (Process32FirstW(snap, &pe)) {
+        do {
+            if (pe.th32ProcessID == pid) {
+                result = pe.szExeFile;
+                break;
+            }
+        } while (Process32NextW(snap, &pe));
+    }
+    CloseHandle(snap);
+    return result;
 }
 
 class SessionNotifyClient final : public IAudioSessionNotification {

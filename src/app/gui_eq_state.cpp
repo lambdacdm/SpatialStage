@@ -1,17 +1,15 @@
 #include "app/gui_app.h"
 
-#include <commdlg.h>
-
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
-#include <fstream>
 #include <string>
 
 #include "app/gui_eq_internal.h"
 #include "app/ui_typography.h"
 #include "app/ui_widgets.h"
+#include "app/win32_shell_utils.h"
 #include "dsp/eq_bank.h"
 #include "imgui.h"
 
@@ -172,6 +170,7 @@ void SpatialStageApp::renderPageEqualizer(float width, float height) {
                 if (gameEqOverlayActive_) {
                     gameEqOverlayActive_ = false;
                     gamePresetResolver_.notifyUserManualEqChange(appMonotonicMs());
+                    gamePresetDirty_ = true;
                 }
                 pushParamsAndSave(true);
             }
@@ -247,10 +246,6 @@ void SpatialStageApp::smokeSelectHeadphoneByQuery(std::string_view query) {
 }
 
 void SpatialStageApp::tickAutoEqOnlineStatus() {
-    if (hpUi_.toastTimerSec > 0.0f) {
-        hpUi_.toastTimerSec = std::max(0.0f, hpUi_.toastTimerSec - ImGui::GetIO().DeltaTime);
-    }
-
     const AutoEqNetStatus st = autoEqStore_.pollNetStatus();
     const bool stateChanged = (st.state != hpUi_.lastNetStatus.state ||
                                st.message != hpUi_.lastNetStatus.message ||
@@ -325,6 +320,7 @@ void SpatialStageApp::applySceneFlavorPreset(EqPresetId id, bool fromUserClick, 
     if (fromUserClick) {
         gameEqOverlayActive_ = false;
         gamePresetResolver_.notifyUserManualEqChange(appMonotonicMs());
+        gamePresetDirty_ = true;
     }
 
     auto& sp = activeSceneProfileMut();
@@ -426,6 +422,7 @@ void SpatialStageApp::applyUserEqSlot(int slotIdx) {
 
     gameEqOverlayActive_ = false;
     gamePresetResolver_.notifyUserManualEqChange(appMonotonicMs());
+    gamePresetDirty_ = true;
     config_.params.flavorPeqCount = std::clamp(slot.bandCount, 0, kMaxCustomPeqBands);
     config_.params.flavorUserPreampDb = slot.userPreampDb;
     for (int i = 0; i < kMaxCustomPeqBands; ++i) {
@@ -481,6 +478,7 @@ void SpatialStageApp::seedStarterTenBandEq(bool resetPreamp, bool saveToDisk) {
     if (gameEqOverlayActive_) {
         gameEqOverlayActive_ = false;
         gamePresetResolver_.notifyUserManualEqChange(appMonotonicMs());
+        gamePresetDirty_ = true;
     }
 
     config_.params.flavorPeqCount = kNumGraphicEqBands;
@@ -658,6 +656,7 @@ bool SpatialStageApp::applyCustomHpCalText(std::string_view text, const std::str
         // Imported directly on 均衡 Pro-Q canvas -> Stage-B Flavor EQ (strictly orthogonal to Headphone AutoEq!)
         gameEqOverlayActive_ = false;
         gamePresetResolver_.notifyUserManualEqChange(appMonotonicMs());
+        gamePresetDirty_ = true;
         config_.params.flavorPeqCount = importedCount;
         for (int i = 0; i < kMaxCustomPeqBands; ++i) {
             PeqBandSpec b = (i < importedCount) ? imported[static_cast<size_t>(i)] : PeqBandSpec{};
@@ -684,41 +683,24 @@ bool SpatialStageApp::applyCustomHpCalText(std::string_view text, const std::str
 }
 
 bool SpatialStageApp::openHpCalFileDialog(bool asHeadphonePreset) {
-    std::wstring fileBuf(4096, L'\0');
-    OPENFILENAMEW ofn{};
-    ofn.lStructSize = sizeof(ofn);
-    ofn.hwndOwner = hwnd_;
-    ofn.lpstrFilter = L"EQ 配置文件 (*.txt)\0*.txt\0所有文件 (*.*)\0*.*\0";
-    ofn.lpstrFile = fileBuf.data();
-    ofn.nMaxFile = static_cast<DWORD>(fileBuf.size());
-    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
-    if (!GetOpenFileNameW(&ofn)) return false;
+    const auto picked = shell_utils::showOpenFileDialog({
+        hwnd_,
+        nullptr,
+        { { L"EQ 配置文件 (*.txt)", L"*.txt" }, { L"所有文件 (*.*)", L"*.*" } }
+    });
+    if (!picked) return false;
 
-    const std::filesystem::path fpath(fileBuf.c_str());
-    std::error_code ec;
-    if (!std::filesystem::is_regular_file(fpath, ec)) {
-        setHpCalToast("无法打开所选文件", kColAmber);
-        return false;
-    }
-    const auto fsize = std::filesystem::file_size(fpath, ec);
-    if (ec || fsize == 0 || fsize > kMaxImportTextBytes) {
+    const std::filesystem::path fpath(*picked);
+    std::string content;
+    const auto st = shell_utils::readTextFileBounded(fpath, kMaxImportTextBytes, content);
+    if (st == shell_utils::TextReadStatus::TooLarge || st == shell_utils::TextReadStatus::Empty) {
         setHpCalToast("文件为空或超过 256 KB 上限，请确认是有效的 EQ 文本文件", kColAmber);
         return false;
     }
-
-    std::ifstream ifs(fpath, std::ios::binary);
-    if (!ifs) {
-        setHpCalToast("读取文件失败", kColAmber);
+    if (st != shell_utils::TextReadStatus::Ok) {
+        setHpCalToast("无法打开所选文件", kColAmber);
         return false;
     }
-    std::string content(static_cast<size_t>(fsize), '\0');
-    ifs.read(content.data(), static_cast<std::streamsize>(content.size()));
-    const auto got = ifs.gcount();
-    if (got <= 0) {
-        setHpCalToast("读取文件失败", kColAmber);
-        return false;
-    }
-    content.resize(static_cast<size_t>(got));
 
     const std::string label = AudioDeviceManager::wideToUtf8(fpath.stem().wstring());
     return applyCustomHpCalText(content, label, asHeadphonePreset);

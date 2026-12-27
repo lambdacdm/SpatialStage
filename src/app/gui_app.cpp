@@ -191,6 +191,8 @@ bool SpatialStageApp::initialize(HWND hwnd, HINSTANCE hInst, float dpiScale,
 
     lastSessionPoll_ = std::chrono::steady_clock::now();
     lastConfigSave_ = lastSessionPoll_;
+    lastToastTick_ = lastSessionPoll_;
+    lastTelTick_ = lastSessionPoll_;
     return true;
 }
 
@@ -238,8 +240,14 @@ void SpatialStageApp::postControlTask(std::function<void()> task) {
 
 void SpatialStageApp::enqueueOsdFromWorker(const std::wstring& title, const std::wstring& subtitle, bool active) {
     if (!wOsdEnabled_) return;
-    std::lock_guard<std::mutex> lk(osdMu_);
-    pendingOsds_.push_back({title, subtitle, active});
+    {
+        std::lock_guard<std::mutex> lk(osdMu_);
+        pendingOsds_.push_back({title, subtitle, active});
+    }
+    if (hwnd_ && !smokeTestMode_ && !shellDetached_ &&
+        !uiWakePosted_.exchange(true, std::memory_order_acq_rel)) {
+        PostMessageW(hwnd_, WM_SPATIAL_UI_WAKE, 0, 0);
+    }
 }
 
 void SpatialStageApp::publishSnapshotFromWorker() {
@@ -261,6 +269,10 @@ void SpatialStageApp::publishSnapshotFromWorker() {
         sharedSnap_.statusToastMsg = wStatusToastMsg_;
     }
     snapVersion_.fetch_add(1, std::memory_order_release);
+    if (hwnd_ && !smokeTestMode_ && !shellDetached_ &&
+        !uiWakePosted_.exchange(true, std::memory_order_acq_rel)) {
+        PostMessageW(hwnd_, WM_SPATIAL_UI_WAKE, 0, 0);
+    }
 }
 
 // =============================================================================
@@ -520,17 +532,22 @@ void SpatialStageApp::workerRefreshEndpoints(bool restartBridgeIfChanged, bool p
 
 void SpatialStageApp::workerRefreshSessions() {
     wSessions_ = sentinel_.enumerateSessions(wActiveVirtualId_, wGameProfiles71_);
-    for (auto& s : wSessions_) {
-        bool anyPersisted = false;
-        if (!wGlobalModeRunning_ && !wActiveVirtualId_.empty()) {
+    if (!wGlobalModeRunning_ && !wActiveVirtualId_.empty()) {
+        AppRouter::PolicyScope policyScope(router_);
+        for (auto& s : wSessions_) {
+            bool anyPersisted = false;
             for (uint32_t pid : s.allPids) {
                 if (router_.isProcessRoutedTo(pid, wActiveVirtualId_)) {
                     anyPersisted = true;
                     break;
                 }
             }
+            s.isRoutedToVirtual = anyPersisted;
         }
-        s.isRoutedToVirtual = anyPersisted;
+    } else {
+        for (auto& s : wSessions_) {
+            s.isRoutedToVirtual = false;
+        }
     }
     sessionPollQueued_.store(false, std::memory_order_release);
     publishSnapshotFromWorker();
@@ -538,6 +555,7 @@ void SpatialStageApp::workerRefreshSessions() {
 
 void SpatialStageApp::workerPinExcludedAppsForGlobalMode() {
     if (!wGlobalModeRunning_ || wActivePhysicalId_.empty()) return;
+    AppRouter::PolicyScope policyScope(router_);
     for (const auto& s : wSessions_) {
         if (s.isVoiceExcluded) {
             router_.routeProcessGroup(s.allPids, s.exeName, wActivePhysicalId_, false);
@@ -547,12 +565,15 @@ void SpatialStageApp::workerPinExcludedAppsForGlobalMode() {
 
 void SpatialStageApp::workerAutoRouteMatchingSessions() {
     if (wActiveVirtualId_.empty() || wGlobalModeRunning_) return;
-    for (const auto& s : wSessions_) {
-        if (s.isVoiceExcluded || s.isRoutedToVirtual) continue;
-        const bool isAutoApp = containsW(wAutoRouteApps_, s.exeName);
-        const bool isGame71  = containsW(wGameProfiles71_, s.exeName);
-        if (isAutoApp || isGame71) {
-            router_.routeProcessGroup(s.allPids, s.exeName, wActiveVirtualId_, isGame71);
+    {
+        AppRouter::PolicyScope policyScope(router_);
+        for (const auto& s : wSessions_) {
+            if (s.isVoiceExcluded || s.isRoutedToVirtual) continue;
+            const bool isAutoApp = containsW(wAutoRouteApps_, s.exeName);
+            const bool isGame71  = containsW(wGameProfiles71_, s.exeName);
+            if (isAutoApp || isGame71) {
+                router_.routeProcessGroup(s.allPids, s.exeName, wActiveVirtualId_, isGame71);
+            }
         }
     }
     workerRefreshSessions();
@@ -843,6 +864,7 @@ void SpatialStageApp::commitPendingFlavorPreampEdit() {
             if (gameEqOverlayActive_) {
                 gameEqOverlayActive_ = false;
                 gamePresetResolver_.notifyUserManualEqChange(appMonotonicMs());
+                gamePresetDirty_ = true;
             }
             pushParamsAndSave(true);
         }
@@ -905,6 +927,7 @@ void SpatialStageApp::selectScene(SceneSlot slot, bool isManual, bool showOsd) {
         } else {
             gamePresetResolver_.notifyUserManualSceneChange(appMonotonicMs());
         }
+        gamePresetDirty_ = true;
         gameOverlayEngaged_ = false;
     }
 
@@ -1108,6 +1131,7 @@ void SpatialStageApp::applyBridgeLatencyProfile(BridgeLatencyProfile profile, bo
     if (isManual) {
         config_.bridgeLatencyProfile = profile;
         gamePresetResolver_.notifyUserManualLatencyChange(appMonotonicMs());
+        gamePresetDirty_ = true;
         if (!smokeTestMode_) {
             configDirty_ = true;
             if (saveToDisk) {
@@ -1133,28 +1157,52 @@ void SpatialStageApp::upsertGamePresetRuleUi(const GamePresetRule& rule) {
 
     gamePresetResolver_.upsertRule(clean);
     gamePresetResolver_.notifyRuleUpdated(clean.exeKey, appMonotonicMs());
+    gamePresetDirty_ = true;
     if (!smokeTestMode_) configDirty_ = true;
 }
 
 void SpatialStageApp::updateGamePresetStateMachine() {
     if (smokeTestMode_ || !uiSnap_.audioInitialized) return;
 
+    const int64_t nowMs = appMonotonicMs();
+    const BridgeLatencyProfile curLat = bridge_.latencyProfile();
+    const SceneSlot curSlot = activeSceneSlot();
+    const GamePresetTickKey key{
+        lastReadSnapVersion_,
+        uiIsGreenMode_,
+        config_.params.outputTarget,
+        config_.gameAutoPresetEnabled,
+        curSlot,
+        curLat,
+        config_.params.workshopEnabled,
+        gameEqOverlayActive_
+    };
+    const bool activeTimers = gamePresetResolver_.isEngaged() || lastGameDecision_.needsBackgroundSessionPoll;
+    const bool timerDue = activeTimers && ((nowMs - lastGameTickMs_) >= 200);
+    if (gamePresetTickedOnce_ && !gamePresetDirty_ && (key == lastGameTickKey_) && !timerDue) {
+        return;
+    }
+    gamePresetTickedOnce_ = true;
+    gamePresetDirty_ = false;
+    lastGameTickKey_ = key;
+    lastGameTickMs_ = nowMs;
+
     const bool isHt = (config_.params.outputTarget != OutputTarget::Headphones);
 
     GameResolverInput in{};
-    in.sessions = uiSnap_.sessions;
+    in.sessionsPtr = &uiSnap_.sessions;
     in.virtualEndpointId = uiSnap_.activeVirtualId;
     in.physicalEndpointId = uiSnap_.activePhysicalId;
     in.globalModeRunning = uiSnap_.globalModeRunning;
     in.isNativeSurround = uiIsGreenMode_;
     in.isHomeTheater = isHt;
     in.autoPresetMasterEnabled = config_.gameAutoPresetEnabled;
-    in.currentSceneSlot = static_cast<int>(activeSceneSlot());
-    in.currentBridgeLatency = bridge_.latencyProfile();
+    in.currentSceneSlot = static_cast<int>(curSlot);
+    in.currentBridgeLatency = curLat;
     in.currentWorkshopEnabled = config_.params.workshopEnabled;
 
     const bool wasEngaged = lastGameDecision_.isEngaged;
-    const GameResolverDecision dec = gamePresetResolver_.tick(in, appMonotonicMs());
+    const GameResolverDecision dec = gamePresetResolver_.tick(in, nowMs);
     if (!wasEngaged && dec.isEngaged) {
         gameEngagedPlaneWasGreen_ = uiIsGreenMode_;
     }
@@ -1324,11 +1372,28 @@ void SpatialStageApp::onTrayCommand(UINT cmd) {
 
 // Runs on STA GUI thread (visible AND minimized to tray): ZERO blocking COM calls!
 void SpatialStageApp::tickPeriodic(bool windowVisible) {
+    uiWakePosted_.store(false, std::memory_order_release);
+
     const uint64_t ver = snapVersion_.load(std::memory_order_acquire);
     if (ver != lastReadSnapVersion_) {
         std::lock_guard<std::mutex> lk(snapMu_);
         uiSnap_ = sharedSnap_;
         lastReadSnapVersion_ = ver;
+    }
+
+    // Tick transient UI toasts using real monotonic wall clock (immune to 0-FPS idle frame skips!)
+    const auto nowWall = std::chrono::steady_clock::now();
+    const float wallDt = std::clamp(
+        std::chrono::duration<float>(nowWall - lastToastTick_).count(), 0.0f, 1.0f);
+    lastToastTick_ = nowWall;
+    if (hpUi_.toastTimerSec > 0.0f) {
+        hpUi_.toastTimerSec = std::max(0.0f, hpUi_.toastTimerSec - wallDt);
+    }
+    if (earUi_.toastTimerSec > 0.0f) {
+        earUi_.toastTimerSec = std::max(0.0f, earUi_.toastTimerSec - wallDt);
+    }
+    if (wsUi_.toastTimerSec > 0.0f) {
+        wsUi_.toastTimerSec = std::max(0.0f, wsUi_.toastTimerSec - wallDt);
     }
 
     // Apply worker-discovered preference updates back to GUI config cleanly
@@ -1971,12 +2036,66 @@ void SpatialStageApp::renderDevicePickerModal() {
     ImGui::PopStyleVar();
 }
 
+UiFrameFingerprint SpatialStageApp::computeUiFrameFingerprint() const noexcept {
+    const auto& tel = bridge_.telemetry();
+    const auto& m = engine_.meters();
+    UiFrameFingerprint fp{};
+    fp.snapVersion = lastReadSnapVersion_;
+    fp.bridgeState = tel.state.load(std::memory_order_relaxed);
+    fp.captureCh = tel.captureChannels.load(std::memory_order_relaxed);
+    fp.renderCh = tel.renderChannels.load(std::memory_order_relaxed);
+    fp.renderRaw = tel.renderRawMode.load(std::memory_order_relaxed);
+    fp.exclusiveActive = tel.exclusiveActive.load(std::memory_order_relaxed);
+    fp.feedbackTripped = m.feedbackTripped.load(std::memory_order_relaxed);
+    fp.activeNativeSurround = (m.activeNativeSurround.load(std::memory_order_relaxed) != 0);
+    fp.isGreenMode = uiIsGreenMode_;
+    fp.gameOverlayEngaged = gameOverlayEngaged_;
+    fp.gameEqOverlayActive = gameEqOverlayActive_;
+    fp.autoEqNetState = static_cast<int>(hpUi_.lastNetStatus.state);
+    fp.autoEqProfileGen = hpUi_.lastNetStatus.completedProfileGen;
+    fp.autoEqCatalogEpoch = autoEqStore_.catalogEpoch();
+    fp.updateCheckStatus = static_cast<int>(updateChecker_.snapshot().status);
+    fp.hasAnyToast = (hpUi_.toastTimerSec > 0.0f) || (earUi_.toastTimerSec > 0.0f) || (wsUi_.toastTimerSec > 0.0f);
+    fp.openDeviceModal = openDeviceModal_;
+    fp.openEarWizard = earUi_.openWizardRequested || earUi_.wizardOpen;
+    fp.activePage = static_cast<int>(activePage_);
+    fp.activeScene = static_cast<int>(activeSceneSlot());
+    fp.spatialEnabled = config_.params.spatialEnabled;
+    return fp;
+}
+
+bool SpatialStageApp::hasActiveVisualMotion() const noexcept {
+    // Future hook for live 3OA head-tracking yaw/pitch visualization: || headTracker_.isActive()
+    if (isHearingTestActive()) return true;
+    if (activePage_ == AppPage::Soundstage) {
+        const bool missingVirtualSink = uiSnap_.audioInitialized && !uiSnap_.preflight.hasVirtualSink;
+        const bool isWorkshop = !missingVirtualSink &&
+                                (activeSceneSlot() == SceneSlot::Workshop) &&
+                                config_.params.workshopEnabled &&
+                                config_.params.spatialEnabled && !gameOverlayEngaged_;
+        if (isWorkshop) return true;
+        if (earUi_.radarAuditionGlowSec > 0.0f) return true;
+        if (domeHoverAxis_ != DomeDragAxis::None && domeHoverSec_ < 0.12f) return true;
+        if (engine_.meters().outRmsDb.load(std::memory_order_relaxed) > -68.0f) return true;
+        if (telDisp_.outPeakLEma > 0.005f || telDisp_.outPeakREma > 0.005f) return true;
+        for (int s = 0; s < kRadarSectors; ++s) {
+            if (telDisp_.radarEma[s] > 0.005f) return true;
+        }
+    }
+    return false;
+}
+
 // =============================================================================
 // ROOT FRAME RENDER
 // =============================================================================
 void SpatialStageApp::renderUi(float width, float height) {
+    const auto nowTel = std::chrono::steady_clock::now();
+    const float telDt = std::clamp(
+        std::chrono::duration<float>(nowTel - lastTelTick_).count(), 0.001f, 0.25f);
+    lastTelTick_ = nowTel;
+
     const auto& tel = bridge_.telemetry();
-    telDisp_.update(ImGui::GetIO().DeltaTime,
+    telDisp_.update(telDt,
                     tel.totalLatencyMs.load(std::memory_order_relaxed),
                     tel.dspCpuPct.load(std::memory_order_relaxed),
                     tel.drift.ppmOffset.load(std::memory_order_relaxed),
@@ -2045,9 +2164,6 @@ void SpatialStageApp::renderUi(float width, float height) {
         default:                  renderPageSoundstage(mainW, bodyH); break;
     }
 
-    if (earUi_.toastTimerSec > 0.0f) {
-        earUi_.toastTimerSec = std::max(0.0f, earUi_.toastTimerSec - ImGui::GetIO().DeltaTime);
-    }
     if (earUi_.radarAuditionGlowSec > 0.0f) {
         earUi_.radarAuditionGlowSec = std::max(0.0f, earUi_.radarAuditionGlowSec - ImGui::GetIO().DeltaTime);
         if (earUi_.radarAuditionGlowSec <= 0.0f) earUi_.lastRadarAuditionCh = -1;

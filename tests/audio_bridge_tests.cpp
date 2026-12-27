@@ -437,14 +437,23 @@ static void testAutoEqStoreSecurityAndConfigPersistence() {
     std::printf("\n=== AutoEqStore Embedded LZ4 DB, Chinese Search, URL Security & ConfigStore Tests ===\n");
 
     // 1. Embedded Win32 RCDATA database load (<15 ms, >=8000 entries, exact same-rig HD 650!)
+    // Hard check: verify RCDATA resource 401 is genuinely embedded in the PE binary (not disk fallback!).
+    const HRSRC hEmbeddedDb = FindResourceW(nullptr, MAKEINTRESOURCEW(kAutoEqResourceId), MAKEINTRESOURCEW(10));
+    CHECK(hEmbeddedDb != nullptr && SizeofResource(nullptr, hEmbeddedDb) >= 1024u,
+          "AutoEq RCDATA resource #%d is genuinely embedded in PE executable (bytes=%lu)",
+          kAutoEqResourceId, hEmbeddedDb ? SizeofResource(nullptr, hEmbeddedDb) : 0ul);
+
     AutoEqStore store;
     store.setSmokeTestMode(true); // Guarantees ZERO disk cache writes or WinHTTP calls!
     const auto t0 = std::chrono::steady_clock::now();
     const bool loaded = store.ensureLoaded();
     const double loadMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    AutoEqCatalogItem byKeyItem{};
+    const bool foundByKey = store.findByKey("oratory1990|GRAS 43AG-7 over-ear|Sennheiser HD 650", byKeyItem) ||
+                            store.findByKey("oratory1990|over-ear|Sennheiser HD 650", byKeyItem);
     CHECK(loaded && store.totalCount() >= 8000 && store.embeddedCommitSha().size() == 40,
-          "Embedded AutoEq LZ4 RCDATA loaded: ok=%d, count=%d, sha=%.12s, %.2f ms",
-          loaded ? 1 : 0, store.totalCount(), store.embeddedCommitSha().c_str(), loadMs);
+          "Embedded AutoEq LZ4 RCDATA loaded: ok=%d, count=%d, sha=%.12s, %.2f ms (findByKey probe=%d)",
+          loaded ? 1 : 0, store.totalCount(), store.embeddedCommitSha().c_str(), loadMs, foundByKey ? 1 : 0);
 
     // 2. Corrupt LZ4 / CRC32 rejection
     {
@@ -1086,14 +1095,20 @@ static void testGamePresetResolverStateMachine() {
         CHECK(!dOsu.isEngaged, "Rhythm game (osu!.exe) defaults to Off opt-out and never hijacks audio");
 
         // Global Mode (isRoutedToVirtual == false!) with CS2 on virtual sink -> engages FPS + LowLatency (NEVER auto-Exclusive!)
+        // Also verify zero-copy sessionsPtr path produces identical engagement with empty in.sessions!
         in.globalModeRunning = true;
-        in.sessions = { makeSession(200, L"cs2.exe", AppCategory::Game, true, true, false, { kVirt }) };
+        const std::vector<AudioSessionEntry> cs2Sessions = {
+            makeSession(200, L"cs2.exe", AppCategory::Game, true, true, false, { kVirt })
+        };
+        in.sessions.clear();
+        in.sessionsPtr = &cs2Sessions;
         auto d2 = r.tick(in, 3000);
+        in.sessionsPtr = nullptr;
         CHECK(d2.isEngaged && d2.effectiveMode == GamePresetMode::CompetitiveFps &&
               d2.effectiveAcoustic.roomProfile == 1 &&
               d2.effectiveBridgeLatency == BridgeLatencyProfile::LowLatency &&
               d2.acousticChanged && d2.bridgeLatencyChanged && d2.osdEvent == GameOsdEvent::Engaged,
-              "Global Mode CS2 engages CompetitiveFps + LowLatency (never auto-Exclusive!)");
+              "Global Mode CS2 (zero-copy sessionsPtr) engages CompetitiveFps + LowLatency (never auto-Exclusive!)");
     }
 
     // 3. Hard Voice-Exclusive Safety Gate (multi-endpoint inactive Discord + 30s anti-flap cooldown + Per-App block)

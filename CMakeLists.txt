@@ -66,17 +66,40 @@ if(SPATIALSTAGE_INTERNAL_AB_BENCH)
     target_compile_definitions(spatial_dsp PUBLIC SPATIALSTAGE_INTERNAL_AB_BENCH)
 endif()
 
+# Phase 2/3 Windows Audio Bridge + Router + Session Sentinel + Game Preset Engine library
+add_library(spatial_audio STATIC
+    src/audio/audio_device.cpp
+    src/audio/app_router.cpp
+    src/audio/game_preset_engine.cpp
+    src/audio/process_sentinel.cpp
+    src/audio/wasapi_bridge.cpp
+)
+target_include_directories(spatial_audio PUBLIC src)
+target_link_libraries(spatial_audio PUBLIC spatial_dsp ole32 advapi32 runtimeobject avrt shell32 uuid)
+
+# Offline App Core (config persistence + workshop preset library — ZERO WinHTTP/BCrypt/comdlg32/RCDATA!)
+add_library(spatial_app_core STATIC
+    src/app/config_store.cpp
+    src/app/workshop_presets.cpp
+)
+target_include_directories(spatial_app_core PUBLIC src)
+target_link_libraries(spatial_app_core PUBLIC spatial_audio)
+
+# Online App Services (AutoEq store + UpdateChecker — isolated WinHTTP/BCrypt!)
+add_library(spatial_app_net STATIC
+    src/app/autoeq_store.cpp
+    src/app/update_checker.cpp
+)
+target_include_directories(spatial_app_net PUBLIC src)
+target_link_libraries(spatial_app_net PUBLIC spatial_app_core PRIVATE winhttp bcrypt)
+
 # Phase 0 diagnostic probe
 add_executable(wasapi_probe tools/wasapi_probe.cpp)
 target_link_libraries(wasapi_probe PRIVATE ole32 advapi32 runtimeobject avrt)
 
 # Phase 1 verification, calibration, and offline WAV ear-gate bench
-add_executable(dsp_tests
-    tests/dsp_tests.cpp
-    src/app/workshop_presets.cpp
-    src/app/config_store.cpp
-)
-target_link_libraries(dsp_tests PRIVATE spatial_audio)
+add_executable(dsp_tests tests/dsp_tests.cpp)
+target_link_libraries(dsp_tests PRIVATE spatial_app_core)
 
 add_executable(calibrate_modes tools/calibrate_modes.cpp)
 target_link_libraries(calibrate_modes PRIVATE spatial_dsp)
@@ -84,30 +107,18 @@ target_link_libraries(calibrate_modes PRIVATE spatial_dsp)
 add_executable(render_wav_bench tools/render_wav_bench.cpp)
 target_link_libraries(render_wav_bench PRIVATE spatial_dsp)
 
-# Phase 2/3 Windows Audio Bridge + Router + Session Sentinel library
-add_library(spatial_audio STATIC
-    src/audio/audio_device.cpp
-    src/audio/app_router.cpp
-    src/audio/process_sentinel.cpp
-    src/audio/wasapi_bridge.cpp
-)
-target_include_directories(spatial_audio PUBLIC src)
-target_link_libraries(spatial_audio PUBLIC spatial_dsp ole32 advapi32 runtimeobject avrt shell32 uuid)
-
 # Phase 2 Out-of-process crash-proof watchdog (<150 KB, 0% CPU while idle)
 add_executable(spatial_watchdog WIN32 tools/spatial_watchdog.cpp)
 target_include_directories(spatial_watchdog PRIVATE src)
 target_link_libraries(spatial_watchdog PRIVATE ole32 runtimeobject shell32)
 
 # Phase 2/4 Automated drift resampler, Home Theater 7.1, SessionSentinel, AppRouter SEH, UpdateChecker & AutoEqStore test suite
+# NOTE: assets/autoeq_db.rc MUST be attached directly to executables (NEVER a STATIC lib, or MSVC link.exe drops RCDATA 401!)
 add_executable(audio_bridge_tests
     tests/audio_bridge_tests.cpp
-    src/app/update_checker.cpp
-    src/app/autoeq_store.cpp
-    src/app/config_store.cpp
     assets/autoeq_db.rc
 )
-target_link_libraries(audio_bridge_tests PRIVATE spatial_audio winhttp bcrypt)
+target_link_libraries(audio_bridge_tests PRIVATE spatial_app_net)
 
 # Dear ImGui v1.93.2 (Win32 + DX11 backends, dynamic CJK font atlas)
 add_library(imgui_dx11 STATIC
@@ -123,13 +134,10 @@ target_link_libraries(imgui_dx11 PUBLIC d3d11 dxgi dwmapi)
 
 # Phase 2/3/4 Main GUI Application: SpatialStage.exe
 add_executable(SpatialStage WIN32
-    src/app/autoeq_store.cpp
-    src/app/config_store.cpp
+    src/app/win32_shell_utils.cpp
     src/app/osd_window.cpp
     src/app/tray_and_hotkey.cpp
     src/app/ui_widgets.cpp
-    src/app/update_checker.cpp
-    src/app/workshop_presets.cpp
     src/app/gui_radar.cpp
     src/app/gui_soundstage_pages.cpp
     src/app/gui_eq_state.cpp
@@ -145,5 +153,5 @@ add_executable(SpatialStage WIN32
 target_compile_definitions(SpatialStage PRIVATE
     SPATIALSTAGE_VERSION_STR="${PROJECT_VERSION}"
 )
-target_link_libraries(SpatialStage PRIVATE spatial_audio imgui_dx11 gdiplus comdlg32 winhttp bcrypt)
+target_link_libraries(SpatialStage PRIVATE spatial_app_net imgui_dx11 gdiplus comdlg32)
 add_dependencies(SpatialStage spatial_watchdog)

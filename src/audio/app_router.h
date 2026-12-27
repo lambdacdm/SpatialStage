@@ -68,6 +68,21 @@ public:
     // Re-point all currently routed PIDs when user switches virtual sink.
     void rerouteAllTo(const std::wstring& newSinkEndpointId);
 
+    // Stack-only RAII batch scope: acquires IAudioPolicyConfigFactory ONCE for an entire session sweep
+    // and releases it on the exact same thread before returning (zero post-RoUninitialize / apartment risk!).
+    class PolicyScope {
+    public:
+        explicit PolicyScope(const AppRouter& router);
+        ~PolicyScope();
+        PolicyScope(const PolicyScope&) = delete;
+        PolicyScope& operator=(const PolicyScope&) = delete;
+
+        bool isProcessRoutedTo(uint32_t pid, const std::wstring& sinkEndpointId) const;
+    private:
+        const AppRouter& router_;
+        void* factory_ = nullptr;
+    };
+
     // Verify if a PID is currently routed to a given sink via GetPersistedDefaultAudioEndpoint.
     bool isProcessRoutedTo(uint32_t pid, const std::wstring& sinkEndpointId) const;
 
@@ -118,6 +133,7 @@ private:
 
     mutable std::mutex mu_;
     std::atomic<bool> factoryReady_{false};
+    std::atomic<bool> initialized_{false};
     std::atomic<bool> policyDegraded_{false};
     std::string policyDegradedReason_;
     std::vector<std::wstring> knownVirtualSinkIds_;

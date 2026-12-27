@@ -620,6 +620,7 @@ void WasapiBridge::captureThreadMain() {
         UINT32 keepaliveBufFrames = 0;
         bool usingEventKeepalive = false;
         int initEstCapP = 480;
+        int eventKeepaliveMinP = 480;
 
         if (SUCCEEDED(sinkDev->Activate(__uuidof(IAudioClient3), CLSCTX_ALL, nullptr, &keepaliveClient)) && keepaliveClient) {
             WAVEFORMATEX* kaFmt = nullptr;
@@ -640,6 +641,7 @@ void WasapiBridge::captureThreadMain() {
                         hKeepaliveEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
                         if (hKeepaliveEvent && SUCCEEDED(keepaliveClient->SetEventHandle(hKeepaliveEvent))) {
                             usingEventKeepalive = true;
+                            eventKeepaliveMinP = std::clamp(static_cast<int>(minP), 64, 960);
                         } else {
                             hrKa = E_FAIL;
                             if (hKeepaliveEvent) { CloseHandle(hKeepaliveEvent); hKeepaliveEvent = nullptr; }
@@ -749,6 +751,8 @@ void WasapiBridge::captureThreadMain() {
         backoffMs = 250;
         bool needReconnect = false;
         bool seenFirstPacket = false;
+        int64_t lastPullUs = 0;
+        int recentCapFrames = usingEventKeepalive ? eventKeepaliveMinP : initEstCapP;
 
         while (!stopRequested_.load(std::memory_order_acquire) &&
                !captureReconnectRequested_.load(std::memory_order_acquire) &&
@@ -806,7 +810,12 @@ void WasapiBridge::captureThreadMain() {
 
                     LARGE_INTEGER qpcNow{};
                     QueryPerformanceCounter(&qpcNow);
-                    lastCapturePushUs_.store(qpcToMicros(qpcNow, qpf), std::memory_order_release);
+                    const int64_t pushUs = qpcToMicros(qpcNow, qpf);
+                    lastCapturePushUs_.store(pushUs, std::memory_order_release);
+                    lastPullUs = pushUs;
+                    if (numFrames >= 64 && numFrames <= 960) {
+                        recentCapFrames = static_cast<int>(numFrames);
+                    }
                 }
 
                 capService->ReleaseBuffer(numFrames);
@@ -818,12 +827,30 @@ void WasapiBridge::captureThreadMain() {
             if (needReconnect) break;
 
             // Wait strategy:
-            //  - EVENTCALLBACK keepalive active: wake synchronously on virtual-sink mix edge OR 500 us backup timer
+            //  - EVENTCALLBACK keepalive active: 3-handle wait waking on virtual-sink mix edge OR timestamp-based
+            //    remaining-time phase-aware timer (drops 2000 Hz inter-packet spin while preserving <=0.5 ms catch-up
+            //    on render-vs-loopback phase inversion!)
             //  - LowLatency without event keepalive: packet-phase-aware 0.5 ms high-res timer (1.5 ms safety margin)
             //  - Standard: exact original packet-phase-aware 1.5 ms high-res timer (3.0 ms safety margin)
             if (hHiResTimer && stopEvent_) {
                 if (usingEventKeepalive && hKeepaliveEvent) {
-                    if (SetWaitableTimer(hHiResTimer, &due500us, 0, nullptr, nullptr, FALSE)) {
+                    LARGE_INTEGER due = due500us;
+                    if (lastPullUs > 0) {
+                        double elapsedUs = 0.0;
+                        if (packetsPulled == 0) {
+                            LARGE_INTEGER qpcNow{};
+                            QueryPerformanceCounter(&qpcNow);
+                            elapsedUs = static_cast<double>(std::max<int64_t>(0, qpcToMicros(qpcNow, qpf) - lastPullUs));
+                        }
+                        const double expectedPeriodUs =
+                            (1000000.0 * static_cast<double>(recentCapFrames)) / static_cast<double>(kInternalSampleRate);
+                        const double remUs = expectedPeriodUs - elapsedUs;
+                        if (remUs > 1500.0) {
+                            const double sleepUs = std::clamp(remUs - 1000.0, 500.0, 8000.0);
+                            due.QuadPart = -std::max<LONGLONG>(5000LL, static_cast<LONGLONG>(sleepUs * 10.0));
+                        }
+                    }
+                    if (SetWaitableTimer(hHiResTimer, &due, 0, nullptr, nullptr, FALSE)) {
                         HANDLE waits[3] = { static_cast<HANDLE>(stopEvent_), hKeepaliveEvent, hHiResTimer };
                         if (WaitForMultipleObjects(3, waits, FALSE, 20) == WAIT_OBJECT_0) break;
                     } else {
