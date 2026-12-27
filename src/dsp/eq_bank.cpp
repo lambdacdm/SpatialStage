@@ -497,15 +497,22 @@ float EqBank::updateFromHpCalParams(const SpatialParams& params) noexcept {
 }
 
 float EqBank::updateFromHpCalParams(const SpatialParams& params, bool effectiveEnabled, bool snapPreamp) noexcept {
-    const int nClamped = std::clamp(params.hpCalPeqCount, 0, kMaxCustomPeqBands);
-    const float safeUserPre = std::isfinite(params.hpCalUserPreampDb)
-        ? std::clamp(params.hpCalUserPreampDb, -12.0f, 12.0f) : 0.0f;
+    return updateFromPeqSlots(params.hpCalPeq, params.hpCalPeqCount, params.hpCalEqStrength,
+                              params.hpCalUserPreampDb, effectiveEnabled, snapPreamp);
+}
+
+float EqBank::updateFromPeqSlots(const PeqBandSpec* bands, int count, float strengthIn,
+                                 float userPreampDb, bool effectiveEnabled, bool snapPreamp) noexcept {
+    const int nClamped = bands ? std::clamp(count, 0, kMaxCustomPeqBands) : 0;
+    const float safeUserPre = std::isfinite(userPreampDb)
+        ? std::clamp(userPreampDb, -12.0f, 12.0f) : 0.0f;
+    const float safeStr = std::isfinite(strengthIn) ? std::clamp(strengthIn, 0.0f, 1.0f) : 1.0f;
     uint64_t h = fnv1aHash(&effectiveEnabled, sizeof(effectiveEnabled));
-    h = fnv1aHash(&params.hpCalEqStrength, sizeof(params.hpCalEqStrength), h);
+    h = fnv1aHash(&safeStr, sizeof(safeStr), h);
     h = fnv1aHash(&safeUserPre, sizeof(safeUserPre), h);
     h = fnv1aHash(&nClamped, sizeof(nClamped), h);
     for (int i = 0; i < nClamped; ++i) {
-        const auto& b = params.hpCalPeq[i];
+        const auto& b = bands[i];
         h = fnv1aHash(&b.enabled, sizeof(b.enabled), h);
         h = fnv1aHash(&b.type, sizeof(b.type), h);
         h = fnv1aHash(&b.freqHz, sizeof(b.freqHz), h);
@@ -555,7 +562,7 @@ float EqBank::updateFromHpCalParams(const SpatialParams& params, bool effectiveE
         return 0.0f;
     }
 
-    const float strength = std::isfinite(params.hpCalEqStrength) ? std::clamp(params.hpCalEqStrength, 0.0f, 1.0f) : 1.0f;
+    const float strength = safeStr;
     const bool hardSnap = snapPreamp || !wasEnabled;
     // Fixed 1:1 slot mapping [0..kMaxCustomPeqBands-1]: NEVER compact disabled bands or wipe untouched SVFs!
     numActive_ = kMaxCustomPeqBands;
@@ -563,8 +570,8 @@ float EqBank::updateFromHpCalParams(const SpatialParams& params, bool effectiveE
     for (int i = 0; i < kMaxCustomPeqBands; ++i) {
         auto& dst = sections_[static_cast<size_t>(i)];
         const bool prevRun = dst.running;
-        if (i < nClamped && params.hpCalPeq[i].enabled) {
-            const auto& b = params.hpCalPeq[i];
+        if (i < nClamped && bands[i].enabled) {
+            const auto& b = bands[i];
             // Preserve authentic AutoEq / Pro-Q band Q without hidden HF clamping!
             makeSvf(dst, b.type, b.freqHz, b.gainDb * strength, b.q, hardSnap);
             if (!prevRun && dst.running) {
@@ -593,10 +600,18 @@ float EqBank::updateFromHpCalParams(const SpatialParams& params, bool effectiveE
 
 void EqBank::computeHpCalPreampBreakdown(const SpatialParams& params, double sampleRate,
                                          float& outAutoLoudnessDb, float& outTotalPreampDb) noexcept {
+    computePeqSlotsPreampBreakdown(params.hpCalPeq, params.hpCalPeqCount,
+                                   params.hpCalEqStrength, params.hpCalUserPreampDb,
+                                   sampleRate, outAutoLoudnessDb, outTotalPreampDb);
+}
+
+void EqBank::computePeqSlotsPreampBreakdown(const PeqBandSpec* bands, int count,
+                                           float strengthIn, float userPreampDb, double sampleRate,
+                                           float& outAutoLoudnessDb, float& outTotalPreampDb) noexcept {
     const double fs = sanitizeSampleRate(sampleRate);
-    const int nClamped = std::clamp(params.hpCalPeqCount, 0, kMaxCustomPeqBands);
-    const float safeUserPre = std::isfinite(params.hpCalUserPreampDb)
-        ? std::clamp(params.hpCalUserPreampDb, -12.0f, 12.0f) : 0.0f;
+    const int nClamped = bands ? std::clamp(count, 0, kMaxCustomPeqBands) : 0;
+    const float safeUserPre = std::isfinite(userPreampDb)
+        ? std::clamp(userPreampDb, -12.0f, 12.0f) : 0.0f;
 
     if (nClamped == 0 && std::abs(safeUserPre) <= 0.01f) {
         outAutoLoudnessDb = 0.0f;
@@ -604,12 +619,11 @@ void EqBank::computeHpCalPreampBreakdown(const SpatialParams& params, double sam
         return;
     }
 
-    const float strength = std::isfinite(params.hpCalEqStrength)
-        ? std::clamp(params.hpCalEqStrength, 0.0f, 1.0f) : 1.0f;
+    const float strength = std::isfinite(strengthIn) ? std::clamp(strengthIn, 0.0f, 1.0f) : 1.0f;
     SvfCoeffs localSecs[kMaxCustomPeqBands]{};
     bool anyAct = false;
     for (int i = 0; i < nClamped; ++i) {
-        const auto& b = params.hpCalPeq[i];
+        const auto& b = bands[i];
         if (!b.enabled) continue;
         makeSvfStatic(localSecs[i], b.type, b.freqHz, b.gainDb * strength, b.q, fs, /*snap=*/true);
         if (localSecs[i].active) anyAct = true;

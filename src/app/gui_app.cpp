@@ -136,6 +136,18 @@ bool SpatialStageApp::initialize(HWND hwnd, HINSTANCE hInst, float dpiScale,
     engine_.prepare(48000);
     initWorkshopUi();
     initAutoEqUi();
+    if (!config_.pinnaCustomWavPath.empty() && std::filesystem::exists(config_.pinnaCustomWavPath)) {
+        const auto lr = engine_.discreteConvolverMut().loadCustomWavFromPath(config_.pinnaCustomWavPath);
+        if (!lr.ok && config_.params.pinnaProfileId == static_cast<int>(PinnaProfileId::CustomWav)) {
+            config_.params.pinnaProfileId = static_cast<int>(PinnaProfileId::ObrDefault);
+        }
+    } else if (config_.params.pinnaProfileId == static_cast<int>(PinnaProfileId::CustomWav)) {
+        config_.params.pinnaProfileId = static_cast<int>(PinnaProfileId::ObrDefault);
+    }
+    if (config_.params.pinnaProfileId != static_cast<int>(PinnaProfileId::ObrDefault)) {
+        rebuildActivePinnaSlot(false);
+    }
+    syncFlavorUiAfterSceneChange();
     engine_.publishParams(config_.params);
 
     // Seed per-game preset resolver & bridge latency profile from saved config (default Standard = 0 behavior change!)
@@ -162,6 +174,7 @@ bool SpatialStageApp::initialize(HWND hwnd, HINSTANCE hInst, float dpiScale,
         trayHotkey_.updateTrayTooltip(config_.params.spatialEnabled,
                                       AudioDeviceManager::utf8ToWide(ConfigStore::sceneDisplayName(activeSceneSlot())));
         hotkeyConflict_ = !trayHotkey_.registerHotkey(hwnd_, config_.hotkeyModifiers, config_.hotkeyVk);
+        updatePinnaHotkeyRegistration();
 
         // 3. Launch dedicated MTA Control Worker Thread (ALL CoreAudio/WASAPI/WinRT work runs here!)
         controlStop_.store(false, std::memory_order_release);
@@ -184,7 +197,9 @@ bool SpatialStageApp::initialize(HWND hwnd, HINSTANCE hInst, float dpiScale,
 void SpatialStageApp::detachShellUi() {
     if (shellDetached_) return;
     shellDetached_ = true;
+    abortHearingTest();
     trayHotkey_.unregisterHotkey(hwnd_);
+    trayHotkey_.unregisterPinnaHotkey(hwnd_);
     trayHotkey_.destroyTray();
     osd_.destroy();
 }
@@ -192,6 +207,7 @@ void SpatialStageApp::detachShellUi() {
 void SpatialStageApp::shutdown() {
     if (shutdownDone_) return;
     shutdownDone_ = true;
+    abortHearingTest();
     detachShellUi();
     updateChecker_.shutdown();
     autoEqStore_.shutdown();
@@ -672,10 +688,33 @@ bool SpatialStageApp::workerSetGlobalSpatialMode(bool enable, bool showOsd) {
 // =============================================================================
 void SpatialStageApp::applyActiveSceneToParams() noexcept {
     ConfigStore::applySceneProfile(config_.params, activeSceneProfile());
+    if (config_.params.flavorPeqCount <= 0) {
+        config_.params.flavorPeqCount = kNumGraphicEqBands;
+        for (int i = 0; i < kMaxCustomPeqBands; ++i) {
+            config_.params.flavorPeq[i] = (i < kNumGraphicEqBands)
+                ? PeqBandSpec{ true, 0, kGraphicEqFreqs[i], 0.0f, 1.41f }
+                : PeqBandSpec{};
+        }
+        auto& sp = activeSceneProfileMut();
+        sp.flavorPeqCount = kNumGraphicEqBands;
+        for (int i = 0; i < kMaxCustomPeqBands; ++i) sp.flavorPeq[static_cast<size_t>(i)] = config_.params.flavorPeq[i];
+    }
     config_.params.workshopEnabled = (activeSceneSlot() == SceneSlot::Workshop) && !gameOverlayEngaged_;
+    if (!config_.hpCalApplyAllScenes) {
+        ConfigStore::applyHeadphoneConfig(
+            config_, config_.sceneHeadphones[static_cast<size_t>(activeSceneSlot())]);
+    }
 }
 
 void SpatialStageApp::syncActiveParamsToCurrentScene() noexcept {
+    // Always persist headphone calibration to active SceneSlot (or all 5 scenes when "应用于所有声场预设" is ON)
+    if (config_.hpCalApplyAllScenes) {
+        ConfigStore::mirrorLiveHeadphoneToAllScenes(config_);
+    } else {
+        ConfigStore::captureHeadphoneConfig(
+            config_.sceneHeadphones[static_cast<size_t>(activeSceneSlot())], config_);
+    }
+
     // Non-destructive overlay contract (Red Team #3 F3): while a game preset overlay is active,
     // record user tweaks to the per-game memory instead of corrupting global Blue/Green SceneProfiles!
     if (gameOverlayEngaged_ && !lastGameDecision_.sceneOverriddenByUser && !lastGameDecision_.activeGameKey.empty()) {
@@ -693,11 +732,29 @@ void SpatialStageApp::syncActiveParamsToCurrentScene() noexcept {
         gamePresetResolver_.recordGameTweaks(lastGameDecision_.activeGameKey, lastGameDecision_.effectiveMode, cur);
         return;
     }
+    if (gameEqOverlayActive_) {
+        // Preserve active scene's saved flavorEq while a non-destructive game EQ overlay is running
+        const SceneProfile savedFlavor = activeSceneProfile();
+        ConfigStore::captureSceneProfile(activeSceneProfileMut(), config_.params);
+        auto& dst = activeSceneProfileMut();
+        dst.flavorEqEnabled = savedFlavor.flavorEqEnabled;
+        dst.flavorPresetId = savedFlavor.flavorPresetId;
+        dst.flavorManualModified = savedFlavor.flavorManualModified;
+        dst.flavorPeqCount = savedFlavor.flavorPeqCount;
+        dst.flavorUserPreampDb = savedFlavor.flavorUserPreampDb;
+        dst.flavorPeq = savedFlavor.flavorPeq;
+        return;
+    }
     ConfigStore::captureSceneProfile(activeSceneProfileMut(), config_.params);
 }
 
 void SpatialStageApp::pushParamsAndSave(bool saveToDisk) {
     syncActiveParamsToCurrentScene();
+    if (config_.params.pinnaProfileId != static_cast<int>(PinnaProfileId::ObrDefault) &&
+        earUi_.pinnaMetrics.isDryHrir && config_.params.pinnaEarlyRefEnabled &&
+        config_.params.roomProfile != earUi_.lastBuiltPinnaRoom) {
+        rebuildActivePinnaSlot(false);
+    }
     engine_.publishParams(config_.params);
     if (smokeTestMode_) return; // Hard isolation: smoke tests NEVER dirty or overwrite user config.ini!
     configDirty_ = true;
@@ -708,18 +765,91 @@ void SpatialStageApp::pushParamsAndSave(bool saveToDisk) {
     }
 }
 
-void SpatialStageApp::commitPendingPreampEdit() {
-    if (preampInputActive_) {
-        float v = config_.params.hpCalUserPreampDb;
-        if (ui::ParsePreampInputText(hpPreampBuf_, -12.0f, 12.0f, v) &&
-            std::abs(v - config_.params.hpCalUserPreampDb) > 0.01f) {
-            config_.params.hpCalUserPreampDb = v;
+void SpatialStageApp::abortHearingTest() noexcept {
+    engine_.hearingTestMut().stopImmediate();
+    earUi_.auditionPreviewOn = false;
+    earUi_.wizardOpen = false;
+    earUi_.openWizardRequested = false;
+    earUi_.wizardEarInterlude = false;
+    earUi_.wizardInterludeGuardSec = 0.0f;
+    earUi_.wizardBandGuardSec = 0.0f;
+}
+
+void SpatialStageApp::smokeForceGreenMode() noexcept {
+    if (!smokeTestMode_) return;
+    smokeForceGreen_ = true;
+    uiIsGreenMode_ = true;
+    applyActiveSceneToParams();
+    syncFlavorUiAfterSceneChange();
+    syncHeadphoneUiAfterSceneChange();
+    engine_.publishParams(config_.params);
+}
+
+void SpatialStageApp::updatePinnaHotkeyRegistration() {
+    if (smokeTestMode_ || !hwnd_) return;
+    trayHotkey_.unregisterPinnaHotkey(hwnd_);
+    pinnaHotkeyConflict_ = false;
+    if (!config_.pinnaHotkeyEnabled) return;
+    if (config_.pinnaHotkeyModifiers == config_.hotkeyModifiers &&
+        config_.pinnaHotkeyVk == config_.hotkeyVk) {
+        pinnaHotkeyConflict_ = true;
+        return;
+    }
+    pinnaHotkeyConflict_ = !trayHotkey_.registerPinnaHotkey(
+        hwnd_, config_.pinnaHotkeyModifiers, config_.pinnaHotkeyVk);
+}
+
+void SpatialStageApp::cyclePinnaProfileHotkey(bool showOsd) {
+    const bool hasCustom = engine_.discreteConvolver().hasCustomWav();
+    const int count = hasCustom ? 5 : 4;
+    const int cur = std::clamp(config_.params.pinnaProfileId, 0, count - 1);
+    const int next = (cur + 1) % count;
+    const auto nextId = static_cast<PinnaProfileId>(next);
+    applyPinnaSelection(nextId, true, true);
+
+    if (showOsd && config_.osdEnabled) {
+        std::string shortName = (nextId == PinnaProfileId::CustomWav && !config_.pinnaCustomWavName.empty())
+                                    ? config_.pinnaCustomWavName
+                                    : std::string(Discrete71Convolver::profileShortName(nextId));
+        const std::wstring nameW = AudioDeviceManager::utf8ToWide(shortName);
+        wchar_t sub[160];
+        swprintf_s(sub, L"%ls  (%d/%d)", nameW.c_str(), next + 1, count);
+        osd_.showToast(L"耳模已热切", sub, true);
+    }
+}
+
+void SpatialStageApp::syncFlavorUiAfterSceneChange() noexcept {
+    ui::FormatPreampText(config_.params.flavorUserPreampDb, flavorPreampBuf_, sizeof(flavorPreampBuf_));
+    flavorPreampInputActive_ = false;
+    ++flavorPreampEpoch_;
+    proQ_.sumCacheValid = false;
+    proQ_.focusCacheValid = false;
+    proQ_.activeField = -1;
+    proQ_.activeBand = -1;
+    ++proQ_.inspectorEpoch;
+    if (proQ_.selectedBand >= config_.params.flavorPeqCount) {
+        proQ_.selectedBand = std::max(0, config_.params.flavorPeqCount - 1);
+    }
+}
+
+void SpatialStageApp::commitPendingFlavorPreampEdit() {
+    if (flavorPreampInputActive_) {
+        float v = config_.params.flavorUserPreampDb;
+        if (ui::ParsePreampInputText(flavorPreampBuf_, -12.0f, 12.0f, v) &&
+            std::abs(v - config_.params.flavorUserPreampDb) > 0.01f) {
+            config_.params.flavorUserPreampDb = v;
+            ++config_.params.flavorProfileEpoch;
+            activeSceneProfileMut().flavorManualModified = true;
+            if (gameEqOverlayActive_) {
+                gameEqOverlayActive_ = false;
+                gamePresetResolver_.notifyUserManualEqChange(appMonotonicMs());
+            }
             pushParamsAndSave(true);
         }
-        ui::FormatPreampText(config_.params.hpCalUserPreampDb, hpPreampBuf_, sizeof(hpPreampBuf_));
+        ui::FormatPreampText(config_.params.flavorUserPreampDb, flavorPreampBuf_, sizeof(flavorPreampBuf_));
     }
-    preampInputActive_ = false;
-    ++preampEpoch_;
+    flavorPreampInputActive_ = false;
+    ++flavorPreampEpoch_;
 }
 
 void SpatialStageApp::toggleSpatialEnabled(bool showOsd) {
@@ -763,6 +893,9 @@ void SpatialStageApp::toggleSpatialEnabled(bool showOsd) {
 }
 
 void SpatialStageApp::selectScene(SceneSlot slot, bool isManual, bool showOsd) {
+    // Commit any active Pro-Q Preamp / Node Inspector edits before switching scenes!
+    commitPendingFlavorPreampEdit();
+    commitPendingInspectorEdit();
     // Persist current slot before switching
     syncActiveParamsToCurrentScene();
 
@@ -783,6 +916,8 @@ void SpatialStageApp::selectScene(SceneSlot slot, bool isManual, bool showOsd) {
     }
 
     applyActiveSceneToParams();
+    syncFlavorUiAfterSceneChange();
+    syncHeadphoneUiAfterSceneChange();
     ++capsuleEpoch_;
     if (config_.params.engineMode == EngineMode::WideStage71OBR ||
         config_.params.engineMode == EngineMode::EaryRef) {
@@ -809,6 +944,8 @@ void SpatialStageApp::resetCurrentSceneToDefault() {
         }
     }
     applyActiveSceneToParams();
+    syncFlavorUiAfterSceneChange();
+    syncHeadphoneUiAfterSceneChange();
     ++capsuleEpoch_;
     pushParamsAndSave(true);
 }
@@ -863,6 +1000,7 @@ SceneSlot SpatialStageApp::classifyGreenSceneFromSessions(std::wstring* outPrima
 }
 
 void SpatialStageApp::updateBlueGreenStateMachine() {
+    if (smokeForceGreen_) return;
     const bool isNative = (engine_.meters().activeNativeSurround.load(std::memory_order_relaxed) != 0);
     const bool wantGreen = isNative && (config_.params.outputTarget == OutputTarget::Headphones);
     const auto now = std::chrono::steady_clock::now();
@@ -883,6 +1021,8 @@ void SpatialStageApp::updateBlueGreenStateMachine() {
         }
 
         applyActiveSceneToParams();
+        syncFlavorUiAfterSceneChange();
+        syncHeadphoneUiAfterSceneChange();
         ++capsuleEpoch_;
         engine_.publishParams(config_.params);
         trayHotkey_.updateTrayTooltip(config_.params.spatialEnabled,
@@ -908,6 +1048,8 @@ void SpatialStageApp::updateBlueGreenStateMachine() {
 
         uiIsGreenMode_ = false;
         applyActiveSceneToParams();
+        syncFlavorUiAfterSceneChange();
+        syncHeadphoneUiAfterSceneChange();
         ++capsuleEpoch_;
         engine_.publishParams(config_.params);
         configDirty_ = true;
@@ -927,6 +1069,8 @@ void SpatialStageApp::updateBlueGreenStateMachine() {
             if (detSlot != config_.activeGreenScene) {
                 config_.activeGreenScene = detSlot;
                 applyActiveSceneToParams();
+                syncFlavorUiAfterSceneChange();
+                syncHeadphoneUiAfterSceneChange();
                 ++capsuleEpoch_;
                 engine_.publishParams(config_.params);
                 trayHotkey_.updateTrayTooltip(config_.params.spatialEnabled,
@@ -1050,9 +1194,41 @@ void SpatialStageApp::updateGamePresetStateMachine() {
             if (gameEngagedPlaneWasGreen_) config_.activeGreenScene = targetSlot;
             else                           config_.activeBlueScene = targetSlot;
             applyActiveSceneToParams();
+            syncFlavorUiAfterSceneChange();
+            syncHeadphoneUiAfterSceneChange();
             ++capsuleEpoch_;
             publishNeeded = true;
             suppressGameSceneOverride_ = false;
+        }
+    }
+
+    // Non-destructive per-game EQ overlay (never touches Music scene or Headphone AutoEq!)
+    if (!dec.isEngaged && !dec.shouldRestorePriorEq) {
+        gameEqOverlayActive_ = false;
+    }
+    if (dec.gameEqChanged) {
+        if (dec.isEngaged && dec.effectiveGameEqId > 0 && !dec.eqOverriddenByUser) {
+            const auto gid = static_cast<EqPresetId>(
+                std::clamp(dec.effectiveGameEqId, 0, static_cast<int>(EqPresetId::Count) - 1));
+            eq_presets::applyPresetToPeq(gid, config_.params.flavorPeq, config_.params.flavorPeqCount);
+            config_.params.flavorEqEnabled = true;
+            config_.params.flavorUserPreampDb = 0.0f;
+            ++config_.params.flavorProfileEpoch;
+            gameEqOverlayActive_ = true;
+            syncFlavorUiAfterSceneChange();
+            publishNeeded = true;
+        } else if (dec.shouldRestorePriorEq) {
+            const auto& sp = activeSceneProfile();
+            config_.params.flavorEqEnabled = sp.flavorEqEnabled;
+            config_.params.flavorPeqCount = std::clamp(sp.flavorPeqCount, 0, kMaxCustomPeqBands);
+            config_.params.flavorUserPreampDb = sp.flavorUserPreampDb;
+            for (int i = 0; i < kMaxCustomPeqBands; ++i) {
+                config_.params.flavorPeq[i] = sp.flavorPeq[static_cast<size_t>(i)];
+            }
+            ++config_.params.flavorProfileEpoch;
+            gameEqOverlayActive_ = false;
+            syncFlavorUiAfterSceneChange();
+            publishNeeded = true;
         }
     }
 
@@ -1106,6 +1282,7 @@ void SpatialStageApp::onDeviceEvent(const std::wstring& deviceId, int eventType)
 }
 
 void SpatialStageApp::onPowerSuspend() {
+    abortHearingTest();
     postControlTask([this]() { bridge_.pauseForUnplug(); });
 }
 
@@ -1167,6 +1344,15 @@ void SpatialStageApp::tickPeriodic(bool windowVisible) {
             }
             prefSyncDirty_ = false;
             configDirty_ = true;
+        }
+    }
+
+    // Safety watchdog: immediately abort hearing test / audition preview if minimized, unplugged, or switched to Home Theater!
+    if (!windowVisible || uiSnap_.preferredPhysicalUnplugged ||
+        config_.params.outputTarget != OutputTarget::Headphones ||
+        activePage_ != AppPage::Hearing) {
+        if (earUi_.wizardOpen || earUi_.auditionPreviewOn || engine_.hearingTest().isActive()) {
+            abortHearingTest();
         }
     }
 
@@ -1245,30 +1431,41 @@ void SpatialStageApp::renderTopHeader() {
     ImGui::PopFont();
 
     const float rightClusterW = dp(20.0f);
-    const char* tabLabels[5] = { "空间声场", "均衡器", "应用", "高级调音", "设置" };
+    static constexpr int kTabCount = static_cast<int>(AppPage::Count);
+    const char* tabLabels[kTabCount] = { "空间声场", "均衡", "听觉", "应用", "高级", "设置" };
     ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, typo::kNavPrimary);
     float pureTabsW = 0.0f;
-    for (int i = 0; i < 5; ++i) pureTabsW += ImGui::CalcTextSize(tabLabels[i]).x + dp(20.0f);
+    for (int i = 0; i < kTabCount; ++i) pureTabsW += ImGui::CalcTextSize(tabLabels[i]).x + dp(20.0f);
     const float minTabStart = dp(216.0f);
     const float availForTabs = std::max(dp(420.0f), winW - minTabStart - rightClusterW - dp(12.0f));
-    const float tabGap = std::clamp((availForTabs - pureTabsW) / 4.0f, dp(8.0f), dp(24.0f));
-    const float totalTabsW = pureTabsW + tabGap * 4.0f;
+    const float tabGap = std::clamp((availForTabs - pureTabsW) / static_cast<float>(kTabCount - 1), dp(8.0f), dp(24.0f));
+    const float totalTabsW = pureTabsW + tabGap * static_cast<float>(kTabCount - 1);
 
     const float maxTabEnd = std::max(minTabStart + totalTabsW, winW - rightClusterW - dp(12.0f));
     const float centeredX = std::clamp((winW - totalTabsW) * 0.5f, minTabStart,
                                        std::max(minTabStart, maxTabEnd - totalTabsW));
     const bool missingVirtualSink = uiSnap_.audioInitialized && !uiSnap_.preflight.hasVirtualSink;
+    const bool isHt = (config_.params.outputTarget != OutputTarget::Headphones);
     ImGui::SetCursorPos(ImVec2(centeredX, 0));
-    for (int i = 0; i < 5; ++i) {
+    for (int i = 0; i < kTabCount; ++i) {
         const auto nextPage = static_cast<AppPage>(i);
-        const bool tabDisabled = missingVirtualSink &&
-                                 nextPage != AppPage::Soundstage &&
-                                 nextPage != AppPage::Settings;
+        const bool disabledForMissingSink = missingVirtualSink &&
+                                            nextPage != AppPage::Soundstage &&
+                                            nextPage != AppPage::Settings;
+        const bool disabledForHt = isHt && (nextPage == AppPage::Hearing);
+        const bool tabDisabled = disabledForMissingSink || disabledForHt;
         if (tabDisabled) ImGui::BeginDisabled();
         if (DolbyNavTab(tabLabels[i], activePage_ == nextPage, h, dpiScale_)) {
             if (activePage_ == AppPage::Equalizer && nextPage != AppPage::Equalizer) {
-                commitPendingPreampEdit();
+                commitPendingFlavorPreampEdit();
                 commitPendingInspectorEdit();
+            }
+            if (activePage_ == AppPage::Hearing && nextPage != AppPage::Hearing) {
+                abortHearingTest();
+                if (config_.params.personalHearingAbBypass) {
+                    config_.params.personalHearingAbBypass = false;
+                    engine_.publishParams(config_.params);
+                }
             }
             if ((nextPage == AppPage::AppsGlobal || nextPage == AppPage::Soundstage) &&
                 activePage_ != nextPage &&
@@ -1277,15 +1474,21 @@ void SpatialStageApp::renderTopHeader() {
                 postControlTask([this]() { workerRefreshSessions(); });
                 lastSessionPoll_ = std::chrono::steady_clock::now();
             }
+            if (nextPage == AppPage::Equalizer && eqSubTab_ == static_cast<int>(EqSubTab::Headphone)) {
+                autoEqStore_.ensureLoaded();
+            }
             activePage_ = nextPage;
         }
         if (tabDisabled) {
             ImGui::EndDisabled();
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
-                DolbyTooltip("需先安装虚拟声卡（如 VB-Cable）后才能使用此功能", dpiScale_);
+                DolbyTooltip(disabledForMissingSink
+                                 ? "需先安装虚拟声卡（如 VB-Cable）后才能使用此功能"
+                                 : "个人听觉校准与 7.1 耳模仅适用于耳机模式，切回「耳机空间音效」后可用",
+                             dpiScale_);
             }
         }
-        if (i < 4) ImGui::SameLine(0, tabGap);
+        if (i < kTabCount - 1) ImGui::SameLine(0, tabGap);
     }
     ImGui::PopFont();
 
@@ -1369,6 +1572,12 @@ void SpatialStageApp::renderOutputModeRibbon() {
     if (ImGui::InvisibleButton("##ribbon_ht", ImVec2(halfW, barH))) {
         if (canHt) {
             if (isHp) {
+                abortHearingTest();
+                config_.params.personalHearingAbBypass = false;
+                eqSubTab_ = 0;
+                if (activePage_ == AppPage::Hearing) {
+                    activePage_ = AppPage::Equalizer;
+                }
                 config_.params.outputTarget = OutputTarget::HomeTheater71;
                 pushParamsAndSave(true);
                 postControlTask([this]() {
@@ -1787,7 +1996,21 @@ void SpatialStageApp::renderUi(float width, float height) {
     const bool missingVirtualSink = uiSnap_.audioInitialized && !uiSnap_.preflight.hasVirtualSink;
     if (missingVirtualSink && !smokeTestMode_ &&
         activePage_ != AppPage::Soundstage && activePage_ != AppPage::Settings) {
+        abortHearingTest();
+        commitPendingFlavorPreampEdit();
+        commitPendingInspectorEdit();
         activePage_ = AppPage::Soundstage;
+    }
+    if (config_.params.outputTarget != OutputTarget::Headphones) {
+        if (eqSubTab_ != 0) eqSubTab_ = 0;
+        if (activePage_ == AppPage::Hearing) {
+            abortHearingTest();
+            if (config_.params.personalHearingAbBypass) {
+                config_.params.personalHearingAbBypass = false;
+                engine_.publishParams(config_.params);
+            }
+            activePage_ = AppPage::Equalizer;
+        }
     }
 
     renderTopHeader();
@@ -1814,16 +2037,26 @@ void SpatialStageApp::renderUi(float width, float height) {
                 renderPageSoundstage(mainW, bodyH);
             }
             break;
-        case AppPage::Equalizer:  renderPageEqualizer(mainW, bodyH);  break;
-        case AppPage::AppsGlobal: renderPageAppsGlobal(mainW, bodyH); break;
+        case AppPage::Equalizer:   renderPageEqualizer(mainW, bodyH);   break;
+        case AppPage::Hearing:     renderPageHearing(mainW, bodyH);     break;
+        case AppPage::AppsGlobal:  renderPageAppsGlobal(mainW, bodyH);  break;
         case AppPage::Advanced:   renderPageAdvanced(mainW, bodyH);   break;
         case AppPage::Settings:   renderPageSettings(mainW, bodyH);   break;
         default:                  renderPageSoundstage(mainW, bodyH); break;
     }
 
+    if (earUi_.toastTimerSec > 0.0f) {
+        earUi_.toastTimerSec = std::max(0.0f, earUi_.toastTimerSec - ImGui::GetIO().DeltaTime);
+    }
+    if (earUi_.radarAuditionGlowSec > 0.0f) {
+        earUi_.radarAuditionGlowSec = std::max(0.0f, earUi_.radarAuditionGlowSec - ImGui::GetIO().DeltaTime);
+        if (earUi_.radarAuditionGlowSec <= 0.0f) earUi_.lastRadarAuditionCh = -1;
+    }
+
     ImGui::SetCursorPos(ImVec2(0, height - footerH));
     renderStatusFooter();
     renderDevicePickerModal();
+    renderHearingTestWizardModal();
 
     ImGui::End();
 }

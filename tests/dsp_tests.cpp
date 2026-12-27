@@ -4098,6 +4098,483 @@ static void testEqOptimizationBitParityAndPerf() {
     }
 }
 
+static void testV13ThreeLayerEqPersonalHearingAndDiscretePinna() {
+    std::printf("\n=== Test 26: v1.3 3-Layer Orthogonal EQ + Personal Hearing + Discrete 14ch Pinna & Radar Audition ===\n");
+
+    // 1. Bit-exact 0.000e+00 OFF parity for default SpatialParams (Music 2.0 + Native 7.1)
+    {
+        auto engA = std::make_unique<SpatialEngine>();
+        auto engB = std::make_unique<SpatialEngine>();
+        engA->prepare(48000);
+        engB->prepare(48000);
+        SpatialParams pA{}, pB{};
+        pB.flavorEqEnabled = false;
+        pB.personalHearingEnabled = false;
+        pB.pinnaProfileId = 0;
+        engA->publishParams(pA);
+        engB->publishParams(pB);
+
+        std::array<float, 256> inL{}, inR{}, oAL{}, oAR{}, oBL{}, oBR{};
+        double maxDiff = 0.0;
+        for (int b = 0; b < 32; ++b) {
+            for (int i = 0; i < 256; ++i) {
+                const float t = static_cast<float>(b * 256 + i) / 48000.0f;
+                inL[static_cast<size_t>(i)] = 0.25f * std::sin(2.0f * kPi * 310.0f * t);
+                inR[static_cast<size_t>(i)] = 0.22f * std::sin(2.0f * kPi * 520.0f * t);
+            }
+            engA->processStereoBlock(inL.data(), inR.data(), oAL.data(), oAR.data());
+            engB->processStereoBlock(inL.data(), inR.data(), oBL.data(), oBR.data());
+            for (int i = 0; i < 256; ++i) {
+                maxDiff = std::max(maxDiff, std::abs(double(oAL[i]) - double(oBL[i])));
+                maxDiff = std::max(maxDiff, std::abs(double(oAR[i]) - double(oBR[i])));
+            }
+        }
+        CHECK(maxDiff == 0.0, "Default v1.3 OFF bit-exact 2.0 surround parity: maxDiff=%.3e (==0.0)", maxDiff);
+    }
+
+    // 2. 3-Layer Orthogonal EQ Cascade (flavorEq + personalHearing + hpCalEq) & 0 RT allocs
+    {
+        auto eng = std::make_unique<SpatialEngine>();
+        eng->prepare(48000);
+        SpatialParams p{};
+        p.flavorEqEnabled = true;
+        eq_presets::applyPresetToPeq(EqPresetId::MusicPop, p.flavorPeq, p.flavorPeqCount);
+        p.hpCalEqEnabled = true;
+        p.hpCalPeqCount = 2;
+        p.hpCalPeq[0] = { true, 0, 300.0f, -2.0f, 1.2f };
+        p.hpCalPeq[1] = { true, 0, 3000.0f, +2.0f, 1.5f };
+        p.personalHearingEnabled = true;
+        p.personalHearingStrength = 0.60f;
+        p.personalLeftDb[2] = +2.5f;
+        p.personalRightDb[2] = -1.5f;
+        eng->publishParams(p);
+
+        std::array<float, 256> inL{}, inR{}, outL{}, outR{};
+        for (int i = 0; i < 256; ++i) {
+            inL[static_cast<size_t>(i)] = 0.2f * std::sin(2.0f * kPi * 1000.0f * i / 48000.0f);
+            inR[static_cast<size_t>(i)] = 0.2f * std::sin(2.0f * kPi * 1000.0f * i / 48000.0f);
+        }
+        g_rtAllocCount = 0;
+        g_forbidRtAlloc = true;
+        bool allFinite = true;
+        for (int b = 0; b < 40; ++b) {
+            eng->processStereoBlock(inL.data(), inR.data(), outL.data(), outR.data());
+            for (int i = 0; i < 256; ++i) {
+                if (!std::isfinite(outL[i]) || !std::isfinite(outR[i])) allFinite = false;
+            }
+        }
+        g_forbidRtAlloc = false;
+        CHECK(allFinite && g_rtAllocCount == 0,
+              "3-layer orthogonal EQ cascade (flavor+hearing+hpCal): allFinite=%d, rtAllocs=%d",
+              allFinite ? 1 : 0, g_rtAllocCount);
+    }
+
+    // 3. PersonalHearingEq shared stereo preamp preserves exact 12 dB L/R ILD + overall balance shift with zero clipping
+    {
+        PersonalHearingEq heq;
+        heq.prepare(48000.0);
+        float L[kHearingBands] = { 0, 0, +6.0f, 0, 0, 0 };
+        float R[kHearingBands] = { 0, 0, -6.0f, 0, 0, 0 };
+        heq.update(true, 1.0f, false, L, R, 0.0f, 1);
+
+        std::array<float, 256> bL{}, bR{};
+        double eL = 0.0, eR = 0.0;
+        for (int blk = 0; blk < 30; ++blk) {
+            for (int i = 0; i < 256; ++i) {
+                const float s = 0.25f * std::sin(2.0f * kPi * 1000.0f * (blk * 256 + i) / 48000.0f);
+                bL[static_cast<size_t>(i)] = s;
+                bR[static_cast<size_t>(i)] = s;
+            }
+            heq.processStereo(bL.data(), bR.data(), 256);
+            if (blk >= 15) {
+                for (int i = 0; i < 256; ++i) {
+                    eL += double(bL[i]) * bL[i];
+                    eR += double(bR[i]) * bR[i];
+                }
+            }
+        }
+        const double ildDb = 10.0 * std::log10((eL + 1e-18) / (eR + 1e-18));
+        CHECK(std::abs(ildDb - 12.0) < 0.45 && heq.lastSharedPreampDb() <= -3.0f,
+              "PersonalHearingEq shared binaural preamp preserves L/R ILD=%.2f dB (target ~12.0), sharedPre=%.2f dB",
+              ildDb, heq.lastSharedPreampDb());
+
+        // Overall L/R balance (+4.0 dB -> R louder than L by 4.0 dB even when all 6 bands are flat 0 dB!)
+        float z[kHearingBands] = {};
+        heq.reset();
+        heq.update(true, 0.60f, false, z, z, +4.0f, 2);
+        double bEL = 0.0, bER = 0.0;
+        for (int blk = 0; blk < 20; ++blk) {
+            for (int i = 0; i < 256; ++i) {
+                const float s = 0.25f * std::sin(2.0f * kPi * 1000.0f * (blk * 256 + i) / 48000.0f);
+                bL[static_cast<size_t>(i)] = s;
+                bR[static_cast<size_t>(i)] = s;
+            }
+            heq.processStereo(bL.data(), bR.data(), 256);
+            if (blk >= 10) {
+                for (int i = 0; i < 256; ++i) {
+                    bEL += double(bL[i]) * bL[i];
+                    bER += double(bR[i]) * bR[i];
+                }
+            }
+        }
+        const double balIldDb = 10.0 * std::log10((bER + 1e-18) / (bEL + 1e-18));
+        // Symmetric (-2 dB L, +2 dB R) -> exact +4.0 dB R-L shift & exact BS.1770 joint loudness compensation (-0.45 dB)!
+        CHECK(std::abs(balIldDb - 4.0) < 0.15 && std::abs(heq.lastSharedPreampDb() + 0.45f) < 0.05f,
+              "PersonalHearingEq overall balance (+4.0 dB): R-L=%.2f dB (target 4.0), sharedPre=%.2f dB (target -0.45)",
+              balIldDb, heq.lastSharedPreampDb());
+    }
+
+    // 3b. ISO 8253-1 Modified Hughson-Westlake Staircase (early-RT reject, -90 dBFS IEM floor, rapid ascent)
+    //     + Clickless RT Transitions + Pulse #1 Amplitude + -19 LUFS Reference + 192 kHz Lease
+    {
+        auto runSim = [](int bandIdx, float trueThresh, float startDb, bool testEarlyRt) {
+            HughsonWestlakeStaircase sc;
+            sc.startBand(bandIdx, 0x12345678u, startDb);
+            const int faSilent = sc.onUserHeard(); // Silent ISI -> -1
+            int faEarly = 0;
+            bool testedEarly = !testEarlyRt;
+            float burstElapsed = 0.0f;
+            bool wasSounding = false;
+            bool locked = false;
+            for (int step = 0; step < 5000 && !locked; ++step) {
+                if (sc.tick(0.05f)) { locked = true; break; }
+                if (sc.isStimulusSounding()) {
+                    burstElapsed = wasSounding ? (burstElapsed + 0.05f) : 0.0f;
+                    wasSounding = true;
+                    if (!testedEarly && burstElapsed < 0.10f) {
+                        faEarly = sc.onUserHeard(); // <120 ms human-impossible RT -> -1
+                        testedEarly = true;
+                    } else if (burstElapsed >= 0.25f && sc.currentLevelDbfs() >= trueThresh) {
+                        sc.onUserHeard();
+                        if (sc.phase() == StaircasePhase::BandLocked) locked = true;
+                    }
+                } else {
+                    wasSounding = false;
+                    burstElapsed = 0.0f;
+                }
+            }
+            struct Res { int faSilent; int faEarly; bool locked; float thresh; int trials; };
+            return Res{ faSilent, faEarly, locked, sc.lockedThresholdDbfs(), sc.trialCount() };
+        };
+        const auto rMid = runSim(2 /*1k*/, -55.0f, -45.0f, true);
+        const auto rIem = runSim(2 /*1k*/, -90.0f, -75.0f, false); // Near -95 dBFS IEM floor!
+        const auto rRapid = runSim(4 /*4k*/, -25.0f, -55.0f, false); // Rapid +10 dB initial ascent!
+        CHECK(rMid.faSilent == -1 && rMid.faEarly == -1 && rMid.locked &&
+              std::abs(rMid.thresh - (-55.0f)) <= 5.0f &&
+              rIem.locked && std::abs(rIem.thresh - (-90.0f)) <= 5.0f &&
+              rRapid.locked && std::abs(rRapid.thresh - (-25.0f)) <= 5.0f,
+              "Hughson-Westlake clinical staircase: mid=%.1f(faS=%d,faE=%d) iem=%.1f rapid=%.1f",
+              rMid.thresh, rMid.faSilent, rMid.faEarly, rIem.thresh, rRapid.thresh);
+
+        // AuditionPreview flows THROUGH PersonalHearingEq (so +6 dB balance makes R noticeably louder than L!)
+        auto eng = std::make_unique<SpatialEngine>();
+        eng->prepare(48000);
+        SpatialParams p{};
+        p.personalHearingEnabled = true;
+        p.personalBalanceDb = +6.0f;
+        eng->publishParams(p);
+
+        std::array<float, 256> zL{}, zR{}, oL{}, oR{};
+        double aEL = 0.0, aER = 0.0;
+        bool finiteOk = true;
+        for (int blk = 0; blk < 24; ++blk) {
+            eng->hearingTestMut().keepAlive(HearingTestMode::AuditionPreview, 3, 1000.0f, -20.0f, 0.0f);
+            eng->processStereoBlock(zL.data(), zR.data(), oL.data(), oR.data());
+            if (blk >= 8) {
+                for (int i = 0; i < 256; ++i) {
+                    if (!std::isfinite(oL[i]) || !std::isfinite(oR[i])) finiteOk = false;
+                    aEL += double(oL[i]) * oL[i];
+                    aER += double(oR[i]) * oR[i];
+                }
+            }
+        }
+        const double audDiffDb = 10.0 * std::log10((aER + 1e-18) / (aEL + 1e-18));
+        // SilentHold must smoothly fade out and mute program audio to dead silence
+        for (int blk = 0; blk < 20; ++blk) {
+            eng->hearingTestMut().keepAlive(HearingTestMode::SilentHold, 1, 1000.0f, kHearingFloorDbfs, 0.0f);
+            zL.fill(0.3f); zR.fill(0.3f);
+            eng->processStereoBlock(zL.data(), zR.data(), oL.data(), oR.data());
+        }
+        float silentPeak = 0.0f;
+        for (int i = 0; i < 256; ++i) silentPeak = std::max(silentPeak, std::max(std::abs(oL[i]), std::abs(oR[i])));
+        CHECK(finiteOk && aER > 1e-5 && std::abs(audDiffDb - 6.0) < 0.6 && silentPeak < 1e-4f,
+              "AuditionPreview routed pre-PersonalHearing (R-L=%.2f dB, target ~6.0) & SilentHold peak=%.2e",
+              audDiffDb, silentPeak);
+
+        // Clickless PulsedWarble -> SilentHold mid-beep + Pulse #1 full amplitude + Step 0 -19 LUFS peak + 192kHz lease
+        HearingTestGenerator g;
+        g.prepare(48000);
+        std::array<float, 256> bL{}, bR{};
+        // Warm up in SilentHold so toneEnv_==1.0 and smoothAmp_==0
+        for (int blk = 0; blk < 12; ++blk) {
+            bL.fill(0.0f); bR.fill(0.0f);
+            g.keepAlive(HearingTestMode::SilentHold, 1, 1000.0f, kHearingFloorDbfs, 0.0f);
+            g.processStereo(bL.data(), bR.data(), 256, true);
+        }
+        // Switch SilentHold -> PulsedWarble (-22 dBFS -> amp=0.07943): measure Pulse #1 peak by t=50 ms (10 blocks)
+        float p1Peak = 0.0f;
+        float prevL = 0.0f;
+        float maxStepClick = 0.0f;
+        for (int blk = 0; blk < 16; ++blk) {
+            bL.fill(0.0f); bR.fill(0.0f);
+            g.keepAlive(HearingTestMode::PulsedWarble, 1, 1000.0f, -22.0f, 0.0f);
+            g.processStereo(bL.data(), bR.data(), 256, true);
+            for (int i = 0; i < 256; ++i) {
+                p1Peak = std::max(p1Peak, std::abs(bL[i]));
+                prevL = bL[i];
+            }
+        }
+        // Cut mid-beep to SilentHold & check max 1-sample step (at 1kHz 0.0794 amp, normal sine max delta = 0.0104; click would be ~0.08!)
+        for (int blk = 0; blk < 8; ++blk) {
+            bL.fill(0.0f); bR.fill(0.0f);
+            g.keepAlive(HearingTestMode::SilentHold, 1, 1000.0f, kHearingFloorDbfs, 0.0f);
+            g.processStereo(bL.data(), bR.data(), 256, true);
+            for (int i = 0; i < 256; ++i) {
+                maxStepClick = std::max(maxStepClick, std::abs(bL[i] - prevL));
+                prevL = bL[i];
+            }
+        }
+        // Check Step 0 -19 LUFS ReferenceNoise + max +6 dB (-13 LUFS) safety (zero clip!)
+        float ref19Peak = 0.0f, ref13Peak = 0.0f;
+        for (int blk = 0; blk < 120; ++blk) {
+            bL.fill(0.0f); bR.fill(0.0f);
+            g.keepAlive(HearingTestMode::ReferenceNoise, 3, 1000.0f, -19.0f, 0.0f);
+            g.processStereo(bL.data(), bR.data(), 256, true);
+            for (int i = 0; i < 256; ++i) ref19Peak = std::max(ref19Peak, std::abs(bL[i]));
+        }
+        for (int blk = 0; blk < 120; ++blk) {
+            bL.fill(0.0f); bR.fill(0.0f);
+            g.keepAlive(HearingTestMode::ReferenceNoise, 3, 1000.0f, -13.0f, 0.0f);
+            g.processStereo(bL.data(), bR.data(), 256, true);
+            for (int i = 0; i < 256; ++i) ref13Peak = std::max(ref13Peak, std::abs(bL[i]));
+        }
+        // Check 192 kHz 240 ms lease survives 100 blocks without expiring!
+        HearingTestGenerator g192;
+        g192.prepare(192000);
+        g192.keepAlive(HearingTestMode::PulsedWarble, 1, 1000.0f, -30.0f, 0.0f);
+        for (int blk = 0; blk < 100; ++blk) {
+            bL.fill(0.0f); bR.fill(0.0f);
+            g192.processStereo(bL.data(), bR.data(), 256, true);
+        }
+        const bool alive192At100 = g192.isActive();
+        for (int blk = 0; blk < 120; ++blk) {
+            bL.fill(0.0f); bR.fill(0.0f);
+            g192.processStereo(bL.data(), bR.data(), 256, true);
+        }
+        CHECK(p1Peak > 0.075f && maxStepClick < 0.018f &&
+              ref19Peak > 0.15f && ref19Peak < 0.42f && ref13Peak > 0.35f && ref13Peak <= 0.78f &&
+              alive192At100 && !g192.isActive(),
+              "Clickless RT & -19 LUFS & 192kHz lease: p1Peak=%.4f, step=%.4f, ref19=%.3f, ref13=%.3f, 192k=%d->%d",
+              p1Peak, maxStepClick, ref19Peak, ref13Peak, alive192At100 ? 1 : 0, g192.isActive() ? 1 : 0);
+    }
+
+    // 4. HearingTestGenerator safety ceiling (<= -12 dBFS) + 240 ms lease auto-expiry watchdog
+    {
+        HearingTestGenerator gen;
+        gen.prepare(48000);
+        gen.keepAlive(HearingTestMode::PulsedWarble, /*earMask=*/1, 1000.0f, +12.0f /*abusive*/, 0.0f);
+        std::array<float, 256> bL{}, bR{};
+        float peakL = 0.0f, peakR = 0.0f;
+        for (int blk = 0; blk < 10; ++blk) {
+            bL.fill(0.0f); bR.fill(0.0f);
+            gen.processStereo(bL.data(), bR.data(), 256, true);
+            for (int i = 0; i < 256; ++i) {
+                peakL = std::max(peakL, std::abs(bL[i]));
+                peakR = std::max(peakR, std::abs(bR[i]));
+            }
+        }
+        // Let lease expire without calling keepAlive again (>45 blocks = 240 ms + 20 ms ramp)
+        for (int blk = 0; blk < 65; ++blk) {
+            bL.fill(0.4f); bR.fill(0.4f);
+            gen.processStereo(bL.data(), bR.data(), 256, true);
+        }
+        CHECK(peakL > 0.01f && peakL <= 0.26f && peakR < 1e-5f && !gen.isActive() && std::abs(bL[255] - 0.4f) < 1e-4f,
+              "HearingTestGenerator safety cap & lease expiry: peakL=%.4f (<=0.26), peakR=%.2e, active=%d, restored=%.3f",
+              peakL, peakR, gen.isActive() ? 1 : 0, bL[255]);
+    }
+
+    // 5. computeHearingScore 4 orthogonal sub-metrics + +/-15 dB volume shift invariance + degenerate floor/ceiling guard
+    {
+        float normL[kHearingBands], normR[kHearingBands];
+        float shiftedL[kHearingBands], shiftedR[kHearingBands];
+        float floorArr[kHearingBands], ceilArr[kHearingBands];
+        float asymL[kHearingBands], asymR[kHearingBands];
+        for (int i = 0; i < kHearingBands; ++i) {
+            normL[i] = normR[i] = -66.0f + kHearingIso226RefDb[i];
+            shiftedL[i] = normL[i] - 15.0f; // +15 dB louder setup -> MUST produce exact same scores!
+            shiftedR[i] = normR[i] - 15.0f;
+            floorArr[i] = kHearingFloorDbfs;
+            ceilArr[i] = kHearingCeilingDbfs[i];
+            asymL[i] = normL[i];
+            asymR[i] = normR[i] + ((i == 1 || i == 2) ? 10.0f : 0.0f); // Right ear 10 dB weaker in speech band
+        }
+        const auto sNorm  = computeHearingScore(normL, normR, true);
+        const auto sShift = computeHearingScore(shiftedL, shiftedR, true);
+        const auto sFloor = computeHearingScore(floorArr, floorArr, true);
+        const auto sCeil  = computeHearingScore(ceilArr, ceilArr, true);
+        const auto sAsym  = computeHearingScore(asymL, asymR, true);
+        CHECK(sNorm.validity == HearingScoreValidity::Valid && sNorm.score >= 92 &&
+              sShift.validity == HearingScoreValidity::Valid &&
+              sShift.score == sNorm.score && sShift.symmetryPct == sNorm.symmetryPct &&
+              sShift.hfClarityPct == sNorm.hfClarityPct && sShift.vocalMidPct == sNorm.vocalMidPct &&
+              sShift.flatnessPct == sNorm.flatnessPct &&
+              sFloor.validity == HearingScoreValidity::InvalidUntuned &&
+              sCeil.validity == HearingScoreValidity::InvalidLowVolume &&
+              sAsym.validity == HearingScoreValidity::Valid && !sAsym.vocalBiasHint.empty(),
+              "HearingScore 4-submetric & volume-invariance: norm=%d==shift=%d (sym=%d hf=%d voc=%d flt=%d), asymHint=%s",
+              sNorm.score, sShift.score, sNorm.symmetryPct, sNorm.hfClarityPct,
+              sNorm.vocalMidPct, sNorm.flatnessPct, sAsym.vocalBiasHint.c_str());
+    }
+
+    // 6. Discrete71Convolver HeSuVi 14ch mirrored WAV channel mapping + built-in KEMAR/SADIE/SONICOM ITD & loudness parity + 0 RT allocs
+    {
+        Discrete71Convolver conv;
+        conv.prepare(48000, 1.0f);
+
+        // Build valid minimal 14-channel PCM16 WAV (256 frames) with unique impulse positions per HeSuVi channel:
+        // HeSuVi 14ch order: 0:FL-L, 1:FL-R, 2:SL-L, 3:SL-R, 4:RL-L, 5:RL-R, 6:FC-L,
+        //                    7:FR-R (ipsi!), 8:FR-L (contra!), 9:SR-R, 10:SR-L, 11:RR-R, 12:RR-L, 13:FC-R
+        constexpr int kFrames = 256;
+        constexpr int kCh = 14;
+        std::vector<uint8_t> wav(44 + kFrames * kCh * 2, 0);
+        auto w16 = [&](size_t off, uint16_t v) { wav[off] = v & 0xFF; wav[off + 1] = (v >> 8) & 0xFF; };
+        auto w32 = [&](size_t off, uint32_t v) {
+            wav[off] = v & 0xFF; wav[off + 1] = (v >> 8) & 0xFF;
+            wav[off + 2] = (v >> 16) & 0xFF; wav[off + 3] = (v >> 24) & 0xFF;
+        };
+        std::memcpy(wav.data() + 0, "RIFF", 4);
+        w32(4, static_cast<uint32_t>(wav.size() - 8));
+        std::memcpy(wav.data() + 8, "WAVEfmt ", 8);
+        w32(16, 16); w16(20, 1); w16(22, kCh); w32(24, 48000);
+        w32(28, 48000 * kCh * 2); w16(32, kCh * 2); w16(34, 16);
+        std::memcpy(wav.data() + 36, "data", 4);
+        w32(40, kFrames * kCh * 2);
+        auto setSample = [&](int frame, int ch, int16_t val) {
+            const size_t off = 44 + (static_cast<size_t>(frame) * kCh + static_cast<size_t>(ch)) * 2;
+            w16(off, static_cast<uint16_t>(val));
+        };
+        // Put stronger ipsilateral impulse earlier (frame 10) and weaker contralateral later (frame 34):
+        // FL: L=ch0(10, 20000), R=ch1(34, 8000)
+        // FR: R=ch7(10, 20000), L=ch8(34, 8000)  <-- Tests HeSuVi right-side ipsilateral-first swap!
+        // SR: R=ch9(12, 20000), L=ch10(40, 6000)
+        // RR: R=ch11(14, 20000), L=ch12(38, 7000)
+        // FC: L=ch6(10, 16000), R=ch13(10, 16000)
+        setSample(10, 0, 20000); setSample(34, 1, 8000);
+        setSample(12, 2, 20000); setSample(40, 3, 6000);
+        setSample(14, 4, 20000); setSample(38, 5, 7000);
+        setSample(10, 6, 16000); setSample(10, 13, 16000);
+        setSample(10, 7, 20000); setSample(34, 8, 8000);
+        setSample(12, 9, 20000); setSample(40, 10, 6000);
+        setSample(14, 11, 20000); setSample(38, 12, 7000);
+
+        const auto loadRes = conv.loadCustomWavFromMemory(wav.data(), wav.size(), "test_hesuvi_14ch.wav");
+        PinnaSlotMetrics mWav{};
+        const bool builtWav = loadRes.ok && conv.buildAndPublishSlot(PinnaProfileId::CustomWav, RoomProfile::Direct, 1.0f, false, &mWav);
+
+        // Feed impulse into speaker 1 (FR) and verify Right ear peaks at frame 10 > Left ear at frame 34!
+        std::array<float, 256> imp{}; imp[0] = 1.0f;
+        std::array<float, 256> oL{}, oR{};
+        const float* spkFR[7] = { nullptr, imp.data(), nullptr, nullptr, nullptr, nullptr, nullptr };
+        conv.resetRtState();
+        conv.processBlock(spkFR, oL.data(), oR.data());
+        int pkIdxL = 0, pkIdxR = 0;
+        float pkValL = 0.0f, pkValR = 0.0f;
+        for (int i = 0; i < 256; ++i) {
+            if (std::abs(oL[i]) > pkValL) { pkValL = std::abs(oL[i]); pkIdxL = i; }
+            if (std::abs(oR[i]) > pkValR) { pkValR = std::abs(oR[i]); pkIdxR = i; }
+        }
+        CHECK(builtWav && pkIdxR == 10 && pkIdxL == 34 && pkValR > pkValL * 1.8f,
+              "HeSuVi 14ch mirrored FR mapping: built=%d, pkR@%d (%.3f) > pkL@%d (%.3f)",
+              builtWav ? 1 : 0, pkIdxR, pkValR, pkIdxL, pkValL);
+
+        // Built-in KEMAR / SADIE II / SONICOM: check SL (spk5) ITD & ILD + 7-speaker diffuse equal-loudness parity!
+        auto measurePinnaE = [&](PinnaProfileId pid, float decay, bool er, int& outItdSamples, float& outIldDb) -> float {
+            conv.buildAndPublishSlot(pid, RoomProfile::Ambient, decay, er);
+            conv.resetRtState();
+            // 1. Measure SL (spk5) ITD & ILD cleanly
+            double slL = 0.0, slR = 0.0;
+            int idxL = 0, idxR = 0;
+            float maxL = 0.0f, maxR = 0.0f;
+            for (int b = 0; b < 8; ++b) {
+                const float* ptrs[7] = { nullptr, nullptr, nullptr, nullptr, nullptr, (b == 0 ? imp.data() : nullptr), nullptr };
+                conv.processBlock(ptrs, oL.data(), oR.data());
+                for (int i = 0; i < 256; ++i) {
+                    const int g = b * 256 + i;
+                    if (std::abs(oL[i]) > maxL) { maxL = std::abs(oL[i]); idxL = g; }
+                    if (std::abs(oR[i]) > maxR) { maxR = std::abs(oR[i]); idxR = g; }
+                    slL += double(oL[i]) * oL[i];
+                    slR += double(oR[i]) * oR[i];
+                }
+            }
+            outItdSamples = idxR - idxL;
+            outIldDb = static_cast<float>(10.0 * std::log10((slL + 1e-18) / (slR + 1e-18)));
+
+            // 2. Measure true 7-speaker uncorrelated broadband energy (BS.1770 loudness parity across all profiles & Decay!)
+            double totE = 0.0;
+            for (int s = 0; s < 7; ++s) {
+                conv.resetRtState();
+                for (int b = 0; b < 24; ++b) {
+                    const float* ptrs[7] = {};
+                    if (b == 0) ptrs[s] = imp.data();
+                    conv.processBlock(ptrs, oL.data(), oR.data());
+                    for (int i = 0; i < 256; ++i) {
+                        totE += 0.5 * (double(oL[i]) * oL[i] + double(oR[i]) * oR[i]);
+                    }
+                }
+            }
+            return static_cast<float>(10.0 * std::log10(totE + 1e-18));
+        };
+        int itdKemar = 0, itdSadie = 0, itdSon = 0, itdDec = 0;
+        float ildKemar = 0, ildSadie = 0, ildSon = 0, ildDec = 0;
+        const float eKemar = measurePinnaE(PinnaProfileId::Kemar, 1.0f, true, itdKemar, ildKemar);
+        const float eSadie = measurePinnaE(PinnaProfileId::SadieII, 1.0f, true, itdSadie, ildSadie);
+        const float eSon   = measurePinnaE(PinnaProfileId::Sonicom, 1.0f, true, itdSon, ildSon);
+        const float eKemarTrim = measurePinnaE(PinnaProfileId::Kemar, 0.35f, true, itdDec, ildDec);
+        const float spreadDb = std::max({ eKemar, eSadie, eSon }) - std::min({ eKemar, eSadie, eSon });
+        const float decayDeltaDb = std::abs(eKemar - eKemarTrim);
+        CHECK(itdKemar >= 20 && itdKemar <= 45 && ildKemar > 2.5f &&
+              spreadDb < 0.8f && decayDeltaDb < 0.8f,
+              "Built-in Pinna ITD/ILD & equal-loudness: KEMAR ITD=%d smp ILD=%.1f dB, profileSpread=%.2f dB, decayDelta=%.2f dB",
+              itdKemar, ildKemar, spreadDb, decayDeltaDb);
+    }
+
+    // 7. Full SpatialEngine + Discrete KEMAR + RadarAuditionGenerator (2.0 mode -> zero detector false trigger + 0 RT allocs!)
+    {
+        auto eng = std::make_unique<SpatialEngine>();
+        eng->prepare(48000);
+        eng->discreteConvolverMut().buildAndPublishSlot(PinnaProfileId::Kemar, RoomProfile::Ambient, 0.65f, true);
+        SpatialParams p{};
+        p.pinnaProfileId = static_cast<int>(PinnaProfileId::Kemar);
+        p.pinnaDecayPct = 0.65f;
+        p.pinnaEarlyRefEnabled = true;
+        eng->publishParams(p);
+
+        // Trigger Left-Rear (RL = Windows ch 4) audition burst on silent stereo 2.0 input!
+        eng->radarAuditionMut().triggerSpeaker(4);
+        std::array<float, 256> zL{}, zR{}, oL{}, oR{};
+        double eL = 0.0, eR = 0.0;
+        bool allFinite = true;
+        g_rtAllocCount = 0;
+        g_forbidRtAlloc = true;
+        for (int b = 0; b < 60; ++b) {
+            eng->processStereoBlock(zL.data(), zR.data(), oL.data(), oR.data());
+            for (int i = 0; i < 256; ++i) {
+                if (!std::isfinite(oL[i]) || !std::isfinite(oR[i])) allFinite = false;
+                eL += double(oL[i]) * oL[i];
+                eR += double(oR[i]) * oR[i];
+            }
+        }
+        g_forbidRtAlloc = false;
+        const double rmsDb = 10.0 * std::log10((eL + eR) / (2.0 * 60 * 256) + 1e-18);
+        CHECK(allFinite && g_rtAllocCount == 0 && rmsDb > -45.0 && eL > eR * 1.15 &&
+              eng->meters().activeNativeSurround.load() == 0 &&
+              eng->meters().activePinnaDiscrete.load() == 1,
+              "Discrete KEMAR + RadarAudition(RL): rms=%.1f dBFS, L>R=%d, nativeDet=%d (==0), discActive=%d, rtAllocs=%d",
+              rmsDb, (eL > eR) ? 1 : 0, eng->meters().activeNativeSurround.load(),
+              eng->meters().activePinnaDiscrete.load(), g_rtAllocCount);
+    }
+}
+
 int main() {
     testShAccuracy();
     testStftLatencyAndCola();
@@ -4124,6 +4601,7 @@ int main() {
     testAutoEqCalibratorAndClicklessHpCal();
     testUnifiedProQAndThreeTargetSystem();
     testEqOptimizationBitParityAndPerf();
+    testV13ThreeLayerEqPersonalHearingAndDiscretePinna();
 
     std::printf("\n============================================\n");
     std::printf("Phase 1+P0+Workshop+AutoEq DSP Objective Tests: %s (failures=%d)\n",

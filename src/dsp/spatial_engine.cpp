@@ -35,9 +35,19 @@ bool SpatialEngine::prepare(int sampleRate) {
     eq_.prepare(sampleRate);
     hpCalEq_[0].prepare(sampleRate);
     hpCalEq_[1].prepare(sampleRate);
+    flavorEq_[0].prepare(sampleRate);
+    flavorEq_[1].prepare(sampleRate);
+    personalHearing_.prepare(sampleRate);
+    hearingTestGen_.prepare(sampleRate);
+    // Lock Discrete71Convolver BS.1770 reference energy to OBR KU100 frontal/diffuse calibration!
+    const float refGain = obrPool_.roomCal(RoomProfile::Ambient).frontalVocalGain;
+    const float refEnergy = std::clamp(refGain * refGain, 0.10f, 1.5f);
+    discreteConvolver_.prepare(sampleRate, refEnergy);
+    radarAudition_.prepare(sampleRate);
     leveler_.prepare(sampleRate);
     limiter_.prepare(sampleRate, 8, -1.0f, 2.0f);
     lfeLpf_.prepare(static_cast<double>(sampleRate), 120.0);
+    lfeDelayRing_.assign(kLfeDelayMax, 0.0f);
     // 2nd-order Butterworth 120 Hz passband group delay at fc/2 (60 Hz) = 2.207 ms across all sample rates
     lfeLpfGdSamples_ = static_cast<int>(std::lround(0.002207 * static_cast<double>(sampleRate)));
     paramSmoothAlpha_ = 1.0f - std::exp(-1.0f / static_cast<float>(std::max(1.0, static_cast<double>(sampleRate) * 0.010)));
@@ -83,10 +93,21 @@ void SpatialEngine::reset() noexcept {
     hpCalWetMix_ = 0.0f;
     hpCalSwapFade_ = 0;
     lastHpCalEffectiveOn_ = false;
+    flavorEq_[0].reset();
+    flavorEq_[1].reset();
+    flavorActiveBank_ = 0;
+    flavorWetMix_ = 0.0f;
+    flavorSwapFade_ = 0;
+    lastFlavorEffectiveOn_ = false;
+    personalHearing_.reset();
+    hearingTestGen_.reset();
+    discreteConvolver_.resetRtState();
+    radarAudition_.reset();
+    lastUseDiscretePinna_ = false;
     leveler_.reset();
     limiter_.reset();
     lfeLpf_.reset();
-    lfeDelayRing_.fill(0.0f);
+    std::fill(lfeDelayRing_.begin(), lfeDelayRing_.end(), 0.0f);
     lfeDelayWrite_ = 0;
     workshop_.resetDspStateOnly();
 #ifdef SPATIALSTAGE_INTERNAL_AB_BENCH
@@ -137,8 +158,11 @@ int SpatialEngine::currentAlgoLatencySamples() const noexcept {
     const int limDelay = limiter_.latencySamples();
     if (activeParams_.bypassAllEffects) return limDelay;
 
+    const bool useDisc = (activeParams_.outputTarget == OutputTarget::Headphones) &&
+                         !activeParams_.workshopEnabled && (activeParams_.pinnaProfileId != 0);
     const int obrPeak = (activeParams_.outputTarget == OutputTarget::Headphones)
-        ? obrPool_.measuredDirectPeakDelay() : 0;
+        ? (useDisc ? discreteConvolver_.activeMetricsRt().peakDelaySamples : obrPool_.measuredDirectPeakDelay())
+        : 0;
     if (activeParams_.workshopEnabled) {
         return workshop_.currentLatencySamples(detectedNativeSurround_) + obrPeak + limDelay;
     }
@@ -404,6 +428,106 @@ void SpatialEngine::applyUnifiedEq(float* const* chBufs, int numCh,
     }
 }
 
+void SpatialEngine::applyFlavorEq(float* const* chBufs, int numCh, const SpatialParams& p) noexcept {
+    // Orthogonal Stage-B Scene Flavor / Manual Pro-Q EQ (dual-bank 10 ms clickless swap!).
+    // Works on BOTH Headphones and Home Theater speakers; reuses hpCalWork_/hpCalAlt_ sequentially (0 extra stack!).
+    const int eqCh = std::clamp(numCh, 1, kMaxCh);
+    const float userPre = std::isfinite(p.flavorUserPreampDb) ? p.flavorUserPreampDb : 0.0f;
+    const bool effectiveOn = p.flavorEqEnabled &&
+                             (p.flavorPeqCount > 0 || std::abs(userPre) > 0.01f);
+
+    if (!effectiveOn && flavorWetMix_ <= 0.0f) {
+        if (lastFlavorEffectiveOn_ || flavorSwapFade_ > 0) {
+            flavorEq_[0].reset();
+            flavorEq_[1].reset();
+            flavorSwapFade_ = 0;
+            lastFlavorEffectiveOn_ = false;
+        }
+        lastFlavorProfileEpoch_ = p.flavorProfileEpoch;
+        meters_.flavorAutoPreampDb.store(0.0f, std::memory_order_relaxed);
+        return;
+    }
+
+    float flvPreampDb = 0.0f;
+    if (effectiveOn && !lastFlavorEffectiveOn_) {
+        const bool coldStart = (flavorWetMix_ <= 1e-5f);
+        if (coldStart) flavorEq_[flavorActiveBank_].reset();
+        flvPreampDb = flavorEq_[flavorActiveBank_].updateFromPeqSlots(
+            p.flavorPeq, p.flavorPeqCount, 1.0f, userPre, true, /*snapPreamp=*/coldStart);
+        flavorSwapFade_ = 0;
+        lastFlavorProfileEpoch_ = p.flavorProfileEpoch;
+    } else if (effectiveOn && flavorSwapFade_ == 0 && p.flavorProfileEpoch != lastFlavorProfileEpoch_) {
+        const int nextBank = 1 - flavorActiveBank_;
+        flavorEq_[nextBank].reset();
+        flvPreampDb = flavorEq_[nextBank].updateFromPeqSlots(
+            p.flavorPeq, p.flavorPeqCount, 1.0f, userPre, true, /*snapPreamp=*/true);
+        flavorSwapFade_ = transitionFadeTotal_;
+        lastFlavorProfileEpoch_ = p.flavorProfileEpoch;
+    } else if (effectiveOn) {
+        const int dstIdx = (flavorSwapFade_ > 0) ? (1 - flavorActiveBank_) : flavorActiveBank_;
+        flvPreampDb = flavorEq_[dstIdx].updateFromPeqSlots(
+            p.flavorPeq, p.flavorPeqCount, 1.0f, userPre, true, false);
+    } else {
+        flvPreampDb = 0.0f;
+        flavorSwapFade_ = 0;
+    }
+    lastFlavorEffectiveOn_ = effectiveOn;
+    meters_.flavorAutoPreampDb.store(effectiveOn ? flvPreampDb : 0.0f, std::memory_order_relaxed);
+
+    if (effectiveOn && flavorSwapFade_ == 0 && flavorWetMix_ == 1.0f) {
+        bool aliased = false;
+        for (int a = 0; a < eqCh && !aliased; ++a)
+            for (int b = a + 1; b < eqCh; ++b)
+                if (chBufs[a] == chBufs[b]) { aliased = true; break; }
+        if (!aliased) {
+            flavorEq_[flavorActiveBank_].process(chBufs, eqCh, kBlockSize);
+            return;
+        }
+    }
+
+    for (int c = 0; c < eqCh; ++c) {
+        std::memcpy(hpCalWork_[c].data(), chBufs[c], sizeof(float) * kBlockSize);
+    }
+    if (flavorSwapFade_ > 0) {
+        for (int c = 0; c < eqCh; ++c) {
+            std::memcpy(hpCalAlt_[c].data(), chBufs[c], sizeof(float) * kBlockSize);
+        }
+        const int nextBank = 1 - flavorActiveBank_;
+        flavorEq_[flavorActiveBank_].process(hpCalWorkPtrs_.data(), eqCh, kBlockSize);
+        flavorEq_[nextBank].process(hpCalAltPtrs_.data(), eqCh, kBlockSize);
+
+        const float invTotal = 1.0f / static_cast<float>(transitionFadeTotal_);
+        for (int i = 0; i < kBlockSize; ++i) {
+            const float t = (flavorSwapFade_ > 0) ? (1.0f - static_cast<float>(flavorSwapFade_) * invTotal) : 1.0f;
+            if (flavorSwapFade_ > 0) --flavorSwapFade_;
+            for (int c = 0; c < eqCh; ++c) {
+                hpCalWork_[c][i] = hpCalWork_[c][i] + t * (hpCalAlt_[c][i] - hpCalWork_[c][i]);
+            }
+        }
+        if (flavorSwapFade_ == 0) flavorActiveBank_ = nextBank;
+    } else {
+        flavorEq_[flavorActiveBank_].process(hpCalWorkPtrs_.data(), eqCh, kBlockSize);
+    }
+
+    const float tgtMix = effectiveOn ? 1.0f : 0.0f;
+    if (flavorWetMix_ == 1.0f && tgtMix == 1.0f) {
+        for (int c = 0; c < eqCh; ++c) std::memcpy(chBufs[c], hpCalWork_[c].data(), sizeof(float) * kBlockSize);
+    } else {
+        const float step = 1.0f / static_cast<float>(transitionFadeTotal_);
+        for (int i = 0; i < kBlockSize; ++i) {
+            if (flavorWetMix_ < tgtMix) flavorWetMix_ = std::min(tgtMix, flavorWetMix_ + step);
+            else if (flavorWetMix_ > tgtMix) flavorWetMix_ = std::max(tgtMix, flavorWetMix_ - step);
+            for (int c = 0; c < eqCh; ++c) {
+                chBufs[c][i] = chBufs[c][i] + flavorWetMix_ * (hpCalWork_[c][i] - chBufs[c][i]);
+            }
+        }
+        if (!effectiveOn && flavorWetMix_ <= 0.0f) {
+            flavorEq_[0].reset();
+            flavorEq_[1].reset();
+        }
+    }
+}
+
 void SpatialEngine::processStereoBlock(const float* inL, const float* inR,
                                        float* outL, float* outR) noexcept {
     const float* inPtrs[2] = {inL, inR};
@@ -474,11 +598,27 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
                                  (p.nativeLfeDryBypass != lastNativeLfeDryBypass_);
     const bool workshopToggle = (workshopActive != lastWorkshopActive_);
     const bool ws51Swap = workshopActive && detectedNativeSurround_ && (detectedIs51_ != lastDetectedIs51_);
+    const bool useDiscretePinna = !homeTheaterOut && !workshopActive && (p.pinnaProfileId != 0);
+    const bool discreteToggle = (useDiscretePinna != lastUseDiscretePinna_);
     if (p.engineMode != lastEngineMode_ || p.latencyMode != lastLatencyMode_ ||
         p.roomProfile != lastRoomProfile_ || p.outputTarget != lastOutputTarget_ ||
-        detectedNativeSurround_ != lastNativeSurround_ || nativeLfeToggle || workshopToggle || ws51Swap) {
+        detectedNativeSurround_ != lastNativeSurround_ || nativeLfeToggle || workshopToggle ||
+        ws51Swap || discreteToggle) {
         if (p.roomProfile != lastRoomProfile_) {
             obrPool_.clearProfileState(p.roomProfile);
+            bassGainInited_ = false;
+        }
+        if (discreteToggle) {
+            obrPool_.clearAllStates();
+            discreteConvolver_.resetRtState();
+            const int lm = std::clamp(static_cast<int>(p.latencyMode), 0, 2);
+            upmixers_[lm].reset();
+            lr4_.reset();
+            lfeLpf_.reset();
+            std::fill(lfeDelayRing_.begin(), lfeDelayRing_.end(), 0.0f);
+            lfeDelayWrite_ = 0;
+            directDrainBlocks_ = 0;
+            nativeDirectDrainBlocks_ = 0;
             bassGainInited_ = false;
         }
         if (workshopToggle) {
@@ -495,7 +635,7 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
             upmixers_[lm].reset();
             lr4_.reset();
             lfeLpf_.reset();
-            lfeDelayRing_.fill(0.0f);
+            std::fill(lfeDelayRing_.begin(), lfeDelayRing_.end(), 0.0f);
             lfeDelayWrite_ = 0;
             directDrainBlocks_ = 0;
             nativeDirectDrainBlocks_ = 0;
@@ -510,11 +650,18 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
                 hpCalWetMix_ = 0.0f;
                 hpCalSwapFade_ = 0;
                 lastHpCalEffectiveOn_ = false;
+                flavorEq_[0].reset();
+                flavorEq_[1].reset();
+                flavorWetMix_ = 0.0f;
+                flavorSwapFade_ = 0;
+                lastFlavorEffectiveOn_ = false;
+                personalHearing_.reset();
+                hearingTestGen_.stopImmediate();
                 limiter_.reset();
             }
         } else if (nativeLfeToggle) {
             lfeLpf_.reset();
-            lfeDelayRing_.fill(0.0f);
+            std::fill(lfeDelayRing_.begin(), lfeDelayRing_.end(), 0.0f);
             lfeDelayWrite_ = 0;
         }
         transitionFadeSamples_ = transitionFadeTotal_;
@@ -526,9 +673,11 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
         lastDetectedIs51_ = detectedIs51_;
         lastNativeLfeDryBypass_ = p.nativeLfeDryBypass;
         lastWorkshopActive_ = workshopActive;
+        lastUseDiscretePinna_ = useDiscretePinna;
     }
+    meters_.activePinnaDiscrete.store(useDiscretePinna ? 1 : 0, std::memory_order_relaxed);
 
-    // Hard Bypass (skips EQ + Spatial + Leveler + hpCalEq, keeps only hidden safety limiter)
+    // Hard Bypass (skips EQ + Spatial + Leveler + hpCalEq + flavorEq + personalHearing, keeps only hidden safety limiter)
     if (p.bypassAllEffects) {
         if (lastHpCalEffectiveOn_ || hpCalWetMix_ > 0.0f || hpCalSwapFade_ > 0) {
             hpCalEq_[0].reset();
@@ -537,6 +686,16 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
             hpCalSwapFade_ = 0;
             lastHpCalEffectiveOn_ = false;
         }
+        if (lastFlavorEffectiveOn_ || flavorWetMix_ > 0.0f || flavorSwapFade_ > 0) {
+            flavorEq_[0].reset();
+            flavorEq_[1].reset();
+            flavorWetMix_ = 0.0f;
+            flavorSwapFade_ = 0;
+            lastFlavorEffectiveOn_ = false;
+        }
+        personalHearing_.reset();
+        hearingTestGen_.stopImmediate();
+        radarAudition_.cancel();
         if (detectedNativeSurround_ && nOut == 2 && nIn >= 6) {
             downmixSurroundBS775(workInPtrs_.data(), nIn, outCh[0], outCh[1], kBlockSize);
         } else {
@@ -589,7 +748,39 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
     }
 
     // Compute exact active spatializer latency for delay-matched A/B bypass
-    const int obrPeak = homeTheaterOut ? 0 : obrPool_.measuredDirectPeakDelay();
+    const PinnaSlotMetrics discMetrics = useDiscretePinna ? discreteConvolver_.activeMetricsRt() : PinnaSlotMetrics{};
+    const int obrPeak = homeTheaterOut ? 0 : (useDiscretePinna ? discMetrics.peakDelaySamples : obrPool_.measuredDirectPeakDelay());
+    const int activeLfDelay = useDiscretePinna ? discMetrics.lowFreqDelaySamples : obrPool_.measuredLowFreqDelay();
+    const float activeLfGain = useDiscretePinna ? discMetrics.frontalLowFreqGain : obrPool_.roomCal(p.roomProfile).frontalLowFreqGain;
+
+    // Optional lock-free Radar Virtual Speaker Click-to-Audition burst (post-upmixer, zero input-detector hijack!)
+    const int audCh = radarAudition_.generateBlock(
+        audBuf_.data(), kBlockSize,
+        !hearingTestGen_.isActive() && (homeTheaterOut || p.spatialEnabled));
+    auto audRadarSector = [](int winCh) noexcept -> int {
+        switch (winCh) {
+            case 0: return 3;   // FL (+30°)
+            case 1: return 29;  // FR (-30°)
+            case 2: return 0;   // C  (0°)
+            case 4: return 12;  // RL (+135°)
+            case 5: return 20;  // RR (-135°)
+            case 6: return 8;   // SL (+90°)
+            case 7: return 24;  // SR (-90°)
+            default: return 0;
+        }
+    };
+    auto audAzDeg = [](int winCh) noexcept -> float {
+        switch (winCh) {
+            case 0: return +30.0f;
+            case 1: return -30.0f;
+            case 2: return 0.0f;
+            case 4: return +135.0f;
+            case 5: return -135.0f;
+            case 6: return +90.0f;
+            case 7: return -90.0f;
+            default: return 0.0f;
+        }
+    };
     int upmixLatency = 0;
     if (workshopActive) {
         upmixLatency = workshop_.currentLatencySamples(detectedNativeSurround_);
@@ -719,7 +910,19 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
             }
         }
 
-        // Unified Parametric EQ for Home Theater (strictly bypassed when headphone-bound!)
+        // Inject Home Theater radar speaker audition directly into physical speaker channel!
+        if (audCh >= 0 && audCh < nOut) {
+            double audSq = 0.0;
+            for (int i = 0; i < kBlockSize; ++i) {
+                outCh[audCh][i] += audBuf_[i];
+                audSq += static_cast<double>(audBuf_[i]) * audBuf_[i];
+            }
+            const int sec = audRadarSector(audCh);
+            radar16[sec] = std::max(radar16[sec], static_cast<float>(std::sqrt(audSq / kBlockSize)));
+        }
+
+        // Scene Flavor EQ (runs on ALL 6/8 physical speakers!) + Unified Headphone/Manual EQ
+        applyFlavorEq(outCh, nOut, p);
         applyUnifiedEq(outCh, nOut, p, /*homeTheaterOut=*/true);
 
         // Hidden 2 ms True-Peak Safety Limiter across ALL 6/8 speaker channels!
@@ -740,7 +943,7 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
         meters_.inRmsDb.store(10.0f * std::log10(std::max(inRmsAcc_, 1e-10f)), std::memory_order_relaxed);
         meters_.outRmsDb.store(10.0f * std::log10(std::max(outRmsAcc_, 1e-10f)), std::memory_order_relaxed);
         meters_.limiterGrDb.store(limiter_.lastGainReductionDb(), std::memory_order_relaxed);
-        meters_.hpCalAutoPreampDb.store(0.0f, std::memory_order_relaxed);
+        meters_.personalPreampDb.store(0.0f, std::memory_order_relaxed);
         meters_.feedbackTripped.store(limiter_.isFeedbackTripped() ? 1 : 0, std::memory_order_relaxed);
         meters_.algoLatencySamples.store(spatialTotalDelay + limiter_.latencySamples(), std::memory_order_relaxed);
         for (int s = 0; s < kRadarSectors; ++s) {
@@ -812,6 +1015,134 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
         const float wsTrimG = std::pow(10.0f, wsInfo.roomTrimDb / 20.0f);
         for (int s = 0; s < kRadarSectors; ++s) radar16[s] *= wsTrimG;
         trimDb += wsInfo.roomTrimDb;
+    } else if (useDiscretePinna) {
+        // =========================================================================
+        // v1.3 Discrete 14ch Pinna / BRIR Headphone Renderer (KEMAR / SADIE II / SONICOM / Custom WAV)
+        // Red Team #1 [C4/C5/M1]: handles Native 5.1/7.1, 2.0 WideStage3OA/71OBR (via ITU 7.1 VBAP
+        // with applyObrEq=false!), AND VirtualStereo20 cleanly with zero 3OA crosstalk!
+        // =========================================================================
+        for (int c = 0; c < 8; ++c) std::memset(earyWin8_[c].data(), 0, sizeof(float) * kBlockSize);
+        float dryLfeBuf[kBlockSize] = {};
+        bool addDryLfe = false;
+        bool addStereoBass = false;
+
+        if (detectedNativeSurround_) {
+            const float targetSurGain = std::pow(10.0f, std::clamp(p.nativeSurroundTrimDb, -3.0f, 6.0f) / 20.0f);
+            const float targetLfeGain = std::pow(10.0f, std::clamp(p.nativeLfeGainDb, -6.0f, 6.0f) / 20.0f);
+            const float vocMix = std::clamp(p.vocalDirectMix, 0.0f, 1.0f);
+            const float targetVocBoost = std::pow(10.0f, (vocMix * 3.5f) / 20.0f);
+            const int lfeCompDelay = std::clamp(activeLfDelay - lfeLpfGdSamples_, 0, kLfeDelayMax - 1);
+            const float lfePol = (activeLfGain < 0.0f) ? -1.0f : 1.0f;
+            constexpr float kInvSqrt2 = 0.7071067811865475f;
+
+            std::memcpy(earyWin8_[0].data(), workIn_[0].data(), sizeof(float) * kBlockSize);
+            std::memcpy(earyWin8_[1].data(), workIn_[1].data(), sizeof(float) * kBlockSize);
+            for (int i = 0; i < kBlockSize; ++i) {
+                smoothSurroundGain_ += paramSmoothAlpha_ * (targetSurGain - smoothSurroundGain_);
+                smoothLfeGain_ += paramSmoothAlpha_ * (targetLfeGain - smoothLfeGain_);
+                smoothNativeVocalBoost_ += paramSmoothAlpha_ * (targetVocBoost - smoothNativeVocalBoost_);
+
+                earyWin8_[2][i] = workIn_[2][i] * smoothNativeVocalBoost_;
+                if (p.nativeLfeDryBypass) {
+                    const float lfeFilt = lfeLpf_.tick(workIn_[3][i]);
+                    lfeDelayRing_[static_cast<size_t>(lfeDelayWrite_)] = lfeFilt;
+                    int rPos = lfeDelayWrite_ - lfeCompDelay;
+                    if (rPos < 0) rPos += kLfeDelayMax;
+                    dryLfeBuf[i] = lfeDelayRing_[static_cast<size_t>(rPos)] * (kInvSqrt2 * smoothLfeGain_ * lfePol);
+                    if (++lfeDelayWrite_ >= kLfeDelayMax) lfeDelayWrite_ = 0;
+                    addDryLfe = true;
+                } else {
+                    // No dedicated LFE HRIR in 14ch WAV -> fold symmetrically into FL/FR (Red Team #1 [C5])!
+                    const float lfeFold = workIn_[3][i] * (0.5f * smoothLfeGain_);
+                    earyWin8_[0][i] += lfeFold;
+                    earyWin8_[1][i] += lfeFold;
+                }
+                if (detectedIs51_) {
+                    // 5.1 ch4/ch5 -> SL/SR (±90 deg, NEVER split across SL+RL! Red Team #1 [M1])
+                    earyWin8_[6][i] = workIn_[4][i] * smoothSurroundGain_;
+                    earyWin8_[7][i] = workIn_[5][i] * smoothSurroundGain_;
+                } else {
+                    for (int c = 4; c < nIn; ++c) {
+                        earyWin8_[c][i] = workIn_[c][i] * smoothSurroundGain_;
+                    }
+                }
+            }
+            auto chRms = [&](int c) -> float {
+                double e = 0.0;
+                for (int i = 0; i < kBlockSize; ++i) e += double(earyWin8_[c][i]) * earyWin8_[c][i];
+                return static_cast<float>(std::sqrt(e / kBlockSize));
+            };
+            radar16[0] = chRms(2); radar16[3] = chRms(0); radar16[29] = chRms(1);
+            radar16[8] = chRms(6); radar16[24] = chRms(7);
+            if (!detectedIs51_) { radar16[12] = chRms(4); radar16[20] = chRms(5); }
+        } else if (p.engineMode == EngineMode::VirtualStereo20) {
+            std::memcpy(earyWin8_[0].data(), workIn_[0].data(), sizeof(float) * kBlockSize);
+            std::memcpy(earyWin8_[1].data(), workIn_[1].data(), sizeof(float) * kBlockSize);
+            radar16[3] = pkInL * 0.7f;
+            radar16[29] = pkInR * 0.7f;
+        } else {
+            const int lm = std::clamp(static_cast<int>(p.latencyMode), 0, 2);
+            auto& upm = upmixers_[lm];
+            const float* feedL = workIn_[0].data();
+            const float* feedR = workIn_[1].data();
+            if (p.bassBypassEnabled) {
+                lr4_.setCutoff(p.bassBypassHz);
+                lr4_.processSplit(workIn_[0].data(), workIn_[1].data(),
+                                  hiL_.data(), hiR_.data(),
+                                  loDelL_.data(), loDelR_.data(),
+                                  kBlockSize, upm.latencySamples() + activeLfDelay);
+                feedL = hiL_.data();
+                feedR = hiR_.data();
+                addStereoBass = true;
+            }
+            // Essential: applyObrEq=false uses true ITU (30, 90, 135 deg) VBAP instead of KU100-3OA lifts!
+            upm.processToWin71(feedL, feedR, earyWin8Ptrs_.data(), kBlockSize, p, radar16, /*applyObrEq=*/false);
+        }
+
+        // Inject Radar Virtual Speaker audition into exact discrete 7.1 channel!
+        if (audCh >= 0 && audCh < 8) {
+            double audSq = 0.0;
+            for (int i = 0; i < kBlockSize; ++i) {
+                if (audCh == 3) {
+                    dryLfeBuf[i] += audBuf_[i];
+                    addDryLfe = true;
+                } else {
+                    earyWin8_[audCh][i] += audBuf_[i];
+                }
+                audSq += static_cast<double>(audBuf_[i]) * audBuf_[i];
+            }
+            const int sec = audRadarSector(audCh);
+            radar16[sec] = std::max(radar16[sec], static_cast<float>(std::sqrt(audSq / kBlockSize)));
+        }
+
+        // Internal Discrete71Convolver speaker order: 0:FL, 1:FR, 2:C, 3:RL, 4:RR, 5:SL, 6:SR
+        const float* spk7[Discrete71Convolver::kNumSpeakers] = {
+            earyWin8_[0].data(), earyWin8_[1].data(), earyWin8_[2].data(),
+            earyWin8_[4].data(), earyWin8_[5].data(), earyWin8_[6].data(), earyWin8_[7].data()
+        };
+        discreteConvolver_.processBlock(spk7, wetL_.data(), wetR_.data());
+
+        if (addDryLfe) {
+            for (int i = 0; i < kBlockSize; ++i) {
+                wetL_[i] += dryLfeBuf[i];
+                wetR_[i] += dryLfeBuf[i];
+            }
+        }
+        if (addStereoBass) {
+            constexpr float kSqrt2 = 1.41421356237309504880f;
+            constexpr float kBassSideScale = 0.70f;
+            const float gMid  = kSqrt2 * activeLfGain;
+            const float gSide = kSqrt2 * kBassSideScale * activeLfGain;
+            for (int i = 0; i < kBlockSize; ++i) {
+                const float loL = loDelL_[i], loR = loDelR_[i];
+                const float m = 0.5f * (loL + loR);
+                const float s = 0.5f * (loL - loR);
+                wetL_[i] += gMid * m + gSide * s;
+                wetR_[i] += gMid * m - gSide * s;
+            }
+        }
+        // Built-in & imported slots are already BS.1770 loudness-matched to OBR KU100 -> add exact native/music baseline trim
+        trimDb += detectedNativeSurround_ ? nativeRoomCalDb_[rIdx] : modeTrimDb_[static_cast<int>(EngineMode::WideStage71OBR)][rIdx];
     } else if (detectedNativeSurround_) {
         // Native 5.1 / 7.1 game/movie headphone path (ZERO STFT upmix latency!)
         // Reuse pre-allocated earyWin8_ scratch (never used in native surround) for trimmed channel copies.
@@ -1103,6 +1434,25 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
         trimDb += modeTrimDb_[static_cast<int>(EngineMode::WideStage3OA)][rIdx];
     }
 
+    // Inject Radar Virtual Speaker Audition into OBR 3OA path (when OBRDefault is active; works in 2.0 AND 7.1!)
+    if (!useDiscretePinna && audCh >= 0 && audCh < 8) {
+        double audSq = 0.0;
+        for (int i = 0; i < kBlockSize; ++i) audSq += static_cast<double>(audBuf_[i]) * audBuf_[i];
+        const int sec = audRadarSector(audCh);
+        radar16[sec] = std::max(radar16[sec], static_cast<float>(std::sqrt(audSq / kBlockSize)));
+        if (audCh == 3) {
+            for (int i = 0; i < kBlockSize; ++i) { wetL_[i] += audBuf_[i]; wetR_[i] += audBuf_[i]; }
+        } else {
+            float shW[16] = {};
+            WideStage3OAUpmixer::computeHorizontalSH3(audAzDeg(audCh) * (3.1415926535f / 180.0f), shW);
+            for (int q = 0; q < 16; ++q) {
+                const float w = shW[q];
+                for (int i = 0; i < kBlockSize; ++i) shDir_[q][i] = audBuf_[i] * w;
+            }
+            obrPool_.decode3OA(p.roomProfile, shDirPtrs_.data(), wetL_.data(), wetR_.data(), /*accumulate=*/true);
+        }
+    }
+
     // Apply calibrated mode gain + clickless 10 ms transition fade + 10 ms spatialEnabled A/B crossfade
     const float modeGain = std::pow(10.0f, trimDb / 20.0f);
     const float userDryGain = std::pow(10.0f, p.userTrimDb / 20.0f);
@@ -1143,7 +1493,30 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
     leveler_.process(oL, oR, delayedDryL_.data(), delayedDryR_.data(), kBlockSize, p.levelerStrength);
     meters_.levelerGainDb.store(leveler_.lastGainDb(), std::memory_order_relaxed);
 
-    // 5b. Dedicated Unified Parametric EQ / Headphone Hardware Calibration EQ (clickless dual-bank!)
+    // 5a. Stage B: Scene Flavor / Manual Pro-Q EQ (orthogonal to Headphone AutoEq -> 0.000e+00 when OFF!)
+    applyFlavorEq(outCh, std::min(nOut, 2), p);
+
+    // Optional built-in AuditionPreview (gentle broadband chord loop) injected BEFORE PersonalHearingEq
+    // so clicking "声音测试" on the "耳朵" page lets you audition PersonalHearingEq, Strength & Balance live!
+    const bool auditionPre = hearingTestGen_.isAuditionPreview();
+    if (auditionPre) {
+        hearingTestGen_.processStereo(oL, oR, kBlockSize, !p.bypassAllEffects);
+    }
+
+    // 5b. Stage C: Personal L/R Independent Hearing Compensation EQ + Overall Balance (Headphones only -> 0.000e+00 OFF!)
+    personalHearing_.update(p.personalHearingEnabled, p.personalHearingStrength,
+                            p.personalHearingAbBypass, p.personalLeftDb, p.personalRightDb,
+                            p.personalBalanceDb, p.personalHearingEpoch);
+    personalHearing_.processStereo(oL, oR, kBlockSize);
+    meters_.personalPreampDb.store(personalHearing_.lastSharedPreampDb(), std::memory_order_relaxed);
+
+    // 5c. Lock-Free 240 ms Lease-Guarded Calibration Stimulus Generator (bypasses Leveler/flavorEq/personalEq;
+    //     sits right BEFORE hpCalEq so active AutoEq headphone calibration remains ON during testing!)
+    if (!auditionPre) {
+        hearingTestGen_.processStereo(oL, oR, kBlockSize, !p.bypassAllEffects);
+    }
+
+    // 5d. Stage A: Dedicated Unified Headphone Hardware Calibration EQ (clickless dual-bank!)
     applyUnifiedEq(outCh, std::min(nOut, 2), p, /*homeTheaterOut=*/false);
 
     // 6. Hidden Lookahead 4x True-Peak Safety Limiter (-1.0 dBTP) + Raw-Capture 50 ms Feedback Breaker

@@ -37,6 +37,8 @@ set(SPATIAL_DSP_SOURCES
     src/dsp/obr_pool.cpp
     src/dsp/eq_bank.cpp
     src/dsp/autoeq_calibrator.cpp
+    src/dsp/personal_hearing.cpp
+    src/dsp/discrete_pinna.cpp
     src/dsp/workshop_sandbox.cpp
     src/dsp/workshop_engine.cpp
     src/dsp/spatial_engine.cpp
@@ -133,6 +135,7 @@ add_executable(SpatialStage WIN32
     src/app/gui_eq_state.cpp
     src/app/gui_eq_proq.cpp
     src/app/gui_eq_headphone.cpp
+    src/app/gui_ear_page.cpp
     src/app/gui_workshop_page.cpp
     src/app/gui_tools_pages.cpp
     src/app/gui_app.cpp

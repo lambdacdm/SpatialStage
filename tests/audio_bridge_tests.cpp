@@ -636,16 +636,17 @@ static void testAutoEqStoreSecurityAndConfigPersistence() {
         }
         AppConfig inCfg{};
         const bool ok = ConfigStore::loadFromPath(cfgPath, inCfg, false);
+        // v11 -> v15 upgrades untouched old default 0.65 -> 1.00 (while custom strengths like 0.78 above stay untouched!)
         CHECK(ok &&
               inCfg.params.hpCalEqEnabled &&
               inCfg.params.hpCalBypassInHomeTheater &&
-              std::abs(inCfg.hpCalOptStrength - 0.65f) < 0.005f &&
+              std::abs(inCfg.hpCalOptStrength - 1.00f) < 0.005f &&
               std::abs(inCfg.params.hpCalEqStrength - 1.0f) < 0.005f &&
               inCfg.hpCalBaseCount == 2 &&
               std::abs(inCfg.hpCalBaseBands[0].gainDb - 10.0f) < 0.02f &&
-              std::abs(inCfg.params.hpCalPeq[0].gainDb - 6.5f) < 0.02f &&
-              std::abs(inCfg.params.hpCalPeq[1].gainDb - (-2.6f)) < 0.02f,
-              "v11->v12 HP migration: optStr=%.2f, eqStr=%.2f, base0=%+.2f, active0=%+.2f, active1=%+.2f",
+              std::abs(inCfg.params.hpCalPeq[0].gainDb - 10.0f) < 0.02f &&
+              std::abs(inCfg.params.hpCalPeq[1].gainDb - (-4.0f)) < 0.02f,
+              "v11->v15 HP migration (0.65->1.00 default upgrade): optStr=%.2f, eqStr=%.2f, base0=%+.2f, active0=%+.2f, active1=%+.2f",
               inCfg.hpCalOptStrength, inCfg.params.hpCalEqStrength,
               inCfg.hpCalBaseBands[0].gainDb, inCfg.params.hpCalPeq[0].gainDb, inCfg.params.hpCalPeq[1].gainDb);
         DeleteFileW(cfgPath.c_str());
@@ -678,18 +679,18 @@ static void testAutoEqStoreSecurityAndConfigPersistence() {
         for (int i = 0; i < 4; ++i) {
             if (inCfg.blueScenes[i].eqEnabled || inCfg.greenScenes[i].eqEnabled) anyGhostEq = true;
         }
+        // In v14, legacy unbound GEQ+Shelves migrates cleanly into Stage-B flavorEq (with hpCalEq OFF -> zero double-EQ!)
         CHECK(ok &&
-              inCfg.params.hpCalEqEnabled &&
-              !inCfg.params.hpCalBypassInHomeTheater &&
-              std::abs(inCfg.params.hpCalEqStrength - 1.0f) < 0.005f &&
-              std::abs(inCfg.params.hpCalUserPreampDb - (-1.8f)) < 0.02f &&
-              inCfg.params.hpCalPeqCount >= 12 &&
-              std::abs(inCfg.params.hpCalPeq[0].gainDb - 3.5f) < 0.02f &&
-              std::abs(inCfg.params.hpCalPeq[5].gainDb - (-2.0f)) < 0.02f &&
+              !inCfg.params.hpCalEqEnabled &&
+              inCfg.params.flavorEqEnabled &&
+              std::abs(inCfg.params.flavorUserPreampDb - (-1.8f)) < 0.02f &&
+              inCfg.params.flavorPeqCount >= 12 &&
+              std::abs(inCfg.params.flavorPeq[0].gainDb - 3.5f) < 0.02f &&
+              std::abs(inCfg.params.flavorPeq[5].gainDb - (-2.0f)) < 0.02f &&
               !anyGhostEq,
-              "v11->v12 Legacy GEQ+Shelves migration: bands=%d, b0=%+.2f, b5=%+.2f, pre=%+.2f, ghostEq=%d",
-              inCfg.params.hpCalPeqCount, inCfg.params.hpCalPeq[0].gainDb, inCfg.params.hpCalPeq[5].gainDb,
-              inCfg.params.hpCalUserPreampDb, anyGhostEq ? 1 : 0);
+              "v11->v14 Legacy GEQ+Shelves -> Stage-B flavorEq migration: bands=%d, b0=%+.2f, b5=%+.2f, pre=%+.2f, hpOn=%d, ghostEq=%d",
+              inCfg.params.flavorPeqCount, inCfg.params.flavorPeq[0].gainDb, inCfg.params.flavorPeq[5].gainDb,
+              inCfg.params.flavorUserPreampDb, inCfg.params.hpCalEqEnabled ? 1 : 0, anyGhostEq ? 1 : 0);
         DeleteFileW(cfgPath.c_str());
     }
 
@@ -703,6 +704,7 @@ static void testAutoEqStoreSecurityAndConfigPersistence() {
         ConfigStore::initDefaultScenes(outCfg);
         outCfg.bridgeLatencyProfile = BridgeLatencyProfile::LowLatency;
         outCfg.gameAutoPresetEnabled = false;
+        outCfg.params.personalBalanceDb = -2.3f;
         GamePresetRule r1{};
         r1.exeKey = L"CS2.exe\r\ninject=1|bad";
         r1.mode = GamePresetMode::CompetitiveFps;
@@ -720,6 +722,7 @@ static void testAutoEqStoreSecurityAndConfigPersistence() {
         CHECK(ConfigStore::loadFromPath(cfgPath, inCfg, false) &&
               inCfg.bridgeLatencyProfile == BridgeLatencyProfile::LowLatency &&
               !inCfg.gameAutoPresetEnabled &&
+              std::abs(inCfg.params.personalBalanceDb - (-2.3f)) < 0.01f &&
               inCfg.gamePresetRules.size() == 2 &&
               inCfg.gamePresetRules[0].exeKey == L"cs2.exeinject1bad" &&
               inCfg.gamePresetRules[0].mode == GamePresetMode::CompetitiveFps &&
@@ -1283,7 +1286,204 @@ static void testGamePresetResolverStateMachine() {
               !dOff.isEngaged && dOff.shouldRestorePriorScene && !dOff.needsBackgroundSessionPoll,
               "Remembered per-game tweaks overlay & Master toggle OFF clean restore passed");
     }
+
+    // 8. v1.3 Per-Game EQ Preset Classification + Non-Destructive EQ Override & Restore
+    {
+        CHECK(game_preset_util::classifyGameEqPresetId(L"cs2.exe") == 15 &&
+              game_preset_util::classifyGameEqPresetId(L"VALORANT-Win64-Shipping.exe") == 16 &&
+              game_preset_util::classifyGameEqPresetId(L"TslGame.exe") == 17 &&
+              game_preset_util::classifyGameEqPresetId(L"Cyberpunk2077.exe") == 18 &&
+              game_preset_util::classifyGameEqPresetId(L"osu!.exe") == 0,
+              "classifyGameEqPresetId maps CS2/Valorant/PUBG/3A cleanly and skips rhythm games");
+
+        GamePresetResolver r;
+        GameResolverInput in{};
+        in.virtualEndpointId = kVirt;
+        in.physicalEndpointId = kPhys;
+        in.globalModeRunning = true;
+        in.sessions = { makeSession(901, L"cs2.exe", AppCategory::Game, true, true, false, { kVirt }) };
+        auto dEnter = r.tick(in, 1000);
+        // User overrides EQ manually -> resolver yields and never fights!
+        r.notifyUserManualEqChange(1500);
+        auto dAfterMan = r.tick(in, 2000);
+        // Relaunch with new PID -> auto-EQ engages again and restores cleanly on exit!
+        in.sessions.clear();
+        r.tick(in, 2500);
+        r.tick(in, 7000);
+        in.sessions = { makeSession(902, L"TslGame.exe", AppCategory::Game, true, true, false, { kVirt }) };
+        auto dPubg = r.tick(in, 8000);
+        in.sessions.clear();
+        r.tick(in, 9000);
+        auto dExit = r.tick(in, 14000);
+        CHECK(dEnter.gameEqChanged && dEnter.effectiveGameEqId == 15 &&
+              dAfterMan.eqOverriddenByUser && !dAfterMan.gameEqChanged &&
+              dPubg.gameEqChanged && dPubg.effectiveGameEqId == 17 &&
+              dExit.shouldRestorePriorEq && dExit.gameEqChanged,
+              "Game EQ overlay auto-engage, manual-override respect, new-PID reset & clean exit restore passed");
+    }
 }
+
+#ifndef SPATIAL_AUDIO_BRIDGE_STANDALONE_TEST
+static void testConfigStoreV14RoundTripAndCollisionGuard() {
+    std::printf("\n=== Audio Test: ConfigStore v14 FlavorEQ / Hearing / Pinna / Hotkey Collision Guard ===\n");
+    const std::wstring tmpPath = (std::filesystem::temp_directory_path() / L"spatialstage_v14_roundtrip_test.ini").wstring();
+    std::error_code ec;
+    std::filesystem::remove(tmpPath, ec);
+
+    AppConfig outCfg{};
+    ConfigStore::initDefaultScenes(outCfg);
+    outCfg.blueScenes[static_cast<size_t>(SceneSlot::Music)].flavorEqEnabled = true;
+    outCfg.blueScenes[static_cast<size_t>(SceneSlot::Music)].flavorPresetId = EqPresetId::MusicVocalAcg;
+    outCfg.blueScenes[static_cast<size_t>(SceneSlot::Music)].flavorPeqCount = 2;
+    outCfg.blueScenes[static_cast<size_t>(SceneSlot::Music)].flavorPeq[0] = { true, 0, 2200.0f, 2.8f, 0.95f };
+    outCfg.blueScenes[static_cast<size_t>(SceneSlot::Music)].flavorPeq[1] = { true, 1, 100.0f, -1.5f, 0.71f };
+    outCfg.blueScenes[static_cast<size_t>(SceneSlot::Music)].flavorUserPreampDb = -1.5f;
+    outCfg.userEqSlots[0].name = "深夜人声";
+    outCfg.userEqSlots[0].hasData = true;
+    outCfg.userEqSlots[0].bandCount = 1;
+    outCfg.userEqSlots[0].bands[0] = { true, 0, 2500.0f, 2.2f, 1.0f };
+    outCfg.pinnedMusicExtraPreset = EqPresetId::MusicWarm;
+    outCfg.pinnedGameExtraPreset = EqPresetId::GameTarkov;
+    outCfg.params.personalHearingEnabled = true;
+    outCfg.params.personalHearingStrength = 0.75f;
+    outCfg.params.personalLeftDb[2] = +2.5f;
+    outCfg.params.personalRightDb[2] = -1.5f;
+    outCfg.hpCalRecentKeys = {
+        "oratory1990|over-ear|Sennheiser HD 650",
+        "oratory1990|over-ear|Sony WH-1000XM5",
+        "oratory1990|over-ear|AKG K701",
+        "oratory1990|over-ear|HIFIMAN Sundara",
+        "oratory1990|over-ear|Extra Fifth Should Truncate"
+    };
+    outCfg.hearingProfile.hasMeasurement = true;
+    outCfg.hearingProfile.rawThreshLDbfs = { -55.0f, -58.0f, -92.0f, -63.0f, -60.0f, -54.0f };
+    outCfg.hearingProfile.rawThreshRDbfs = { -56.0f, -59.0f, -91.5f, -64.0f, -61.0f, -55.0f };
+    outCfg.params.pinnaProfileId = static_cast<int>(PinnaProfileId::SadieII);
+    outCfg.params.pinnaDecayPct = 0.45f;
+    outCfg.params.pinnaEarlyRefEnabled = true;
+    // Deliberately collide pinna hotkey with main hotkey -> loader must auto-resolve to Win+Alt+H!
+    outCfg.hotkeyModifiers = 0x0001 | 0x0008;
+    outCfg.hotkeyVk = 'V';
+    outCfg.pinnaHotkeyEnabled = true;
+    outCfg.pinnaHotkeyModifiers = 0x0001 | 0x0008;
+    outCfg.pinnaHotkeyVk = 'V';
+    ConfigStore::applySceneProfile(outCfg.params, outCfg.blueScenes[static_cast<size_t>(SceneSlot::Music)]);
+
+    const bool saved = ConfigStore::saveToPath(tmpPath, outCfg);
+    AppConfig inCfg{};
+    const bool loaded = ConfigStore::loadFromPath(tmpPath, inCfg, false);
+    std::filesystem::remove(tmpPath, ec);
+
+    const auto& mus = inCfg.blueScenes[static_cast<size_t>(SceneSlot::Music)];
+    CHECK(saved && loaded &&
+          mus.flavorEqEnabled && mus.flavorPresetId == EqPresetId::MusicVocalAcg &&
+          mus.flavorPeqCount == 2 && std::abs(mus.flavorUserPreampDb + 1.5f) < 0.01f &&
+          inCfg.userEqSlots[0].hasData && inCfg.userEqSlots[0].name == "深夜人声" &&
+          inCfg.pinnedMusicExtraPreset == EqPresetId::MusicWarm &&
+          inCfg.pinnedGameExtraPreset == EqPresetId::GameTarkov &&
+          inCfg.params.personalHearingEnabled &&
+          std::abs(inCfg.params.personalHearingStrength - 0.75f) < 0.01f &&
+          std::abs(inCfg.params.personalLeftDb[2] - 2.5f) < 0.01f &&
+          inCfg.hearingProfile.hasMeasurement &&
+          inCfg.hpCalRecentKeys.size() == 4 &&
+          inCfg.hpCalRecentKeys[0] == "oratory1990|over-ear|Sennheiser HD 650" &&
+          inCfg.hpCalRecentKeys[3] == "oratory1990|over-ear|HIFIMAN Sundara" &&
+          std::abs(inCfg.hearingProfile.rawThreshLDbfs[2] - (-92.0f)) < 0.05f &&
+          std::abs(inCfg.hearingProfile.rawThreshRDbfs[2] - (-91.5f)) < 0.05f &&
+          inCfg.params.pinnaProfileId == static_cast<int>(PinnaProfileId::SadieII) &&
+          std::abs(inCfg.params.pinnaDecayPct - 0.45f) < 0.01f &&
+          inCfg.params.pinnaEarlyRefEnabled &&
+          inCfg.pinnaHotkeyVk != inCfg.hotkeyVk,
+          "ConfigStore v14 round-trip & hotkey collision auto-guard passed");
+
+    // Verify v15 -> v16 migration: untouched 0.60 ear strength upgrades to 1.00, custom 0.75 preserved,
+    // legacy headphone manual Preamp scrubbed to 0.0, and fresh initDefaultScenes defaults to 1.00!
+    {
+        AppConfig fresh{};
+        ConfigStore::initDefaultScenes(fresh);
+        CHECK(std::abs(fresh.params.personalHearingStrength - 1.00f) < 0.005f,
+              "initDefaultScenes defaults personalHearingStrength to 1.00f (zero-DSP-touch)");
+
+        const std::wstring migPath = std::filesystem::temp_directory_path() / L"spatialstage_v15_mig_test.ini";
+        {
+            std::ofstream mf(migPath, std::ios::trunc);
+            mf << "dspTuningVersion=15\n"
+               << "personalHearingStrength=0.60\n"
+               << "hpCalUserPreampDb=-6.0\n";
+        }
+        AppConfig migCfg{};
+        const bool ok1 = ConfigStore::loadFromPath(migPath, migCfg, false);
+        std::filesystem::remove(migPath, ec);
+        CHECK(ok1 &&
+              std::abs(migCfg.params.personalHearingStrength - 1.00f) < 0.005f &&
+              std::abs(migCfg.params.hpCalUserPreampDb) < 0.005f,
+              "v15 -> v16 migration upgrades 0.60 ear strength -> 1.00 and scrubs legacy hpCalUserPreampDb");
+
+        const std::wstring custPath = std::filesystem::temp_directory_path() / L"spatialstage_v15_cust_test.ini";
+        {
+            std::ofstream cf(custPath, std::ios::trunc);
+            cf << "dspTuningVersion=15\n"
+               << "personalHearingStrength=0.75\n";
+        }
+        AppConfig custCfg{};
+        const bool ok2 = ConfigStore::loadFromPath(custPath, custCfg, false);
+        std::filesystem::remove(custPath, ec);
+        CHECK(ok2 && std::abs(custCfg.params.personalHearingStrength - 0.75f) < 0.005f,
+              "v15 -> v16 migration preserves custom non-0.60 personalHearingStrength (0.75)");
+    }
+
+    // Verify per-scene headphone storage ("应用于所有声场预设" ON vs OFF) + backward compat with old config.ini
+    {
+        const std::wstring hpScPath = std::filesystem::temp_directory_path() / L"spatialstage_hp_scene_test.ini";
+        AppConfig outHp{};
+        ConfigStore::initDefaultScenes(outHp);
+        CHECK(outHp.hpCalApplyAllScenes, "hpCalApplyAllScenes defaults to true");
+
+        outHp.hpCalApplyAllScenes = false;
+        outHp.activeBlueScene = SceneSlot::Music;
+        auto& hpMus = outHp.sceneHeadphones[static_cast<size_t>(SceneSlot::Music)];
+        hpMus.eqEnabled = true;
+        hpMus.selectedKey = "oratory1990|over-ear|Sennheiser HD 650";
+        hpMus.selectedName = "Sennheiser HD 650";
+        hpMus.peqCount = 1;
+        hpMus.peq[0] = { true, 0, 100.0f, 3.0f, 1.0f };
+
+        auto& hpGame = outHp.sceneHeadphones[static_cast<size_t>(SceneSlot::Game)];
+        hpGame.eqEnabled = true;
+        hpGame.selectedKey = "oratory1990|in-ear|Moondrop Blessing 3";
+        hpGame.selectedName = "Moondrop Blessing 3";
+        hpGame.targetMode = 1;
+        hpGame.optStrength = 0.80f;
+        hpGame.peqCount = 1;
+        hpGame.peq[0] = { true, 0, 3000.0f, -2.5f, 2.0f };
+
+        ConfigStore::applyHeadphoneConfig(outHp, hpMus);
+        const bool okSave = ConfigStore::saveToPath(hpScPath, outHp);
+        AppConfig inHp{};
+        const bool okLoad = ConfigStore::loadFromPath(hpScPath, inHp, false);
+        std::filesystem::remove(hpScPath, ec);
+
+        const uint32_t epBeforeSame = inHp.params.hpCalProfileEpoch;
+        const bool chgSame = ConfigStore::applyHeadphoneConfig(inHp, inHp.sceneHeadphones[static_cast<size_t>(SceneSlot::Music)]);
+        const uint32_t epAfterSame = inHp.params.hpCalProfileEpoch;
+        const bool chgGame = ConfigStore::applyHeadphoneConfig(inHp, inHp.sceneHeadphones[static_cast<size_t>(SceneSlot::Game)]);
+        const uint32_t epAfterGame = inHp.params.hpCalProfileEpoch;
+
+        CHECK(okSave && okLoad &&
+              !inHp.hpCalApplyAllScenes &&
+              inHp.sceneHeadphones[static_cast<size_t>(SceneSlot::Music)].selectedName == "Sennheiser HD 650" &&
+              inHp.sceneHeadphones[static_cast<size_t>(SceneSlot::Game)].selectedName == "Moondrop Blessing 3" &&
+              !chgSame && (epAfterSame == epBeforeSame) &&
+              chgGame && (epAfterGame == epBeforeSame + 1u) &&
+              inHp.hpCalSelectedName == "Moondrop Blessing 3" &&
+              inHp.hpCalTargetMode == 1 &&
+              std::abs(inHp.hpCalOptStrength - 0.80f) < 0.01f &&
+              inHp.params.hpCalPeqCount == 1 &&
+              std::abs(inHp.params.hpCalPeq[0].gainDb + 2.5f) < 0.01f,
+              "Per-scene headphone persistence, scene switch, and zero-glitch identical-epoch guard passed");
+    }
+}
+#endif
 
 int main() {
     testDriftResamplerSoak(+200.0);
@@ -1299,6 +1499,7 @@ int main() {
     testConfigStoreBlueGreenDefaults();
     testAppRouterSehSelfProbe();
     testAutoEqStoreSecurityAndConfigPersistence();
+    testConfigStoreV14RoundTripAndCollisionGuard();
 #endif
 
     std::printf("\n============================================\n");

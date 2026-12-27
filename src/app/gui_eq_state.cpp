@@ -10,6 +10,7 @@
 #include <string>
 
 #include "app/gui_eq_internal.h"
+#include "app/ui_typography.h"
 #include "app/ui_widgets.h"
 #include "dsp/eq_bank.h"
 #include "imgui.h"
@@ -22,7 +23,8 @@ using namespace eq_ui;
 void SpatialStageApp::initAutoEqUi() {
     autoEqStore_.setSmokeTestMode(smokeTestMode_);
     config_.params.hpCalEqStrength = 1.0f; // WYSIWYG nodes on Pro-Q canvas!
-    FormatPreampText(config_.params.hpCalUserPreampDb, hpPreampBuf_, sizeof(hpPreampBuf_));
+    // Headphone page uses pure BS.1770 auto-loudness (no manual Preamp UI -> enforce 0 dB at startup!)
+    config_.params.hpCalUserPreampDb = 0.0f;
 
     const bool hpBound = !config_.hpCalSelectedKey.empty() || config_.hpCalCustomMode;
     config_.params.hpCalBypassInHomeTheater = hpBound;
@@ -49,18 +51,184 @@ void SpatialStageApp::initAutoEqUi() {
         if (config_.params.hpCalPeqCount == 0 && !config_.hpCalManualModified) {
             rebuildActiveEqFromBaseBands(config_.params.hpCalEqEnabled, false, false);
         }
-    } else if (!hpBound && config_.params.hpCalPeqCount == 0) {
-        // Fresh unbound install -> seed friendly 10-band flat starter nodes (bit-exact 0 dB bypass!)
-        seedStarterTenBandEq(/*resetPreamp=*/false, /*saveToDisk=*/false);
     }
 
-    if (config_.params.hpCalPeqCount > 0) {
-        proQ_.selectedBand = std::clamp(proQ_.selectedBand, 0, config_.params.hpCalPeqCount - 1);
+    // Ensure Stage-B Flavor Pro-Q canvas always opens with 10 clean 0 dB nodes if empty (bit-exact bypass when 0 dB!)
+    if (config_.params.flavorPeqCount == 0) {
+        seedStarterTenBandEq(/*resetPreamp=*/false, /*saveToDisk=*/false);
+    }
+    FormatPreampText(config_.params.flavorUserPreampDb, flavorPreampBuf_, sizeof(flavorPreampBuf_));
+
+    if (config_.params.flavorPeqCount > 0) {
+        proQ_.selectedBand = std::clamp(proQ_.selectedBand, 0, config_.params.flavorPeqCount - 1);
     } else {
         proQ_.selectedBand = -1;
     }
     hpUi_.popupSearchDirty = true;
     hpUi_.pageSearchDirty = true;
+}
+
+void SpatialStageApp::syncHeadphoneUiAfterSceneChange() {
+    hpUi_.activeFormFactor = HeadphoneFormFactor::OverEar;
+    hpUi_.activeHasSameRigHd650 = false;
+    if (!config_.hpCalSelectedKey.empty() && !config_.hpCalCustomMode) {
+        if (autoEqStore_.ensureLoaded()) {
+            AutoEqCatalogItem item{};
+            if (autoEqStore_.findByKey(config_.hpCalSelectedKey, item)) {
+                hpUi_.activeFormFactor = item.formFactor;
+                hpUi_.activeHasSameRigHd650 = (item.hd650EntryIdx >= 0);
+            }
+        }
+    }
+    eqCaches_.hpPlotValid = false;
+    eqCaches_.preampValid = false;
+    proQ_.hpOverlayCacheValid = false;
+}
+
+// =============================================================================
+// VIEW 2: 均衡 (HEADPHONES: 曲线 | 耳机  ·  HOME THEATER: 均衡 ONLY!)
+// =============================================================================
+void SpatialStageApp::renderPageEqualizer(float width, float height) {
+    ImGui::BeginChild("##page_eq", ImVec2(width, height), ImGuiChildFlags_None,
+                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+
+    const float padX = (width < dp(900.0f)) ? dp(22.0f) : dp(34.0f);
+    const float contentW = width - padX * 2.0f;
+    const float topY = dp(12.0f);
+    const bool narrowTopBar = (contentW < dp(860.0f));
+    const bool isHt = (config_.params.outputTarget != OutputTarget::Headphones);
+
+    if (isHt && eqSubTab_ != 0) {
+        eqSubTab_ = 0;
+    }
+
+    // 1) Sub-Navigation: Headphones -> [ 曲线 | 耳机 ]; Home Theater -> Clean "音箱均衡" badge!
+    const float subTabH = dp(36.0f);
+    float leftCtrlW = 0.0f;
+    if (isHt) {
+        const char* htBadge = narrowTopBar ? "均衡" : "音箱均衡";
+        ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, narrowTopBar ? typo::kAction : typo::kControlStrong);
+        const ImVec2 ts = ImGui::CalcTextSize(htBadge);
+        leftCtrlW = ts.x + dp(28.0f);
+        ImGui::SetCursorPos(ImVec2(padX, topY));
+        const ImVec2 p0 = ImGui::GetCursorScreenPos();
+        const ImVec2 p1(p0.x + leftCtrlW, p0.y + subTabH);
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        dl->AddRectFilled(p0, p1, IM_COL32(38, 216, 246, 36), dp(8.0f));
+        dl->AddRect(p0, p1, IM_COL32(38, 216, 246, 155), dp(8.0f), 0, 1.15f);
+        dl->AddText(ImVec2(p0.x + (leftCtrlW - ts.x) * 0.5f, p0.y + (subTabH - ts.y) * 0.5f),
+                    kColTextPrimary, htBadge);
+        ImGui::Dummy(ImVec2(leftCtrlW, subTabH));
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+            DolbyTooltip("作用于多声道物理音箱", dpiScale_);
+        }
+        ImGui::PopFont();
+    } else {
+        const float subTabW = narrowTopBar ? dp(148.0f) : dp(164.0f);
+        leftCtrlW = subTabW;
+        ImGui::SetCursorPos(ImVec2(padX, topY));
+        const ImVec2 segScrP0 = ImGui::GetCursorScreenPos();
+        const char* eqSubLbls[2] = { "曲线", "耳机" };
+        ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular,
+                        narrowTopBar ? typo::kAction : typo::kControlStrong);
+        int nextSubTab = std::clamp(eqSubTab_, 0, 1);
+        if (DolbySegmented("##eq_subtabs", eqSubLbls, 2, &nextSubTab, subTabW, subTabH, dpiScale_)) {
+            commitPendingFlavorPreampEdit();
+            commitPendingInspectorEdit();
+            eqSubTab_ = nextSubTab;
+            if (eqSubTab_ == static_cast<int>(EqSubTab::Headphone)) {
+                autoEqStore_.ensureLoaded();
+            }
+        }
+        ImGui::PopFont();
+
+        // Subtle status indicator dots on inactive tab when its orthogonal EQ stage is active!
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const float eachW = subTabW * 0.5f;
+        const float dotY = segScrP0.y + dp(9.0f);
+        if (eqSubTab_ != 0 && config_.params.flavorEqEnabled) {
+            dl->AddCircleFilled(ImVec2(segScrP0.x + eachW - dp(10.0f), dotY), dp(3.0f), kColCyan, 10);
+        }
+        const bool hpBound = !config_.hpCalSelectedKey.empty() || config_.hpCalCustomMode;
+        if (eqSubTab_ != 1 && hpBound && config_.params.hpCalEqEnabled) {
+            const bool hpPaused = (config_.params.hpCalBypassInHomeTheater &&
+                                   config_.params.hpCalOnlyWhenSpatialOn && !config_.params.spatialEnabled);
+            dl->AddCircleFilled(ImVec2(segScrP0.x + subTabW - dp(10.0f), dotY), dp(3.0f),
+                                hpPaused ? kColAmber : kColCyan, 10);
+        }
+    }
+
+    // 2) Master Toggle (aligned at exact same X on both 曲线 & 耳机; vertical Preamp lives inside 曲线 canvas!)
+    {
+        auto& p = config_.params;
+        const bool isCurve = (eqSubTab_ == static_cast<int>(EqSubTab::Curve));
+        const float togX = padX + leftCtrlW + dp(narrowTopBar ? 10.0f : 14.0f);
+        const char* togOnLbl  = narrowTopBar ? "开" : "已开启";
+        const char* togOffLbl = narrowTopBar ? "关" : "已关闭";
+        ImGui::SetCursorPos(ImVec2(togX, topY + dp(4.0f)));
+        ImGui::PushFont(fonts_.regular, typo::kControl);
+        if (isCurve) {
+            if (DolbyToggle("##eq_flavor_on", &p.flavorEqEnabled, togOnLbl, togOffLbl, dpiScale_)) {
+                if (gameEqOverlayActive_) {
+                    gameEqOverlayActive_ = false;
+                    gamePresetResolver_.notifyUserManualEqChange(appMonotonicMs());
+                }
+                pushParamsAndSave(true);
+            }
+        } else {
+            if (DolbyToggle("##eq_hp_on", &p.hpCalEqEnabled, togOnLbl, togOffLbl, dpiScale_)) {
+                pushParamsAndSave(true);
+            }
+        }
+        ImGui::PopFont();
+    }
+
+    if (eqSubTab_ == static_cast<int>(EqSubTab::Headphone)) {
+        renderEqualizerHeadphoneSubPage(width, height, padX, contentW, topY, narrowTopBar);
+    } else {
+        renderEqualizerProQSubPage(width, height, padX, contentW, topY, narrowTopBar);
+    }
+    ImGui::EndChild();
+}
+
+// =============================================================================
+// VIEW 3: 听觉 (STANDALONE PERSONAL HEARING CALIBRATION + 7.1 PINNA/BRIR PAGE!)
+// =============================================================================
+void SpatialStageApp::renderPageHearing(float width, float height) {
+    ImGui::BeginChild("##page_hearing", ImVec2(width, height), ImGuiChildFlags_None,
+                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+
+    const float padX = (width < dp(900.0f)) ? dp(22.0f) : dp(34.0f);
+    const float contentW = width - padX * 2.0f;
+    const float topY = dp(12.0f);
+    const bool narrowTopBar = (contentW < dp(860.0f));
+
+    // Clean standalone header: Bold "听觉校准" + Master Switch (NO sub-tab clutter!)
+    {
+        const float hdrH = dp(36.0f);
+        const float togH = std::round(28.0f * dpiScale_);
+        ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, typo::kCardTitle);
+        const char* hTitle = "听觉校准";
+        const float hTitleW = ImGui::CalcTextSize(hTitle).x;
+        const float hTitleH = ImGui::GetTextLineHeight();
+        ImGui::SetCursorPos(ImVec2(padX, topY + (hdrH - hTitleH) * 0.5f));
+        ImGui::TextColored(ImVec4(0.96f, 0.98f, 1.0f, 1.0f), "%s", hTitle);
+        ImGui::PopFont();
+
+        const char* togOnLbl  = narrowTopBar ? "开" : "已开启";
+        const char* togOffLbl = narrowTopBar ? "关" : "已关闭";
+        ImGui::SetCursorPos(ImVec2(padX + hTitleW + dp(14.0f), topY + (hdrH - togH) * 0.5f));
+        ImGui::PushFont(fonts_.regular, typo::kControl);
+        if (DolbyToggle("##hear_master_on", &config_.params.personalHearingEnabled, togOnLbl, togOffLbl, dpiScale_)) {
+            if (config_.params.personalHearingEnabled) config_.params.personalHearingAbBypass = false;
+            ++config_.params.personalHearingEpoch;
+            pushParamsAndSave(true);
+        }
+        ImGui::PopFont();
+    }
+
+    renderEarCalibrationSubPage(width, height, padX, contentW, topY, narrowTopBar);
+    ImGui::EndChild();
 }
 
 void SpatialStageApp::setHpCalToast(const std::string& msg, ImU32 col) {
@@ -136,6 +304,143 @@ void SpatialStageApp::getCachedHpCalPreampBreakdown(double sampleRate,
     outTotalPreDb = eqCaches_.totalPreDb;
 }
 
+void SpatialStageApp::getCachedFlavorPreampBreakdown(double sampleRate,
+                                                     float& outAutoLoudDb,
+                                                     float& outTotalPreDb) noexcept {
+    const EqPreampCacheKey key = EqPreampCacheKey::makeFlavor(config_.params, sampleRate);
+    if (!eqCaches_.flavorPreampValid || !(eqCaches_.flavorPreampKey == key)) {
+        EqBank::computePeqSlotsPreampBreakdown(config_.params.flavorPeq, config_.params.flavorPeqCount,
+                                              1.0f, config_.params.flavorUserPreampDb, sampleRate,
+                                              eqCaches_.flavorAutoLoudDb, eqCaches_.flavorTotalPreDb);
+        eqCaches_.flavorPreampKey = key;
+        eqCaches_.flavorPreampValid = true;
+    }
+    outAutoLoudDb = eqCaches_.flavorAutoLoudDb;
+    outTotalPreDb = eqCaches_.flavorTotalPreDb;
+}
+
+void SpatialStageApp::applySceneFlavorPreset(EqPresetId id, bool fromUserClick, bool saveToDisk) {
+    commitPendingInspectorEdit();
+    commitPendingFlavorPreampEdit();
+    if (fromUserClick) {
+        gameEqOverlayActive_ = false;
+        gamePresetResolver_.notifyUserManualEqChange(appMonotonicMs());
+    }
+
+    auto& sp = activeSceneProfileMut();
+    if (id == EqPresetId::None) {
+        // Canceling a preset resets the Scene EQ canvas cleanly to flat 10-band 0 dB
+        // (leaving ONLY the dashed Headphone Calibration curve on the canvas, zero ghost preset!)
+        config_.params.flavorEqEnabled = false;
+        config_.params.flavorPeqCount = kNumGraphicEqBands;
+        for (int i = 0; i < kMaxCustomPeqBands; ++i) {
+            config_.params.flavorPeq[i] = (i < kNumGraphicEqBands)
+                ? PeqBandSpec{ true, 0, kGraphicEqFreqs[i], 0.0f, 1.41f }
+                : PeqBandSpec{};
+        }
+        config_.params.flavorUserPreampDb = 0.0f;
+        ++config_.params.flavorProfileEpoch;
+        sp.flavorPresetId = EqPresetId::None;
+        sp.flavorManualModified = false;
+        sp.activeCustomEqSlot = -1;
+        sp.movieEqAutoLinked = false;
+    } else {
+        eq_presets::applyPresetToPeq(id, config_.params.flavorPeq, config_.params.flavorPeqCount);
+        config_.params.flavorEqEnabled = true;
+        config_.params.flavorUserPreampDb = 0.0f;
+        ++config_.params.flavorProfileEpoch;
+        sp.flavorPresetId = id;
+        sp.flavorManualModified = false;
+        sp.activeCustomEqSlot = -1;
+        if (fromUserClick && activeSceneSlot() == SceneSlot::Movie) {
+            sp.movieEqAutoLinked = false;
+        }
+        // Pin extended dropdown choices to the 4th Dolby tile automatically!
+        if (eq_presets::isMusicPreset(id) &&
+            id != EqPresetId::MusicPop && id != EqPresetId::MusicVocalAcg && id != EqPresetId::MusicRockEdm) {
+            config_.pinnedMusicExtraPreset = id;
+        } else if (eq_presets::isGamePreset(id) &&
+                   id != EqPresetId::GameCs2 && id != EqPresetId::GameValorant && id != EqPresetId::GamePubg) {
+            config_.pinnedGameExtraPreset = id;
+        }
+    }
+    syncFlavorUiAfterSceneChange();
+    pushParamsAndSave(saveToDisk);
+}
+
+void SpatialStageApp::toggleOrApplySceneFlavorPreset(EqPresetId id) {
+    const auto& sp = activeSceneProfile();
+    const bool alreadyActive = config_.params.flavorEqEnabled &&
+                               !gameEqOverlayActive_ &&
+                               (sp.flavorPresetId == id) &&
+                               !sp.flavorManualModified &&
+                               (sp.activeCustomEqSlot < 0);
+    if (alreadyActive) {
+        applySceneFlavorPreset(EqPresetId::None, true, true);
+    } else {
+        applySceneFlavorPreset(id, true, true);
+    }
+}
+
+void SpatialStageApp::saveCurrentFlavorToUserSlot(int slotIdx) {
+    if (slotIdx < 0 || slotIdx >= 3) return;
+    commitPendingInspectorEdit();
+    commitPendingFlavorPreampEdit();
+    auto& slot = config_.userEqSlots[static_cast<size_t>(slotIdx)];
+    if (slot.name.empty()) {
+        slot.name = "调音 " + std::to_string(slotIdx + 1);
+    }
+    slot.hasData = true;
+    slot.bandCount = std::clamp(config_.params.flavorPeqCount, 0, kMaxCustomPeqBands);
+    slot.userPreampDb = config_.params.flavorUserPreampDb;
+    for (int i = 0; i < kMaxCustomPeqBands; ++i) {
+        slot.bands[static_cast<size_t>(i)] =
+            (i < slot.bandCount) ? config_.params.flavorPeq[i] : PeqBandSpec{};
+    }
+    activeSceneProfileMut().activeCustomEqSlot = slotIdx;
+    activeSceneProfileMut().flavorPresetId = EqPresetId::None;
+    activeSceneProfileMut().flavorManualModified = false;
+    pushParamsAndSave(true);
+    setHpCalToast("已保存到 " + slot.name + "（可在「自定义」场景主界面一键调用）", kColGreen);
+}
+
+void SpatialStageApp::applyUserEqSlot(int slotIdx) {
+    if (slotIdx < 0 || slotIdx >= 3) return;
+    const auto& slot = config_.userEqSlots[static_cast<size_t>(slotIdx)];
+    if (!slot.hasData || slot.bandCount <= 0) {
+        eqSubTab_ = static_cast<int>(EqSubTab::Curve);
+        activePage_ = AppPage::Equalizer;
+        setHpCalToast("调音 " + std::to_string(slotIdx + 1) + " 尚未保存曲线，请在画布调好后点「存为槽位」保存", kColCyan);
+        return;
+    }
+
+    auto& sp = activeSceneProfileMut();
+    const bool alreadyActive = config_.params.flavorEqEnabled &&
+                               !gameEqOverlayActive_ &&
+                               (sp.activeCustomEqSlot == slotIdx) &&
+                               !sp.flavorManualModified;
+    if (alreadyActive) {
+        applySceneFlavorPreset(EqPresetId::None, true, true);
+        return;
+    }
+
+    gameEqOverlayActive_ = false;
+    gamePresetResolver_.notifyUserManualEqChange(appMonotonicMs());
+    config_.params.flavorPeqCount = std::clamp(slot.bandCount, 0, kMaxCustomPeqBands);
+    config_.params.flavorUserPreampDb = slot.userPreampDb;
+    for (int i = 0; i < kMaxCustomPeqBands; ++i) {
+        config_.params.flavorPeq[i] =
+            (i < config_.params.flavorPeqCount) ? slot.bands[static_cast<size_t>(i)] : PeqBandSpec{};
+    }
+    config_.params.flavorEqEnabled = true;
+    ++config_.params.flavorProfileEpoch;
+    sp.activeCustomEqSlot = slotIdx;
+    sp.flavorPresetId = EqPresetId::None;
+    sp.flavorManualModified = false;
+    syncFlavorUiAfterSceneChange();
+    pushParamsAndSave(true);
+}
+
 void SpatialStageApp::rebuildActiveEqFromBaseBands(bool autoEnable, bool saveToDisk, bool bumpEpoch) {
     commitPendingInspectorEdit();
     const float str = std::clamp(config_.hpCalOptStrength, 0.0f, 1.0f);
@@ -168,36 +473,33 @@ void SpatialStageApp::rebuildActiveEqFromBaseBands(bool autoEnable, bool saveToD
 
 void SpatialStageApp::seedStarterTenBandEq(bool resetPreamp, bool saveToDisk) {
     commitPendingInspectorEdit();
-    commitPendingPreampEdit();
-    config_.hpCalSelectedKey.clear();
-    config_.hpCalSelectedName.clear();
-    config_.hpCalSelectedSource.clear();
-    config_.hpCalCustomMode = false;
-    config_.hpCalCustomLabel.clear();
-    config_.hpCalCustomRawCount = 0;
-    config_.hpCalCustomRawPreampDb = 0.0f;
-    config_.hpCalBaseCount = 0;
-    config_.hpCalManualModified = false;
+    if (resetPreamp) {
+        flavorPreampInputActive_ = false;
+    } else {
+        commitPendingFlavorPreampEdit();
+    }
+    if (gameEqOverlayActive_) {
+        gameEqOverlayActive_ = false;
+        gamePresetResolver_.notifyUserManualEqChange(appMonotonicMs());
+    }
 
-    config_.params.hpCalEqStrength = 1.0f;
-    config_.params.hpCalBypassInHomeTheater = false; // Manual EQ works on BOTH headphones & Home Theater!
-    config_.params.hpCalPeqPreampDb = 0.0f;
-    config_.params.hpCalPeqCount = kNumGraphicEqBands;
+    config_.params.flavorPeqCount = kNumGraphicEqBands;
     for (int i = 0; i < kMaxCustomPeqBands; ++i) {
         if (i < kNumGraphicEqBands) {
-            config_.params.hpCalPeq[i] = { true, 0, kGraphicEqFreqs[i], 0.0f, 1.41f };
+            config_.params.flavorPeq[i] = { true, 0, kGraphicEqFreqs[i], 0.0f, 1.41f };
         } else {
-            config_.params.hpCalPeq[i] = PeqBandSpec{};
+            config_.params.flavorPeq[i] = PeqBandSpec{};
         }
     }
     if (resetPreamp) {
-        config_.params.hpCalUserPreampDb = 0.0f;
-        FormatPreampText(0.0f, hpPreampBuf_, sizeof(hpPreampBuf_));
-        ++preampEpoch_;
+        config_.params.flavorUserPreampDb = 0.0f;
     }
-    proQ_.selectedBand = 0;
-    ++proQ_.inspectorEpoch;
-    ++config_.params.hpCalProfileEpoch;
+    auto& sp = activeSceneProfileMut();
+    sp.flavorPresetId = EqPresetId::None;
+    sp.flavorManualModified = false;
+    sp.activeCustomEqSlot = -1;
+    ++config_.params.flavorProfileEpoch;
+    syncFlavorUiAfterSceneChange();
     pushParamsAndSave(saveToDisk);
 }
 
@@ -210,6 +512,13 @@ void SpatialStageApp::selectHeadphoneCatalogItem(const AutoEqCatalogItem& item, 
     config_.hpCalSelectedKey = item.key;
     config_.hpCalSelectedName = item.name;
     config_.hpCalSelectedSource = item.source;
+    // Record in persistent MRU history (up to 4 recent headphones for 1-click re-selection!)
+    if (!item.key.empty()) {
+        auto& rk = config_.hpCalRecentKeys;
+        rk.erase(std::remove(rk.begin(), rk.end(), item.key), rk.end());
+        rk.insert(rk.begin(), item.key);
+        if (rk.size() > 4u) rk.resize(4u);
+    }
     hpUi_.activeFormFactor = item.formFactor;
     hpUi_.activeHasSameRigHd650 = (item.hd650EntryIdx >= 0);
 
@@ -346,26 +655,22 @@ bool SpatialStageApp::applyCustomHpCalText(std::string_view text, const std::str
         config_.hpCalOptStrength = 1.0f; // Imported .txt applied faithfully at 100% WYSIWYG!
         applySelectedHeadphoneCalibration(/*autoEnable=*/true, /*saveToDisk=*/true);
     } else {
-        // Imported directly on 自定义均衡 Pro-Q canvas -> unbound WYSIWYG manual PEQ (works on speakers & headphones!)
-        config_.hpCalSelectedKey.clear();
-        config_.hpCalSelectedName.clear();
-        config_.hpCalSelectedSource.clear();
-        config_.hpCalCustomMode = false;
-        config_.hpCalCustomLabel.clear();
-        config_.hpCalBaseCount = 0;
-        config_.hpCalManualModified = false;
-        config_.params.hpCalEqStrength = 1.0f;
-        config_.params.hpCalBypassInHomeTheater = false;
-        config_.params.hpCalPeqCount = importedCount;
+        // Imported directly on 均衡 Pro-Q canvas -> Stage-B Flavor EQ (strictly orthogonal to Headphone AutoEq!)
+        gameEqOverlayActive_ = false;
+        gamePresetResolver_.notifyUserManualEqChange(appMonotonicMs());
+        config_.params.flavorPeqCount = importedCount;
         for (int i = 0; i < kMaxCustomPeqBands; ++i) {
             PeqBandSpec b = (i < importedCount) ? imported[static_cast<size_t>(i)] : PeqBandSpec{};
             if (i < importedCount) b.q = clampBandQForType(b.type, b.q);
-            config_.params.hpCalPeq[i] = b;
+            config_.params.flavorPeq[i] = b;
         }
-        config_.params.hpCalEqEnabled = true;
-        proQ_.selectedBand = 0;
-        ++proQ_.inspectorEpoch;
-        ++config_.params.hpCalProfileEpoch;
+        config_.params.flavorEqEnabled = true;
+        auto& sp = activeSceneProfileMut();
+        sp.flavorPresetId = EqPresetId::None;
+        sp.flavorManualModified = true;
+        sp.activeCustomEqSlot = -1;
+        ++config_.params.flavorProfileEpoch;
+        syncFlavorUiAfterSceneChange();
         pushParamsAndSave(true);
     }
 

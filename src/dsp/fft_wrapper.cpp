@@ -94,6 +94,11 @@ void RealFFT::inverseUnorderedAligned(const float* specInAligned, float* timeOut
     pffft_transform(setup_, specInAligned, timeOutAligned, work_, PFFFT_BACKWARD);
 }
 
+void RealFFT::convolveAccumulateUnorderedAligned(const float* aAligned, const float* bAligned,
+                                                 float* accAligned, float scale) noexcept {
+    pffft_zconvolve_accumulate(setup_, aAligned, bAligned, accAligned, scale);
+}
+
 void RealFFT::reorderBackward(const float* orderedIn, float* unorderedOut) noexcept {
     if (!setup_ || !orderedIn || !unorderedOut) return;
     const size_t bytes = sizeof(float) * static_cast<size_t>(size_);

@@ -7,7 +7,8 @@
 namespace spatial {
 
 static constexpr UINT WM_SPATIAL_TRAY = WM_APP + 101;
-static constexpr int kGlobalHotkeyId = 0x5350; // "SP"
+static constexpr int kGlobalHotkeyId = 0x5350; // "SP" (Spatial Surround toggle)
+static constexpr int kPinnaHotkeyId  = 0x5351; // "SP+1" (In-game 7.1 Pinna Hot-Swap)
 
 enum TrayMenuCmd : UINT {
     kTrayCmdShowWindow = 1001,
@@ -37,6 +38,11 @@ public:
     void unregisterHotkey(HWND hwnd);
     bool isHotkeyRegistered() const noexcept { return hotkeyOk_; }
 
+    // Independent 2nd global hotkey (default Win+Alt+H) for in-game 7.1 Pinna hot-swap (Red Team #3 [C4]!).
+    bool registerPinnaHotkey(HWND hwnd, uint32_t modifiers, uint32_t vk);
+    void unregisterPinnaHotkey(HWND hwnd);
+    bool isPinnaHotkeyRegistered() const noexcept { return pinnaHotkeyOk_; }
+
     static std::string formatHotkeyLabel(uint32_t modifiers, uint32_t vk);
     static HICON createAppIcon(bool activeAccent);
 
@@ -46,6 +52,7 @@ private:
     HICON iconMuted_ = nullptr;
     bool trayAdded_ = false;
     bool hotkeyOk_ = false;
+    bool pinnaHotkeyOk_ = false;
 };
 
 }  // namespace spatial

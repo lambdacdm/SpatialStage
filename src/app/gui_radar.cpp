@@ -32,7 +32,7 @@ bool SpatialStageApp::drawSpatialRadar(float width, float height) {
 
     const bool missingVirtualSink = uiSnap_.audioInitialized && !uiSnap_.preflight.hasVirtualSink;
     const bool enabled = config_.params.spatialEnabled && !missingVirtualSink;
-    const bool isNative = (engine_.meters().activeNativeSurround.load(std::memory_order_relaxed) != 0);
+    const bool isNative = smokeForceGreen_ || (engine_.meters().activeNativeSurround.load(std::memory_order_relaxed) != 0);
     const bool isHt = (config_.params.outputTarget != OutputTarget::Headphones);
     const bool isStereo20 = !isNative && !isHt && (config_.params.engineMode == EngineMode::VirtualStereo20);
     const bool isContinuous3OA = !isNative && !isHt && (config_.params.engineMode == EngineMode::WideStage3OA);
@@ -107,11 +107,54 @@ bool SpatialStageApp::drawSpatialRadar(float width, float height) {
         return DomeDragAxis::None;
     };
 
-    bool changed = false;
-    const ImVec2 mousePos = ImGui::GetIO().MousePos;
-    DomeDragAxis hoverAxis = hovered ? hitTestAxis(mousePos) : DomeDragAxis::None;
+    // Explicit speaker layouts with exact radarEma sector & Windows 7.1 audition channel binding!
+    struct SpkSpec { float deg; int secIdx; int winCh; const char* chName; };
+    std::vector<SpkSpec> speakers;
+    const bool discretePinnaActive = !isHt && (config_.params.pinnaProfileId != static_cast<int>(PinnaProfileId::ObrDefault));
+    const ImU32 spkAccent = isNative ? kColGreen : kColCyan;
+    if (enabled && (!isContinuous3OA || discretePinnaActive)) {
+        if (isStereo20) {
+            speakers = { { 30.0f, 3, 0, "左前 (FL)" }, { -30.0f, 29, 1, "右前 (FR)" } };
+        } else if (is51) {
+            speakers = { { 0.0f, 0, 2, "正中 (C)" }, { 30.0f, 3, 0, "左前 (FL)" }, { -30.0f, 29, 1, "右前 (FR)" },
+                         { 110.0f, 8, 4, "左后环绕 (RL)" }, { -110.0f, 24, 5, "右后环绕 (RR)" } };
+        } else {
+            speakers = { { 0.0f, 0, 2, "正中 (C)" }, { 30.0f, 3, 0, "左前 (FL)" }, { -30.0f, 29, 1, "右前 (FR)" },
+                         { 90.0f, 8, 6, "左侧环绕 (SL)" }, { -90.0f, 24, 7, "右侧环绕 (SR)" },
+                         { 135.0f, 12, 4, "左后置 (RL)" }, { -135.0f, 20, 5, "右后置 (RR)" } };
+        }
+    }
 
-    if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+    // APL Virtuoso Click-to-Audition speaker hit-testing (takes priority over dome ring drags!)
+    int hoveredSpeakerIdx = -1;
+    auto speakerScreenCenter = [&](float azDeg) -> ImVec2 {
+        const float az = azDeg * kDeg2Rad;
+        const float rSpk = 1.115f;
+        return proj3D(-std::sin(az) * rSpk, std::cos(az) * rSpk, 0.05f);
+    };
+    const ImVec2 mousePos = ImGui::GetIO().MousePos;
+    if (hovered && !speakers.empty() && domeDragAxis_ == DomeDragAxis::None) {
+        float bestSpkDist = dp(18.0f);
+        for (int si = 0; si < static_cast<int>(speakers.size()); ++si) {
+            const float d = dist2D(mousePos, speakerScreenCenter(speakers[static_cast<size_t>(si)].deg));
+            if (d < bestSpkDist) {
+                bestSpkDist = d;
+                hoveredSpeakerIdx = si;
+            }
+        }
+    }
+    if (hoveredSpeakerIdx >= 0 && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+        const int ch = speakers[static_cast<size_t>(hoveredSpeakerIdx)].winCh;
+        engine_.radarAuditionMut().triggerSpeaker(ch);
+        earUi_.lastRadarAuditionCh = ch;
+        earUi_.radarAuditionGlowSec = 0.55f;
+        domeDragAxis_ = DomeDragAxis::None;
+    }
+
+    bool changed = false;
+    DomeDragAxis hoverAxis = (hovered && hoveredSpeakerIdx < 0) ? hitTestAxis(mousePos) : DomeDragAxis::None;
+
+    if (hoveredSpeakerIdx < 0 && hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
         const SceneProfile defProf = ConfigStore::defaultSceneProfile(uiIsGreenMode_, curSlot);
         if (hoverAxis == DomeDragAxis::Width && canDragWidth) {
             config_.params.stretchMaxDeg = defProf.stretchMaxDeg;
@@ -122,7 +165,7 @@ bool SpatialStageApp::drawSpatialRadar(float width, float height) {
             changed = true;
             domeDragAxis_ = DomeDragAxis::None;
         }
-    } else if (activated) {
+    } else if (activated && hoveredSpeakerIdx < 0) {
         domeDragAxis_ = hitTestAxis(mousePos);
     }
 
@@ -173,7 +216,7 @@ bool SpatialStageApp::drawSpatialRadar(float width, float height) {
     }
 
     if (hovered || domeDragAxis_ != DomeDragAxis::None) {
-        if (focusAxis == DomeDragAxis::Width) {
+        if (hoveredSpeakerIdx >= 0 || focusAxis == DomeDragAxis::Width) {
             ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
         } else if (focusAxis == DomeDragAxis::Ambience) {
             ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
@@ -371,26 +414,24 @@ bool SpatialStageApp::drawSpatialRadar(float width, float height) {
         }
     }
 
-    // Explicit speaker layouts with exact radarEma sector binding (C4 fix!)
-    struct SpkSpec { float deg; int secIdx; };
-    std::vector<SpkSpec> speakers;
-    const ImU32 spkAccent = isNative ? kColGreen : kColCyan;
-    if (enabled && !isContinuous3OA) {
-        if (isStereo20) {
-            speakers = { { 30.0f, 3 }, { -30.0f, 29 } };
-        } else if (is51) {
-            speakers = { { 0.0f, 0 }, { 30.0f, 3 }, { -30.0f, 29 }, { 110.0f, 8 }, { -110.0f, 24 } };
-        } else {
-            speakers = { { 0.0f, 0 }, { 30.0f, 3 }, { -30.0f, 29 }, { 90.0f, 8 }, { -90.0f, 24 }, { 135.0f, 12 }, { -135.0f, 20 } };
-        }
-    }
-
     // =========================================================================
     // LAYER 4: Back-half oriented APL speakers (y_w > 0: C, FL, FR)
     // =========================================================================
-    for (const auto& sp : speakers) {
+    auto speakerEffectiveEnergy = [&](int si) -> float {
+        const auto& sp = speakers[static_cast<size_t>(si)];
+        float e = telDisp_.radarEma[sp.secIdx];
+        if (earUi_.lastRadarAuditionCh == sp.winCh && earUi_.radarAuditionGlowSec > 0.0f) {
+            e = std::max(e, std::clamp(earUi_.radarAuditionGlowSec / 0.55f, 0.35f, 1.0f));
+        }
+        if (hoveredSpeakerIdx == si) e = std::max(e, 0.65f);
+        return e;
+    };
+    for (int si = 0; si < static_cast<int>(speakers.size()); ++si) {
+        const auto& sp = speakers[static_cast<size_t>(si)];
         if (std::cos(sp.deg * kDeg2Rad) > 0.05f) {
-            drawSpeaker3D(sp.deg, telDisp_.radarEma[sp.secIdx], spkAccent);
+            drawSpeaker3D(sp.deg, speakerEffectiveEnergy(si),
+                          (hoveredSpeakerIdx == si || (earUi_.lastRadarAuditionCh == sp.winCh && earUi_.radarAuditionGlowSec > 0.0f))
+                              ? kColCyanBright : spkAccent);
         }
     }
 
@@ -570,9 +611,12 @@ bool SpatialStageApp::drawSpatialRadar(float width, float height) {
     // =========================================================================
     // LAYER 7: Front-half oriented APL speakers (y_w <= 0: SL, SR, RL, RR)
     // =========================================================================
-    for (const auto& sp : speakers) {
+    for (int si = 0; si < static_cast<int>(speakers.size()); ++si) {
+        const auto& sp = speakers[static_cast<size_t>(si)];
         if (std::cos(sp.deg * kDeg2Rad) <= 0.05f) {
-            drawSpeaker3D(sp.deg, telDisp_.radarEma[sp.secIdx], spkAccent);
+            drawSpeaker3D(sp.deg, speakerEffectiveEnergy(si),
+                          (hoveredSpeakerIdx == si || (earUi_.lastRadarAuditionCh == sp.winCh && earUi_.radarAuditionGlowSec > 0.0f))
+                              ? kColCyanBright : spkAccent);
         }
     }
 
@@ -668,8 +712,11 @@ bool SpatialStageApp::drawSpatialRadar(float width, float height) {
     dl->AddText(ImVec2(c.x + kAmbMaxR * R + dp(8.0f), c.y - szR.y * 0.5f), kColTextSecondary, "R");
     ImGui::PopFont();
 
-    // Tooltips: active drag shows label + live value; deliberate handle/ring hover shows exact handle name
-    if (domeDragAxis_ == DomeDragAxis::Width && canDragWidth) {
+    // Tooltips: speaker audition click hint > active drag > handle hover
+    if (hoveredSpeakerIdx >= 0 && hoveredSpeakerIdx < static_cast<int>(speakers.size())) {
+        DolbyTooltipFmt(dpiScale_, "点击试听 %s 方位（0.5 秒定向粉噪）",
+                        speakers[static_cast<size_t>(hoveredSpeakerIdx)].chName);
+    } else if (domeDragAxis_ == DomeDragAxis::Width && canDragWidth) {
         DolbyTooltipFmt(dpiScale_, "声场宽度  %.0f°", config_.params.stretchMaxDeg);
     } else if (domeDragAxis_ == DomeDragAxis::Ambience && canDragAmb) {
         DolbyTooltipFmt(dpiScale_, "空间氛围  %.0f%%", config_.params.ambienceAmount * 100.0f);
@@ -707,13 +754,13 @@ void SpatialStageApp::drawHpCalEqPlot(float width, float height) {
     const bool hasActiveEffect = (p.hpCalPeqCount > 0) || (std::abs(p.hpCalUserPreampDb) > 0.01f);
     const bool activelyRunning = p.hpCalEqEnabled && hasActiveEffect && !isHt && !pausedBySpatial;
 
-    // Subtle visual protection zones (strictly aligned with active headphone & target applicability!)
-    const bool subBassApplicable = hpBound && !config_.hpCalCustomMode &&
+    // Subtle visual protection zones (strictly shown ONLY while headphone calibration is actively running!)
+    const bool subBassApplicable = activelyRunning && hpBound && !config_.hpCalCustomMode &&
                                    (config_.hpCalTargetMode == 0) &&
                                    (hpUi_.activeFormFactor == HeadphoneFormFactor::OverEar ||
                                     hpUi_.activeFormFactor == HeadphoneFormFactor::OnEar) &&
                                    hpUi_.activeHasSameRigHd650;
-    if (hpBound && !config_.hpCalCustomMode && config_.hpCalProtectSpatialHf) {
+    if (activelyRunning && hpBound && !config_.hpCalCustomMode && config_.hpCalProtectSpatialHf) {
         const float x45 = freqToX(4500.0f);
         dl->AddRectFilled(ImVec2(x45, p0.y + dp(1.5f)), ImVec2(p1.x - dp(1.5f), p1.y - dp(1.5f)),
                           IM_COL32(56, 189, 248, 16), dp(6.0f), ImDrawFlags_RoundCornersRight);
@@ -750,17 +797,19 @@ void SpatialStageApp::drawHpCalEqPlot(float width, float height) {
     ImGui::PopFont();
 
     // Cached high-resolution N=180 Cytomic TPT SVF curve (0 transcendentals/frame when idle!)
-    // Cache stores unconditional transfer function; drawCurve gates cleanly at draw time.
+    // Strictly reflects live active state: flattens cleanly to 0 dB whenever OFF, paused, or bypassed!
     constexpr int N = EqPlotCaches::kHpPlotPts;
     const float str = std::clamp(p.hpCalEqStrength, 0.0f, 1.0f);
     const double fs = static_cast<double>(std::max(engine_.sampleRate(), 44100));
-    const bool drawCurve = (p.hpCalPeqCount > 0) && (p.hpCalEqEnabled || !config_.hpCalSelectedKey.empty() || config_.hpCalCustomMode);
-    const eq_ui::EqBankCurveKey plotKey = eq_ui::EqBankCurveKey::make(p.hpCalPeq, p.hpCalPeqCount, str, fs);
-    if (!eqCaches_.hpPlotValid || !(eqCaches_.hpPlotKey == plotKey)) {
-        AutoEqCalibrator::evalBankMagDbOnLogGrid(p.hpCalPeq, p.hpCalPeqCount, str,
-                                                 N, fs, eqCaches_.hpPlotDb.data());
-        eqCaches_.hpPlotKey = plotKey;
-        eqCaches_.hpPlotValid = true;
+    const bool drawCurve = activelyRunning && (p.hpCalPeqCount > 0);
+    if (drawCurve) {
+        const eq_ui::EqBankCurveKey plotKey = eq_ui::EqBankCurveKey::make(p.hpCalPeq, p.hpCalPeqCount, str, fs);
+        if (!eqCaches_.hpPlotValid || !(eqCaches_.hpPlotKey == plotKey)) {
+            AutoEqCalibrator::evalBankMagDbOnLogGrid(p.hpCalPeq, p.hpCalPeqCount, str,
+                                                     N, fs, eqCaches_.hpPlotDb.data());
+            eqCaches_.hpPlotKey = plotKey;
+            eqCaches_.hpPlotValid = true;
+        }
     }
 
     ImVec2 pts[N];
@@ -781,10 +830,10 @@ void SpatialStageApp::drawHpCalEqPlot(float width, float height) {
         }
         dl->Flags = prevFlags;
         dl->AddPolyline(pts, N, kColCyan, dp(2.2f), 0);
-    } else if (drawCurve && (isHt || pausedBySpatial)) {
-        dl->AddPolyline(pts, N, IM_COL32(251, 191, 36, 150), dp(1.9f), 0);
+    } else if (p.hpCalEqEnabled && (isHt || pausedBySpatial)) {
+        dl->AddLine(ImVec2(p0.x, midY), ImVec2(p1.x, midY), IM_COL32(251, 191, 36, 150), dp(1.9f));
     } else {
-        dl->AddPolyline(pts, N, IM_COL32(120, 134, 158, 120), dp(1.8f), 0);
+        dl->AddLine(ImVec2(p0.x, midY), ImVec2(p1.x, midY), IM_COL32(120, 134, 158, 120), dp(1.8f));
     }
 
     // Top-right in-plot status badge (cached transparent equal-loudness + Option A user Preamp!)
@@ -811,7 +860,7 @@ void SpatialStageApp::drawHpCalEqPlot(float width, float height) {
         const float pw = ImGui::CalcTextSize(pBuf).x + dp(22.0f);
         DrawStatusPill(dl, ImVec2(p1.x - pw - dp(8.0f), p0.y + dp(6.0f)), pBuf, kColCyan, dpiScale_);
     } else if (!config_.hpCalSelectedKey.empty() || config_.hpCalCustomMode) {
-        const char* offMsg = "优化已关闭（预览曲线）";
+        const char* offMsg = "已关闭 · 耳机原声";
         const float pw = ImGui::CalcTextSize(offMsg).x + dp(22.0f);
         DrawStatusPill(dl, ImVec2(p1.x - pw - dp(8.0f), p0.y + dp(6.0f)), offMsg, kColTextMuted, dpiScale_);
     } else {

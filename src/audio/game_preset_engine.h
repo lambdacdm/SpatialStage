@@ -173,10 +173,13 @@ struct GameResolverDecision {
     // Idempotent edge-triggered actions for Step 4 integration
     bool acousticChanged = false;
     bool bridgeLatencyChanged = false;
+    bool gameEqChanged = false;
     bool shouldRestorePriorScene = false;
     bool shouldRestorePriorBridgeLatency = false;
+    bool shouldRestorePriorEq = false;
     bool shouldSuspendWorkshop = false;
     bool shouldRestoreWorkshop = false;
+    bool eqOverriddenByUser = false;
     GameOsdEvent osdEvent = GameOsdEvent::None;
 
     // Current resolved state
@@ -184,6 +187,7 @@ struct GameResolverDecision {
     std::wstring activeGameKey;           // Canonical lowercase key
     GamePresetMode effectiveMode = GamePresetMode::Auto;
     GameAcousticProfile effectiveAcoustic{};
+    int effectiveGameEqId = 0;            // Matches spatial::EqPresetId ordinal (0 = no game EQ override)
     BridgeLatencyProfile requestedBridgeLatency = BridgeLatencyProfile::Standard;
     BridgeLatencyProfile effectiveBridgeLatency = BridgeLatencyProfile::Standard;
     ExclusiveDowngradeReason exclusiveDowngradeReason = ExclusiveDowngradeReason::None;
@@ -331,6 +335,37 @@ inline GameGenreHint classifyGameGenreHint(const std::wstring& exeName, const st
     return GameGenreHint::Unknown;
 }
 
+// Per-game authoritative EQ preset matcher (returns EqPresetId ordinal without depending on dsp headers:
+// 15=CS2, 16=Valorant, 17=PUBG, 18=3A Cinema, 19=Apex, 20=DeltaForce, 21=Tarkov, 22=Rainbow6, 23=Naraka, 24=MOBA, 0=None).
+inline int classifyGameEqPresetId(const std::wstring& exeName, const std::wstring& sessionPath = {}) {
+    const std::wstring key = canonicalizeExeKey(exeName);
+    if (key.empty() || ProcessSentinel::isVoiceExcludedExe(key) ||
+        ProcessSentinel::isMusicPlayerExe(key) || ProcessSentinel::isVideoPlayerExe(key) ||
+        ProcessSentinel::isBrowserExe(key) || ProcessSentinel::isNonGameHelperExe(key)) {
+        return 0;
+    }
+    const GameGenreHint hint = classifyGameGenreHint(key, sessionPath);
+    if (hint == GameGenreHint::RhythmOptOut) return 0;
+
+    if (key == L"cs2.exe" || key == L"csgo.exe") return 15; // GameCs2
+    if (key == L"valorant-win64-shipping.exe" || key == L"valorant.exe") return 16; // GameValorant
+    if (key == L"tslgame.exe" || key == L"pubg.exe") return 17; // GamePubg
+    if (key == L"r5apex.exe" || key == L"r5apex_dx12.exe") return 19; // GameApex
+    if (key == L"deltaforceclient-win64-shipping.exe" || key == L"df_client.exe") return 20; // GameDeltaForce
+    if (key == L"escapefromtarkov.exe" || key == L"escapefromtarkovbe.exe") return 21; // GameTarkov
+    if (key == L"rainbowsix.exe" || key == L"rainbowsix_vulkan.exe" || key == L"rainbowsix_be.exe") return 22; // GameRainbow6
+    if (key == L"naraka.exe" || key == L"narakabladepoint.exe") return 23; // GameNaraka
+    if (key == L"league of legends.exe" || key == L"dota2.exe") return 24; // GameMoba
+
+    if (!sessionPath.empty()) {
+        const std::wstring lp = toLowerAscii(sessionPath);
+        if (lp.find(L"\\valorant\\") != std::wstring::npos) return 16;
+        if (lp.find(L"\\delta force\\") != std::wstring::npos || lp.find(L"\\deltaforce\\") != std::wstring::npos) return 20;
+    }
+    if (hint == GameGenreHint::Immersive3A) return 18; // GameAaaCinema
+    return 0;
+}
+
 }  // namespace game_preset_util
 
 // Deterministic, pure-logic Per-Game Auto-Preset & Low-Latency Bridge State Machine.
@@ -359,6 +394,7 @@ public:
         suspendedWorkshop_ = false;
         sceneOverriddenByUser_ = false;
         latencyOverriddenByUser_ = false;
+        eqOverriddenByUser_ = false;
         silentSinceMs_ = -1;
         goneSinceMs_ = -1;
         lastVoiceOnPhysicalMs_ = -1;
@@ -367,12 +403,14 @@ public:
         prevSeenGamePids_.clear();
         overriddenScenePids_.clear();
         overriddenLatencyPids_.clear();
+        overriddenEqPids_.clear();
         emittedInitialized_ = false;
         lastEmittedNativeSurround_ = false;
         lastEmittedAcousticActive_ = false;
         lastEmittedAcoustic_ = GameAcousticProfile{};
         lastEmittedBridgeLatency_ = BridgeLatencyProfile::Standard;
         lastEmittedDowngrade_ = ExclusiveDowngradeReason::None;
+        lastEmittedGameEqId_ = 0;
     }
 
     void setGlobalDefaultMode(GamePresetMode mode) noexcept {
@@ -450,6 +488,15 @@ public:
         }
     }
 
+    void notifyUserManualEqChange(int64_t nowMs) {
+        clampClock(nowMs);
+        if (!engaged_) return;
+        eqOverriddenByUser_ = true;
+        if (!activeGameKey_.empty() && !activeGamePids_.empty()) {
+            overriddenEqPids_[activeGameKey_] = activeGamePids_;
+        }
+    }
+
     void notifyUserManualWorkshopChange(bool enabled, int64_t nowMs) {
         clampClock(nowMs);
         if (!engaged_) return;
@@ -468,9 +515,11 @@ public:
         const std::wstring key = game_preset_util::canonicalizeExeKey(exeName);
         overriddenScenePids_.erase(key);
         overriddenLatencyPids_.erase(key);
+        overriddenEqPids_.erase(key);
         if (engaged_ && activeGameKey_ == key) {
             sceneOverriddenByUser_ = false;
             latencyOverriddenByUser_ = false;
+            eqOverriddenByUser_ = false;
             forceRuleUpdateOsd_ = true;
         }
     }
@@ -478,6 +527,7 @@ public:
     bool isEngaged() const noexcept { return engaged_; }
     bool isSceneOverriddenByUser() const noexcept { return sceneOverriddenByUser_; }
     bool isLatencyOverriddenByUser() const noexcept { return latencyOverriddenByUser_; }
+    bool isEqOverriddenByUser() const noexcept { return eqOverriddenByUser_; }
 
     GameResolverDecision tick(const GameResolverInput& input, int64_t nowMs) {
         nowMs = clampClock(nowMs);
@@ -607,6 +657,7 @@ public:
         };
         pruneOverrideMap(overriddenScenePids_);
         pruneOverrideMap(overriddenLatencyPids_);
+        pruneOverrideMap(overriddenEqPids_);
 
         // Save seen game PIDs for next tick's newly-launched detection
         prevSeenGamePids_ = std::move(currentAllGamePids);
@@ -656,6 +707,7 @@ public:
 
                 sceneOverriddenByUser_ = hasLiveOverride(overriddenScenePids_, activeGameKey_, winPids);
                 latencyOverriddenByUser_ = hasLiveOverride(overriddenLatencyPids_, activeGameKey_, winPids);
+                eqOverriddenByUser_ = hasLiveOverride(overriddenEqPids_, activeGameKey_, winPids);
 
                 if (input.currentWorkshopEnabled && !sceneOverriddenByUser_ && winner->effectiveMode != GamePresetMode::Off) {
                     suspendedWorkshop_ = true;
@@ -672,6 +724,7 @@ public:
                 activeGamePids_ = winPids;
                 sceneOverriddenByUser_ = hasLiveOverride(overriddenScenePids_, activeGameKey_, winPids);
                 latencyOverriddenByUser_ = hasLiveOverride(overriddenLatencyPids_, activeGameKey_, winPids);
+                eqOverriddenByUser_ = hasLiveOverride(overriddenEqPids_, activeGameKey_, winPids);
                 if (!sceneOverriddenByUser_ && winner->effectiveMode != GamePresetMode::Off) {
                     pendingOsd = GameOsdEvent::SwitchedGame;
                 }
@@ -685,6 +738,7 @@ public:
                 }
                 if (sceneOverriddenByUser_) overriddenScenePids_[activeGameKey_] = activeGamePids_;
                 if (latencyOverriddenByUser_) overriddenLatencyPids_[activeGameKey_] = activeGamePids_;
+                if (eqOverriddenByUser_) overriddenEqPids_[activeGameKey_] = activeGamePids_;
             }
         } else if (engaged_) {
             // Check whether incumbent game session is still alive (silent cutscene / Alt-Tab) or completely exited
@@ -732,9 +786,13 @@ public:
         dec.activeGameKey = activeGameKey_;
         dec.sceneOverriddenByUser = sceneOverriddenByUser_;
         dec.latencyOverriddenByUser = latencyOverriddenByUser_;
+        dec.eqOverriddenByUser = eqOverriddenByUser_;
         dec.effectiveMode = resolved.effectiveMode;
         dec.effectiveAcoustic = resolved.effectiveAcoustic;
         dec.acousticActive = (!sceneOverriddenByUser_ && resolved.effectiveMode != GamePresetMode::Off);
+        dec.effectiveGameEqId = (!eqOverriddenByUser_ && dec.acousticActive)
+                                    ? game_preset_util::classifyGameEqPresetId(activeGameExe_, activePath)
+                                    : 0;
         dec.shouldSuspendWorkshop = justSuspendedWorkshop;
 
         // Bridge latency resolution + Voice-Exclusive Safety Gate
@@ -769,6 +827,7 @@ public:
         // 7. Compute idempotent edge-triggered diffs (prevents redundant bridge restarts & OSD spam!)
         if (!emittedInitialized_) {
             dec.acousticChanged = dec.acousticActive;
+            dec.gameEqChanged = (dec.effectiveGameEqId != 0);
             dec.bridgeLatencyChanged = (!latencyOverriddenByUser_ && effLat != input.currentBridgeLatency);
             dec.osdEvent = (dgReason != ExclusiveDowngradeReason::None)
                                ? GameOsdEvent::ExclusiveDowngraded
@@ -779,6 +838,7 @@ public:
                 (dec.acousticActive != lastEmittedAcousticActive_) ||
                 (dec.acousticActive && (planeFlipped || !dec.effectiveAcoustic.equalsForPlane(lastEmittedAcoustic_, input.isNativeSurround)));
             dec.acousticChanged = acousticDiff;
+            dec.gameEqChanged = (!eqOverriddenByUser_ && dec.effectiveGameEqId != lastEmittedGameEqId_);
             dec.bridgeLatencyChanged = (!latencyOverriddenByUser_ && effLat != lastEmittedBridgeLatency_);
 
             if (forceRuleUpdateOsd_) {
@@ -799,6 +859,7 @@ public:
         lastEmittedAcoustic_ = dec.effectiveAcoustic;
         lastEmittedBridgeLatency_ = effLat;
         lastEmittedDowngrade_ = dgReason;
+        lastEmittedGameEqId_ = dec.effectiveGameEqId;
         dec.needsBackgroundSessionPoll = true;
         return dec;
     }
@@ -967,8 +1028,11 @@ private:
         dec.acousticActive = false;
         dec.sceneOverriddenByUser = sceneOverriddenByUser_;
         dec.latencyOverriddenByUser = latencyOverriddenByUser_;
+        dec.eqOverriddenByUser = eqOverriddenByUser_;
         dec.shouldRestorePriorScene = !sceneOverriddenByUser_ && lastEmittedAcousticActive_;
         dec.shouldRestorePriorBridgeLatency = !latencyOverriddenByUser_ && (lastEmittedBridgeLatency_ != priorBridgeLatency_);
+        dec.shouldRestorePriorEq = !eqOverriddenByUser_ && (lastEmittedGameEqId_ != 0);
+        dec.gameEqChanged = dec.shouldRestorePriorEq;
         dec.shouldRestoreWorkshop = suspendedWorkshop_ && !sceneOverriddenByUser_;
         dec.restoreSceneSlot = priorSceneSlot_;
         dec.restoreBridgeLatency = priorBridgeLatency_;
@@ -989,12 +1053,14 @@ private:
         suspendedWorkshop_ = false;
         sceneOverriddenByUser_ = false;
         latencyOverriddenByUser_ = false;
+        eqOverriddenByUser_ = false;
         silentSinceMs_ = -1;
         goneSinceMs_ = -1;
         forceRuleUpdateOsd_ = false;
         emittedInitialized_ = false;
         lastEmittedAcousticActive_ = false;
         lastEmittedDowngrade_ = ExclusiveDowngradeReason::None;
+        lastEmittedGameEqId_ = 0;
     }
 
     GamePresetMode globalDefaultMode_ = GamePresetMode::Immersive3A;
@@ -1010,6 +1076,7 @@ private:
     bool suspendedWorkshop_ = false;
     bool sceneOverriddenByUser_ = false;
     bool latencyOverriddenByUser_ = false;
+    bool eqOverriddenByUser_ = false;
     int64_t silentSinceMs_ = -1;
     int64_t goneSinceMs_ = -1;
     int64_t lastVoiceOnPhysicalMs_ = -1;
@@ -1020,6 +1087,7 @@ private:
     std::vector<uint32_t> prevSeenGamePids_;
     std::unordered_map<std::wstring, std::vector<uint32_t>> overriddenScenePids_;
     std::unordered_map<std::wstring, std::vector<uint32_t>> overriddenLatencyPids_;
+    std::unordered_map<std::wstring, std::vector<uint32_t>> overriddenEqPids_;
 
     bool emittedInitialized_ = false;
     bool lastEmittedNativeSurround_ = false;
@@ -1027,6 +1095,7 @@ private:
     GameAcousticProfile lastEmittedAcoustic_{};
     BridgeLatencyProfile lastEmittedBridgeLatency_ = BridgeLatencyProfile::Standard;
     ExclusiveDowngradeReason lastEmittedDowngrade_ = ExclusiveDowngradeReason::None;
+    int lastEmittedGameEqId_ = 0;
 };
 
 }  // namespace spatial

@@ -172,6 +172,29 @@ struct SpatialParams {
     uint32_t hpCalProfileEpoch = 0;      // Incremented on discrete topology/headphone switch -> 10 ms clickless bank crossfade
     PeqBandSpec hpCalPeq[kMaxCustomPeqBands] = {};
 
+    // Orthogonal Stage-B Scene Flavor / Manual Pro-Q EQ (default OFF -> 0.000e+00 bit-exact legacy parity!)
+    // Runs on BOTH Headphones and Home Theater speakers; never clobbers Headphone AutoEq (hpCalEq)!
+    bool flavorEqEnabled = false;
+    int flavorPeqCount = 0;
+    float flavorUserPreampDb = 0.0f;     // [-12.0, +12.0]
+    uint32_t flavorProfileEpoch = 0;     // Incremented on preset/topology switch -> 10 ms clickless swap
+    PeqBandSpec flavorPeq[kMaxCustomPeqBands] = {};
+
+    // Orthogonal Stage-C Personal Left/Right Hearing Compensation EQ (Headphones only, default OFF -> 0.000e+00!)
+    bool personalHearingEnabled = false;
+    bool personalHearingAbBypass = false;// Hold/toggle A/B raw comparison without losing settings
+    float personalHearingStrength = 0.60f; // [0.0, 1.0] default 60% gentle mapping
+    float personalBalanceDb = 0.0f;      // [-6.0, +6.0] dB overall L/R balance (- = Left louder, + = Right louder)
+    uint32_t personalHearingEpoch = 0;
+    float personalLeftDb[6] = {};        // [-6.0, +6.0] dB at 250/500/1k/2k/4k/8k Hz
+    float personalRightDb[6] = {};       // [-6.0, +6.0] dB at 250/500/1k/2k/4k/8k Hz
+
+    // Discrete 14ch Pinna / BRIR Backend (Headphones only; 0 = ObrDefault KU100 -> 0.000e+00 bit-exact!)
+    int pinnaProfileId = 0;              // PinnaProfileId: 0=ObrDefault, 1=Kemar, 2=SadieII, 3=Sonicom, 4=CustomWav
+    float pinnaDecayPct = 1.0f;          // [0.20, 1.00] BRIR frequency-dependent decay trim
+    bool pinnaEarlyRefEnabled = false;   // Optional early-reflection externalization on dry anechoic HRIRs
+    uint32_t pinnaCustomEpoch = 0;
+
     // Spatial Workshop (independent opt-in programmable 3D stage; default OFF -> 0.000e+00 bit-exact v1.1.0!)
     bool workshopEnabled = false;
     std::array<float, 8> workshopParams{};
@@ -195,8 +218,11 @@ struct SpatialMeters {
     std::atomic<float> limiterGrDb{0.0f};
     std::atomic<float> eqAutoPreampDb{0.0f};
     std::atomic<float> hpCalAutoPreampDb{0.0f};
+    std::atomic<float> flavorAutoPreampDb{0.0f};
+    std::atomic<float> personalPreampDb{0.0f};
     std::atomic<float> dspCpuPct{0.0f};
     std::atomic<int> activeNativeSurround{0};  // 0 = Stereo Upmix, 1 = Native 5.1/7.1
+    std::atomic<int> activePinnaDiscrete{0};   // 1 when Discrete 14ch convolver is rendering
     std::atomic<int> workshopActive{0};        // 1 when Spatial Workshop is actively rendering
     std::atomic<int> feedbackTripped{0};
     std::atomic<int> algoLatencySamples{0};

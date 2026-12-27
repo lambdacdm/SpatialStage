@@ -103,6 +103,12 @@ struct EqPreampCacheKey {
         k.userPreBits = canonFloatBits(p.hpCalUserPreampDb);
         return k;
     }
+    static EqPreampCacheKey makeFlavor(const SpatialParams& p, double fs) noexcept {
+        EqPreampCacheKey k{};
+        k.bank = EqBankCurveKey::make(p.flavorPeq, p.flavorPeqCount, 1.0f, fs);
+        k.userPreBits = canonFloatBits(p.flavorUserPreampDb);
+        return k;
+    }
     bool operator==(const EqPreampCacheKey& o) const noexcept {
         return userPreBits == o.userPreBits && bank == o.bank;
     }

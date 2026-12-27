@@ -161,6 +161,20 @@ void TrayAndHotkey::unregisterHotkey(HWND hwnd) {
     }
 }
 
+bool TrayAndHotkey::registerPinnaHotkey(HWND hwnd, uint32_t modifiers, uint32_t vk) {
+    unregisterPinnaHotkey(hwnd);
+    if (vk == 0) return false;
+    pinnaHotkeyOk_ = (RegisterHotKey(hwnd, kPinnaHotkeyId, modifiers | MOD_NOREPEAT, vk) != FALSE);
+    return pinnaHotkeyOk_;
+}
+
+void TrayAndHotkey::unregisterPinnaHotkey(HWND hwnd) {
+    if (pinnaHotkeyOk_ && hwnd) {
+        UnregisterHotKey(hwnd, kPinnaHotkeyId);
+        pinnaHotkeyOk_ = false;
+    }
+}
+
 std::string TrayAndHotkey::formatHotkeyLabel(uint32_t modifiers, uint32_t vk) {
     std::string out;
     if (modifiers & MOD_WIN)     out += "Win+";

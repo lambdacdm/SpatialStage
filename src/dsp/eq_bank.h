@@ -32,6 +32,10 @@ public:
     float updateFromHpCalParams(const SpatialParams& params) noexcept;
     float updateFromHpCalParams(const SpatialParams& params, bool effectiveEnabled, bool snapPreamp = false) noexcept;
 
+    // Fixed 1:1 16-slot clickless PEQ updater shared by both Headphone Calibration & Scene Flavor EQ!
+    float updateFromPeqSlots(const PeqBandSpec* bands, int count, float strength,
+                             float userPreampDb, bool effectiveEnabled, bool snapPreamp = false) noexcept;
+
     // Process stereo or multichannel buffers in-place (zero RT allocations).
     void process(float* const* chBufs, int numCh, int numSamples) noexcept;
 
@@ -45,6 +49,9 @@ public:
     // Pure-CPU deterministic helper so UI plots report exact RT equal-loudness & user preamp even when idle!
     static void computeHpCalPreampBreakdown(const SpatialParams& params, double sampleRate,
                                             float& outAutoLoudnessDb, float& outTotalPreampDb) noexcept;
+    static void computePeqSlotsPreampBreakdown(const PeqBandSpec* bands, int count,
+                                               float strength, float userPreampDb, double sampleRate,
+                                               float& outAutoLoudnessDb, float& outTotalPreampDb) noexcept;
 
     float lastAutoBasePreampDb() const noexcept { return autoBasePreampDb_; }
     float lastTotalPreampDb() const noexcept { return autoPreampDb_; }

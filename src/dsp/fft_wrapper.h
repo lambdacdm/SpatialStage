@@ -59,6 +59,8 @@ public:
     // inverseUnorderedAligned is UNSCALED (caller folds 1/N into synthesis window!).
     void forwardUnorderedAligned(const float* timeInAligned, float* specOutAligned) noexcept;
     void inverseUnorderedAligned(const float* specInAligned, float* timeOutAligned) noexcept;
+    void convolveAccumulateUnorderedAligned(const float* aAligned, const float* bAligned,
+                                            float* accAligned, float scale) noexcept;
 
     // Prepare-time helper: permutes an ordered real spectrum array (length = size_) into
     // PFFFT's native unordered layout safely via internal aligned non-aliasing scratch.

@@ -16,84 +16,7 @@ namespace spatial {
 using namespace ui;
 
 
-// =============================================================================
-// VIEW 2: 均衡器 (UNIFIED SINGLE-EQ: 自定义均衡 Pro-Q 画布 | 耳机优化 AutoEq)
-// =============================================================================
-void SpatialStageApp::renderPageEqualizer(float width, float height) {
-    ImGui::BeginChild("##page_eq", ImVec2(width, height), ImGuiChildFlags_None,
-                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-
-    const float padX = (width < dp(900.0f)) ? dp(28.0f) : dp(38.0f);
-    const float contentW = width - padX * 2.0f;
-    const float topY = dp(14.0f);
-    const bool narrowTopBar = (contentW < dp(860.0f));
-
-    // ---- SHARED UNIFIED TOP BAR (0.0 px horizontal jump across sub-tabs!) ----
-    // 1) Sub-Tabs: [ 自定义均衡 | 耳机优化 ]
-    const float subTabW = narrowTopBar ? dp(224.0f) : dp(264.0f);
-    const float subTabH = dp(38.0f);
-    ImGui::SetCursorPos(ImVec2(padX, topY));
-    const ImVec2 segScrP0 = ImGui::GetCursorScreenPos();
-    const char* eqSubLbls[2] = { "自定义均衡", "耳机优化" };
-    ImGui::PushFont(fonts_.regular, narrowTopBar ? typo::kAction : typo::kControlStrong);
-    int nextSubTab = eqSubTab_;
-    if (DolbySegmented("##eq_subtabs", eqSubLbls, 2, &nextSubTab, subTabW, subTabH, dpiScale_)) {
-        commitPendingPreampEdit();
-        commitPendingInspectorEdit();
-        eqSubTab_ = nextSubTab;
-        if (eqSubTab_ == 1) autoEqStore_.ensureLoaded();
-    }
-    ImGui::PopFont();
-
-    // Subtle indicator dot on "耳机优化" tab when a headphone preset is bound & EQ is active
-    {
-        const bool hpBound = !config_.hpCalSelectedKey.empty() || config_.hpCalCustomMode;
-        if (eqSubTab_ == 0 && hpBound && config_.params.hpCalEqEnabled) {
-            ImDrawList* dl = ImGui::GetWindowDrawList();
-            const ImVec2 dotC(segScrP0.x + subTabW - dp(12.0f), segScrP0.y + dp(10.0f));
-            const bool hpPaused = (config_.params.outputTarget != OutputTarget::Headphones && config_.params.hpCalBypassInHomeTheater) ||
-                                  (config_.params.hpCalBypassInHomeTheater && config_.params.hpCalOnlyWhenSpatialOn && !config_.params.spatialEnabled);
-            dl->AddCircleFilled(dotC, dp(3.0f), hpPaused ? kColAmber : kColCyan, 10);
-        }
-    }
-
-    // 2) Unified Master EQ Switch (ALWAYS enabled across BOTH sub-tabs!)
-    const float togX = padX + subTabW + dp(narrowTopBar ? 10.0f : 16.0f);
-    const char* togOnLbl  = narrowTopBar ? "开" : "已开启";
-    const char* togOffLbl = narrowTopBar ? "关" : "已关闭";
-    ImGui::SetCursorPos(ImVec2(togX, topY + dp(5.0f)));
-    ImGui::PushFont(fonts_.regular, typo::kControl);
-    const float togW = CalcDolbyToggleWidth(togOnLbl, togOffLbl, dpiScale_);
-    if (DolbyToggle("##eq_master_on", &config_.params.hpCalEqEnabled, togOnLbl, togOffLbl, dpiScale_)) {
-        pushParamsAndSave(true);
-    }
-    ImGui::PopFont();
-
-    // 3) Fixed-X Unified Preamp Box (0.0 px horizontal shift between 自定义均衡 & 耳机优化!)
-    {
-        ImGui::PushFont(fonts_.regular, typo::kBody);
-        const float preX = togX + togW + dp(narrowTopBar ? 10.0f : 14.0f);
-        ImGui::SetCursorPos(ImVec2(preX, topY + dp(2.0f)));
-        bool preActive = false;
-        if (DolbyPreampBox("##eq_unified_preamp", &config_.params.hpCalUserPreampDb, -12.0f, 12.0f,
-                           hpPreampBuf_, sizeof(hpPreampBuf_), preampEpoch_, fonts_.mono, dpiScale_, &preActive)) {
-            // Do NOT bump hpCalProfileEpoch -> 10 ms smoothPreamp_ glides clicklessly without bank swap!
-            pushParamsAndSave(true);
-        }
-        preampInputActive_ = preActive;
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-            DolbyTooltip("EQ 前级增益（叠加在自动等响之上）\n滚轮 ±0.5 dB · 双击 Preamp 归零", dpiScale_);
-        }
-        ImGui::PopFont();
-    }
-
-    if (eqSubTab_ == 1) {
-        renderEqualizerHeadphoneSubPage(width, height, padX, contentW, topY, narrowTopBar);
-    } else {
-        renderEqualizerProQSubPage(width, height, padX, contentW, topY, narrowTopBar);
-    }
-    ImGui::EndChild();
-}
+// (renderPageEqualizer moved to gui_eq_state.cpp for clean 3-tab [均衡 | 耳机 | 人耳] modularization)
 
 // =============================================================================
 // VIEW 3: 应用 (WRAPPED HERO CARD + DYNAMIC PILLS + LARGE TYPOGRAPHY)
@@ -650,7 +573,7 @@ void SpatialStageApp::renderPageAdvanced(float width, float height) {
             applyBridgeLatencyProfile(static_cast<BridgeLatencyProfile>(brIdx), /*isManual=*/true, true);
         }
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-            DolbyTooltip("标准稳健：最大缓冲零爆音\n竞技低延迟：自适应最小共享水位 + 遇欠载自动抬升\n独占低延迟：需全局应用且无语音软件占用物理 DAC，不满足时自动回落共享", dpiScale_);
+            DolbyTooltip("标准：高缓冲稳健 · 竞技：自适应低延迟 · 独占：最低延迟", dpiScale_);
         }
         ImGui::PopFont();
     }
@@ -979,12 +902,13 @@ void SpatialStageApp::renderPageSettings(float width, float height) {
         ImGui::PushFont(fonts_.regular, compactSet ? typo::kCaptionTight : typo::kBody);
         const float hkGap = dp(8.0f);
         const float hkBtnW = std::floor((lw - hkGap * 2.0f) / 3.0f);
-        const float setBtnH = dp(compactSet ? 32.0f : 36.0f);
+        const float setBtnH = dp(compactSet ? 28.0f : 34.0f);
         if (DolbyOutlineButton("Win+Alt+V", ImVec2(hkBtnW, setBtnH), dpiScale_,
                                config_.hotkeyVk == 'V' && (config_.hotkeyModifiers & MOD_WIN))) {
             config_.hotkeyModifiers = MOD_WIN | MOD_ALT;
             config_.hotkeyVk = 'V';
             if (!smokeTestMode_) hotkeyConflict_ = !trayHotkey_.registerHotkey(hwnd_, config_.hotkeyModifiers, config_.hotkeyVk);
+            updatePinnaHotkeyRegistration();
             changed = true;
         }
         ImGui::SameLine(0, hkGap);
@@ -993,6 +917,7 @@ void SpatialStageApp::renderPageSettings(float width, float height) {
             config_.hotkeyModifiers = MOD_WIN | MOD_ALT;
             config_.hotkeyVk = 'S';
             if (!smokeTestMode_) hotkeyConflict_ = !trayHotkey_.registerHotkey(hwnd_, config_.hotkeyModifiers, config_.hotkeyVk);
+            updatePinnaHotkeyRegistration();
             changed = true;
         }
         ImGui::SameLine(0, hkGap);
@@ -1001,19 +926,51 @@ void SpatialStageApp::renderPageSettings(float width, float height) {
             config_.hotkeyModifiers = MOD_CONTROL | MOD_ALT;
             config_.hotkeyVk = 'V';
             if (!smokeTestMode_) hotkeyConflict_ = !trayHotkey_.registerHotkey(hwnd_, config_.hotkeyModifiers, config_.hotkeyVk);
+            updatePinnaHotkeyRegistration();
             changed = true;
         }
 
-        ImGui::Dummy(ImVec2(0, compactSet ? dp(5) : dp(8)));
+        // Compact single-row 7.1 Pinna Hot-Swap Hotkey selector (fits 1020x670 with zero scrollbar!)
+        ImGui::Dummy(ImVec2(0, compactSet ? dp(4) : dp(8)));
+        {
+            const float rowY = ImGui::GetCursorPosY();
+            ImGui::SetCursorPosY(rowY + dp(4.0f));
+            ImGui::TextColored(pinnaHotkeyConflict_ ? ImVec4(1.0f, 0.55f, 0.30f, 1.0f)
+                                                    : ImVec4(0.84f, 0.88f, 0.96f, 1.0f),
+                               "耳模热切");
+            const float phBtnH = dp(compactSet ? 26.0f : 30.0f);
+            const float phSegW = std::min(lw - dp(78.0f), dp(compactSet ? 246.0f : 276.0f));
+            ImGui::SetCursorPos(ImVec2(cardPadX + lw - phSegW, rowY));
+            ImGui::PushFont(fonts_.regular, compactSet ? typo::kAxisTick : typo::kCaption);
+            const char* phLabels[3] = { "关闭", "Win+Alt+H", "Win+Alt+P" };
+            int phIdx = !config_.pinnaHotkeyEnabled ? 0 : (config_.pinnaHotkeyVk == 'P' ? 2 : 1);
+            if (DolbySegmented("##set_pinna_hk", phLabels, 3, &phIdx, phSegW, phBtnH, dpiScale_)) {
+                if (phIdx == 0) {
+                    config_.pinnaHotkeyEnabled = false;
+                } else {
+                    config_.pinnaHotkeyEnabled = true;
+                    config_.pinnaHotkeyModifiers = MOD_WIN | MOD_ALT;
+                    config_.pinnaHotkeyVk = (phIdx == 2) ? 'P' : 'H';
+                }
+                updatePinnaHotkeyRegistration();
+                changed = true;
+            }
+            ImGui::PopFont();
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+                DolbyTooltip("快捷键循环切换 7.1 耳模", dpiScale_);
+            }
+        }
+
+        ImGui::Dummy(ImVec2(0, compactSet ? dp(4) : dp(7)));
         if (DolbyOutlineButton("测试桌面提示弹窗##set_test_osd", ImVec2(lw, setBtnH), dpiScale_)) {
             osd_.showToast(L"空间环绕声已启用", L"音乐  |  135° 全景空间声场", true);
         }
 
-        ImGui::Dummy(ImVec2(0, compactSet ? dp(6) : dp(10)));
+        ImGui::Dummy(ImVec2(0, compactSet ? dp(4) : dp(8)));
         ImGui::Separator();
-        ImGui::Dummy(ImVec2(0, compactSet ? dp(6) : dp(10)));
+        ImGui::Dummy(ImVec2(0, compactSet ? dp(4) : dp(8)));
 
-        if (DolbyOutlineButton("完全退出并还原所有音频路由##set_exit", ImVec2(lw, dp(compactSet ? 34.0f : 38.0f)), dpiScale_)) {
+        if (DolbyOutlineButton("完全退出并还原所有音频路由##set_exit", ImVec2(lw, dp(compactSet ? 30.0f : 36.0f)), dpiScale_)) {
             requestExit();
             PostMessageW(hwnd_, WM_CLOSE, 0, 0);
         }

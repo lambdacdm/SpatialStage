@@ -33,11 +33,18 @@ namespace spatial {
 
 enum class AppPage : int {
     Soundstage = 0, // 空间声场 (5 Peer Scenes: 音乐 / 电影 / 游戏 / 自定义 / 创意工坊)
-    Equalizer = 1,  // 均衡器 (Unified Pro-Q Canvas + AutoEq Headphone Calibrator)
-    AppsGlobal = 2, // 应用 (One-Click Global Mode + Per-App + Game 7.1)
-    Advanced = 3,   // 高级调音 (DSP fine-tuning + Audio Doctor)
-    Settings = 4,   // 设置 (General, Hotkeys, 3-step Beginner Guide, Version & Update)
-    Count = 5
+    Equalizer = 1,  // 均衡 (2 Sub-Tabs: 曲线 / 耳机; Home Theater hides 耳机)
+    Hearing = 2,    // 听觉 (Standalone Headphones-only Personal Hearing Calibration + 7.1 Pinna/BRIR)
+    AppsGlobal = 3, // 应用 (Per-App Routing + Game Auto-Presets)
+    Advanced = 4,   // 高级 (DSP fine-tuning + Audio Doctor)
+    Settings = 5,   // 设置 (General, Hotkeys, 3-step Beginner Guide, Version & Update)
+    Count = 6
+};
+
+enum class EqSubTab : int {
+    Curve = 0,     // 曲线 (Stage-B Scene Flavor / Manual Pro-Q Canvas)
+    Headphone = 1, // 耳机 (Stage-A Global Headphone AutoEq Calibration)
+    Count = 2
 };
 
 // Continuous EMA + 2.5 Hz (400 ms) text latch + deadband -> ZERO telemetry ghosting!
@@ -141,6 +148,8 @@ public:
     void tickPeriodic(bool windowVisible = true);
 
     void toggleSpatialEnabled(bool showOsd = true);
+    void cyclePinnaProfileHotkey(bool showOsd = true);
+    void abortHearingTest() noexcept;
     void selectScene(SceneSlot slot, bool isManual = true, bool showOsd = true);
     void resetCurrentSceneToDefault();
     void requestGlobalSpatialMode(bool enable, bool showOsd = true);
@@ -155,13 +164,39 @@ public:
     bool startMinimized() const noexcept { return config_.startMinimized; }
     bool wantsExit() const noexcept { return wantsExit_; }
     bool needsSmoothRefresh() const noexcept {
-        return activePage_ == AppPage::Soundstage;
+        return activePage_ == AppPage::Soundstage ||
+               (activePage_ == AppPage::Hearing &&
+                (earUi_.wizardOpen || earUi_.auditionPreviewOn || engine_.hearingTest().isActive()));
     }
     void requestExit() noexcept { wantsExit_ = true; }
     void setActivePage(AppPage page) noexcept { activePage_ = page; }
-    void setEqSubTab(int tab) noexcept { eqSubTab_ = std::clamp(tab, 0, 1); }
+    void setEqSubTab(int tab) noexcept { eqSubTab_ = std::clamp(tab, 0, static_cast<int>(EqSubTab::Count) - 1); }
     void smokeSelectHeadphoneByQuery(std::string_view query);
     void smokeRequestOpenHpPopup() noexcept { if (smokeTestMode_) hpUi_.smokeOpenPopupOnce = true; }
+    void smokeForceGreenMode() noexcept;
+    void smokeOpenEarWizard(int step) noexcept {
+        if (!smokeTestMode_) return;
+        activePage_ = AppPage::Hearing;
+        // Seed realistic calibrated audiogram so the right score card can also be verified at any step!
+        config_.hearingProfile.hasMeasurement = true;
+        config_.hearingProfile.rawThreshLDbfs = { -57.0f, -62.0f, -66.0f, -68.0f, -70.0f, -61.0f };
+        config_.hearingProfile.rawThreshRDbfs = { -58.5f, -65.0f, -69.5f, -71.5f, -71.0f, -62.5f };
+        if (step == 5) {
+            // Special smoke index 5: inspect main Ear page with populated 4-metric Score Card (no modal)
+            earUi_.openWizardRequested = false;
+            return;
+        }
+        earUi_.wizardStep = std::clamp(step, 0, 4);
+        earUi_.wizardBandIdx = 4; // Clinical step 5/6 = 500 Hz showcase
+        earUi_.wizardMuted = false;
+        earUi_.wizardEarInterlude = false;
+        earUi_.testRefOffsetDb = 0.0f;
+        if (earUi_.wizardStep == 4) {
+            earUi_.draftThreshL = { -58.0f, -63.0f, -66.0f, -69.5f, -71.0f, -61.5f };
+            earUi_.draftThreshR = { -58.0f, -63.0f, -66.0f, -69.5f, -71.0f, -61.5f };
+        }
+        earUi_.openWizardRequested = true;
+    }
 
 private:
     static std::wstring toLowerW(std::wstring s);
@@ -215,9 +250,10 @@ private:
     void renderOutputModeRibbon();
     void renderSlimBanners();
     void renderLeftPresetSidebar(float width, float height);
-    void renderLiveSceneAppStrip(SceneSlot slot, bool isGreen, float width);
+    void renderLiveSceneAppStrip(SceneSlot slot, bool isGreen, float width, float stripH);
     void renderPageSoundstage(float width, float height);
     void renderPageEqualizer(float width, float height);
+    void renderPageHearing(float width, float height);
     void renderPageAppsGlobal(float width, float height);
     void renderPageWorkshop(float width, float height);
     void renderPageAdvanced(float width, float height);
@@ -229,7 +265,8 @@ private:
     bool drawWorkshopDome(float width, float height);
     void drawHpCalEqPlot(float width, float height);
 
-    // Equalizer & Headphone Optimization helpers (split across gui_eq_state.cpp, gui_eq_proq.cpp, gui_eq_headphone.cpp)
+    // Equalizer, Headphone Optimization & Ear Calibration helpers
+    // (split across gui_eq_state.cpp, gui_eq_proq.cpp, gui_eq_headphone.cpp, gui_ear_page.cpp)
     void initAutoEqUi();
     void tickAutoEqOnlineStatus();
     void setHpCalToast(const std::string& msg, ImU32 col);
@@ -240,15 +277,35 @@ private:
     bool applyCustomHpCalText(std::string_view text, const std::string& label, bool asHeadphonePreset = true);
     bool openHpCalFileDialog(bool asHeadphonePreset = true);
     void getCachedHpCalPreampBreakdown(double sampleRate, float& outAutoLoudDb, float& outTotalPreDb) noexcept;
-    float calcSoundstageHeadphoneClusterWidth(float maxPillW, bool& outVisible, std::string& outLabel,
+    void getCachedFlavorPreampBreakdown(double sampleRate, float& outAutoLoudDb, float& outTotalPreDb) noexcept;
+    float calcSoundstageHeadphoneClusterWidth(float maxPillW, float btnH, bool& outVisible, std::string& outLabel,
                                               int& outState, bool& outHasDetail) const;
-    void renderSoundstageHeadphoneQuickBar(float clusterStartX, float topY, float maxPillW);
+    void renderSoundstageHeadphoneQuickBar(float clusterStartX, float topY, float maxPillW, float btnH);
+    void renderSceneEqPresetBlock(SceneSlot slot, bool isGreen, float width, bool compact, float peerHeadingSize);
+    void renderGreenPinnaQuickPill(float rightEdgeX, float topY, float maxPillW);
     void renderEqualizerProQSubPage(float width, float height, float padX, float contentW,
                                     float topY, bool narrowTopBar);
     void renderEqualizerHeadphoneSubPage(float width, float height, float padX, float contentW,
                                          float topY, bool narrowTopBar);
-    void commitPendingPreampEdit();
+    void renderEarCalibrationSubPage(float width, float height, float padX, float contentW,
+                                     float topY, bool narrowTopBar);
+    void renderHearingTestWizardModal();
+    void commitPendingFlavorPreampEdit();
     void commitPendingInspectorEdit();
+
+    // v1.3 Orthogonal Stage-B Flavor EQ & Stage-C Ear/Pinna actions
+    void applySceneFlavorPreset(EqPresetId id, bool fromUserClick, bool saveToDisk);
+    void toggleOrApplySceneFlavorPreset(EqPresetId id);
+    void saveCurrentFlavorToUserSlot(int slotIdx);
+    void applyUserEqSlot(int slotIdx);
+    void syncFlavorUiAfterSceneChange() noexcept;
+    void syncHeadphoneUiAfterSceneChange();
+    void applyPinnaSelection(PinnaProfileId id, bool rebuildSlot, bool saveToDisk);
+    void rebuildActivePinnaSlot(bool publishParams);
+    bool openPinnaWavFileDialog();
+    void updatePinnaHotkeyRegistration();
+    void setEarToast(const std::string& msg, ImU32 col);
+    void recomputePersonalHearingFromProfile(bool autoEnable, bool saveToDisk);
 
     // Spatial Workshop UI helpers (implemented in gui_workshop_page.cpp)
     void initWorkshopUi();
@@ -270,6 +327,7 @@ private:
     float dpiScale_ = 1.0f;
     UiFonts fonts_{};
     bool smokeTestMode_ = false;
+    bool smokeForceGreen_ = false;
     AppPage activePage_ = AppPage::Soundstage;
 
     // Pure UI interaction state (2.5D acoustic dome & remembered sub-choices)
@@ -281,11 +339,11 @@ private:
     char widthInputBuf_[16] = "135";
     char ambInputBuf_[16] = "100";
     int capsuleEpoch_ = 0;
-    char hpPreampBuf_[16] = "0.0";
-    int preampEpoch_ = 0;
-    bool preampInputActive_ = false;
+    char flavorPreampBuf_[16] = "0.0";
+    int flavorPreampEpoch_ = 0;
+    bool flavorPreampInputActive_ = false;
     int appsSubTab_ = 0;
-    int eqSubTab_ = 0; // 0 = 自定义均衡 (Pro-Q Canvas), 1 = 耳机优化 (AutoEq)
+    int eqSubTab_ = 0; // 0 = 曲线 (Stage-B Pro-Q), 1 = 耳机 (Stage-A AutoEq)
     EngineMode preferred71Engine_ = EngineMode::WideStage71OBR;
 
     // Unified Pro-Q Interactive Parametric Canvas & Scrollable Multi-Row Band Table state
@@ -324,6 +382,11 @@ private:
         bool focusCacheValid = false;
         eq_ui::EqFocusCurveKey focusCacheKey{};
         std::array<double, kProQCurvePts> focusCacheDb{};
+
+        bool hpOverlayCacheValid = false;
+        bool hpOverlayNonFlat = false;
+        eq_ui::EqBankCurveKey hpOverlayCacheKey{};
+        std::array<double, kProQCurvePts> hpOverlayCacheDb{};
     } proQ_{};
 
     // Shared value-keyed Preamp Breakdown & Headphone Preview Plot caches
@@ -333,11 +396,55 @@ private:
         float autoLoudDb = 0.0f;
         float totalPreDb = 0.0f;
 
+        bool flavorPreampValid = false;
+        eq_ui::EqPreampCacheKey flavorPreampKey{};
+        float flavorAutoLoudDb = 0.0f;
+        float flavorTotalPreDb = 0.0f;
+
         static constexpr int kHpPlotPts = 180;
         bool hpPlotValid = false;
         eq_ui::EqBankCurveKey hpPlotKey{};
         std::array<double, kHpPlotPts> hpPlotDb{};
     } eqCaches_{};
+
+    // v1.3 Personal Hearing Calibration & Discrete 14ch 7.1 Pinna UI state
+    struct EarUiState {
+        int editEar = 0;          // 0 = 左耳, 1 = 右耳, 2 = 双耳同步
+        int draggingBand = -1;    // 0..5 while dragging node on L/R audiogram
+        int draggingEar = 0;      // 0 = L, 1 = R
+
+        // 1:1 HP Sound Calibration Modal Wizard & Audition Preview state
+        // Strictly uses ISO 8253-1 Modified Hughson-Westlake Automated Staircase
+        bool auditionPreviewOn = false;
+        HughsonWestlakeStaircase staircase{};
+        uint32_t staircaseSeed = 0x51A7E213u;
+        float testRefOffsetDb = 0.0f;         // [-18, +6] dB in-app Step 0 volume slider (0 dB = -19 LUFS!)
+        bool openWizardRequested = false;
+        bool wizardOpen = false;
+        int wizardStep = 0;                   // 0=RefVol, 1=Left6, 2=Right6, 3=Center3, 4=Result
+        int wizardBandIdx = 0;                // Clinical sequence index 0..5 -> kHearingClinicalOrder[wizardBandIdx]
+        bool wizardMuted = false;
+        bool wizardEarInterlude = false;      // Calm rest card between Left Ear and Right Ear
+        float wizardInterludeGuardSec = 0.0f; // 0.65 s anti-accidental-Space skip guard on interlude
+        float wizardBandGuardSec = 0.0f;      // 0.35 s anti-double-tap guard right after band lock
+        int wizardTotalFalseAlarms = 0;
+        std::array<bool, kHearingBands> draftMeasuredL{};
+        std::array<bool, kHearingBands> draftMeasuredR{};
+        std::array<float, kHearingBands> draftThreshL{ -56.0f, -60.0f, -62.0f, -64.0f, -64.0f, -58.0f };
+        std::array<float, kHearingBands> draftThreshR{ -56.0f, -60.0f, -62.0f, -64.0f, -64.0f, -58.0f };
+        std::array<float, kCenterAlignBands> draftCenterBal{ 0.0f, 0.0f, 0.0f };
+        bool draftHasCenter = false;
+
+        // Cached active 7.1 discrete pinna metrics & dry-HRIR room sync tracker
+        PinnaSlotMetrics pinnaMetrics{};
+        RoomProfile lastBuiltPinnaRoom = RoomProfile::Ambient;
+        int lastRadarAuditionCh = -1;
+        float radarAuditionGlowSec = 0.0f;
+
+        std::string toastText;
+        ImU32 toastCol = 0;
+        float toastTimerSec = 0.0f;
+    } earUi_{};
 
     // Headphone Optimization (AutoEq) UI state & offline/online store
     AutoEqStore autoEqStore_;
@@ -435,6 +542,7 @@ private:
     bool shellDetached_ = false;
     bool shutdownDone_ = false;
     bool hotkeyConflict_ = false;
+    bool pinnaHotkeyConflict_ = false;
     bool dismissRouterWarn_ = false;
     bool dismissSysFxWarn_ = false;
     bool dismissPolicyWarn_ = false;
@@ -515,6 +623,7 @@ private:
     GamePresetResolver gamePresetResolver_;
     GameResolverDecision lastGameDecision_{};
     bool gameOverlayEngaged_ = false;
+    bool gameEqOverlayActive_ = false;
     bool gameEngagedPlaneWasGreen_ = false;
     bool suppressGameSceneOverride_ = false;
 };

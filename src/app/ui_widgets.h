@@ -37,6 +37,7 @@ enum class VectorIcon {
     Check,
     ChevronRight,
     ChevronDown,
+    ChevronUp,
     Cloud,
     Shield,
     GlobalGlobe,
@@ -61,7 +62,8 @@ float CalcDolbyToggleWidth(const char* txtOn, const char* txtOff, float s);
 bool DolbyToggle(const char* id, bool* v, const char* txtOn, const char* txtOff, float s);
 
 // Dolby Access ultra-thin vertical EQ slider with hollow ring + solid center dot handle (◎)
-bool DolbyVSlider(const char* id, ImVec2 size, float* v, float vMin, float vMax, float defaultVal, float s);
+bool DolbyVSlider(const char* id, ImVec2 size, float* v, float vMin, float vMax, float defaultVal, float s,
+                  float step = 0.5f);
 
 // Sleek thin glowing-track horizontal slider with ◎ ring handle & double-click reset
 bool DolbyHSlider(const char* id, float width, float* v, float vMin, float vMax, float defaultVal, float s);
@@ -101,7 +103,7 @@ float CalcDolbyHeadphonePillWidth(const char* text, float maxWidth, float s);
 // Soundstage quick headphone selector pill (vector Headphones + truncated model + ChevronDown; ZERO emoji tofu!)
 // state: 0 = Off/Unselected, 1 = Active (cyan glow), 2 = Paused/Bypassed (dimmed amber dot)
 bool DolbyHeadphonePill(const char* id, const char* text, int state, float maxWidth, float height, float s,
-                        float* outActualWidth = nullptr);
+                        float* outActualWidth = nullptr, bool chevronUp = false, bool fillFullWidth = false);
 
 // Compact IME-safe editable numeric Preamp capsule ("Preamp [ 0.0 ] dB", ~147 dp wide, 32 dp tall).
 // Maps Chinese IME punctuation (。/、/full-width digits/minus), commits on Enter/blur, Esc cancels,
@@ -112,7 +114,8 @@ void FormatPreampText(float val, char* buf, size_t bufSize) noexcept;
 bool DolbyPreampBox(const char* id, float* val, float vMin, float vMax,
                     char* buf, size_t bufSize, int resetEpoch,
                     ImFont* monoFont, float s,
-                    bool* outIsActive = nullptr, float* outWidth = nullptr);
+                    bool* outIsActive = nullptr, float* outWidth = nullptr,
+                    bool showLabel = true, bool compact = false);
 
 // Compact IME-safe inline numeric input for Pro-Q Node Inspector ("频率 [ 2012 ] Hz", "增益 [ +2.5 ] dB", "Q [ 0.90 ]").
 // - allowNegative: false rejects +/- for Hz and Q
@@ -131,6 +134,13 @@ bool DolbyInlineFloatBox(const char* id, const char* label, const char* unit,
 
 // Clickable status pill button (e.g. lightweight Global Mode toggle on main page)
 bool DolbyPillButton(const char* id, const char* text, bool active, ImU32 accentCol, float s);
+
+// Dolby Access-inspired rectangular EQ Preset Tile with authentic live mini frequency-curve preview!
+//  - `curveDb[curvePts]` in [-6..+6 dB] renders a delicate luminous vector EQ silhouette above the centered label
+//  - If `curveDb == nullptr`, draws a clean compact text-only slot tile (ideal for Custom user slots)
+bool DolbyEqPresetTile(const char* id, const char* label, const float* curveDb, int curvePts,
+                       bool selected, bool dimmed, float width, float height, float s,
+                       ImU32 accentCol = kColCyan);
 
 // Dolby Access left sidebar preset item (cyan left rail + checkmark + vector icon + wash)
 bool DolbySidebarItem(const char* id, VectorIcon icon, const char* label, bool selected,

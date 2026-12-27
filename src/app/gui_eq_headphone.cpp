@@ -86,14 +86,14 @@ const char* formFactorFullZh(HeadphoneFormFactor ff) noexcept {
 // =============================================================================
 // SOUNDSTAGE CENTERED QUICK HEADPHONE SELECTOR + CLEAN IME-SAFE DROPDOWN POPUP
 // =============================================================================
-float SpatialStageApp::calcSoundstageHeadphoneClusterWidth(float maxPillW, bool& outVisible,
+float SpatialStageApp::calcSoundstageHeadphoneClusterWidth(float maxPillW, float btnH, bool& outVisible,
                                                            std::string& outLabel, int& outState,
                                                            bool& outHasDetail) const {
     const auto& p = config_.params;
     const bool hpBound = !config_.hpCalSelectedKey.empty() || config_.hpCalCustomMode;
     const bool isHt = (p.outputTarget != OutputTarget::Headphones);
     const bool pausedBySpatial = hpBound && p.hpCalEqEnabled && p.hpCalOnlyWhenSpatialOn && !p.spatialEnabled;
-    outHasDetail = hpBound;
+    outHasDetail = true; // Always show detail button so the full-width headphone bar NEVER shifts length!
 
     // In Home Theater mode, hide unless a headphone preset is bound & enabled (so speaker users see bypass badge).
     outVisible = !(isHt && !(hpBound && p.hpCalEqEnabled));
@@ -117,42 +117,47 @@ float SpatialStageApp::calcSoundstageHeadphoneClusterWidth(float maxPillW, bool&
         outState = 1;
     }
 
-    ImGui::PushFont(fonts_.regular, typo::kAction);
+    ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, typo::kAction);
     const float pillW = CalcDolbyHeadphonePillWidth(outLabel.c_str(), maxPillW, dpiScale_);
     ImGui::PopFont();
-    const float detailW = outHasDetail ? dp(36.0f) : 0.0f;
+    const float detailW = outHasDetail ? btnH : 0.0f;
     const float detailGap = outHasDetail ? dp(6.0f) : 0.0f;
     return pillW + detailGap + detailW;
 }
 
-void SpatialStageApp::renderSoundstageHeadphoneQuickBar(float clusterStartX, float topY, float maxPillW) {
+void SpatialStageApp::renderSoundstageHeadphoneQuickBar(float clusterStartX, float topY, float maxPillW, float btnH) {
     bool visible = false;
     std::string pillLabel;
     int pillState = 0;
     bool hasSelection = false;
-    const float clusterW = calcSoundstageHeadphoneClusterWidth(maxPillW, visible, pillLabel, pillState, hasSelection);
+    const float clusterW = calcSoundstageHeadphoneClusterWidth(maxPillW, btnH, visible, pillLabel, pillState, hasSelection);
     if (!visible) return;
 
     const auto& p = config_.params;
-    const bool hpBound = hasSelection;
+    const bool hpBound = !config_.hpCalSelectedKey.empty() || config_.hpCalCustomMode;
     const bool isHt = (p.outputTarget != OutputTarget::Headphones);
     const bool pausedBySpatial = hpBound && p.hpCalEqEnabled && p.hpCalOnlyWhenSpatialOn && !p.spatialEnabled;
-    const float btnH = dp(36.0f);
-    const float detailW = hpBound ? dp(36.0f) : 0.0f;
-    const float detailGap = hpBound ? dp(6.0f) : 0.0f;
+    const float detailW = btnH;
+    const float detailGap = dp(6.0f);
 
-    ImGui::PushFont(fonts_.regular, typo::kAction);
+    ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, typo::kAction);
     ImGui::SetCursorPos(ImVec2(clusterStartX, topY));
     const ImVec2 pillScrP0 = ImGui::GetCursorScreenPos();
+    const ImVec2 vpSz = ImGui::GetMainViewport()->Size;
+    const float availBelow = vpSz.y - (pillScrP0.y + btnH) - dp(14.0f);
+    const float availAbove = pillScrP0.y - dp(18.0f);
+    const bool openUpward = (availBelow < dp(320.0f)) && (availAbove > availBelow);
     float actualPillW = 0.0f;
     const bool pillClicked = DolbyHeadphonePill("##stage_hp_pill", pillLabel.c_str(), pillState, maxPillW, btnH,
-                                                dpiScale_, &actualPillW);
+                                                dpiScale_, &actualPillW, openUpward, /*fillFullWidth=*/true);
+    ImGui::PopFont();
+    ImGui::PushFont(fonts_.regular, typo::kAction);
     const ImVec2 pillScrP1(pillScrP0.x + actualPillW, pillScrP0.y + btnH);
     if (pillState == 2 && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
         if (isHt) {
-            DolbyTooltip("家庭影院模式下耳机校准自动旁路，切回耳机后恢复", dpiScale_);
+            DolbyTooltip("家庭影院模式下已旁路", dpiScale_);
         } else if (pausedBySpatial) {
-            DolbyTooltip("原声模式下已暂停，开启空间音效后恢复", dpiScale_);
+            DolbyTooltip("开启空间音效后恢复", dpiScale_);
         }
     }
 
@@ -168,31 +173,35 @@ void SpatialStageApp::renderSoundstageHeadphoneQuickBar(float clusterStartX, flo
         ImGui::OpenPopup("##hp_quick_popup");
     }
 
-    if (hpBound) {
-        ImGui::SetCursorPos(ImVec2(clusterStartX + actualPillW + detailGap, topY));
-        if (DolbyIconButton("##stage_hp_detail", VectorIcon::Sliders, ImVec2(detailW, btnH), dpiScale_, pillState == 1)) {
-            autoEqStore_.ensureLoaded();
-            eqSubTab_ = 1;
-            activePage_ = AppPage::Equalizer;
-        }
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-            DolbyTooltip("前往耳机优化", dpiScale_);
-        }
+    ImGui::SetCursorPos(ImVec2(clusterStartX + actualPillW + detailGap, topY));
+    if (isHt) ImGui::BeginDisabled();
+    if (DolbyIconButton("##stage_hp_detail", VectorIcon::Sliders, ImVec2(detailW, btnH), dpiScale_, pillState == 1)) {
+        autoEqStore_.ensureLoaded();
+        eqSubTab_ = static_cast<int>(EqSubTab::Headphone);
+        activePage_ = AppPage::Equalizer;
+    }
+    if (isHt) ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
+        DolbyTooltip(isHt ? "家庭影院模式下已旁路" : "耳机校准设置", dpiScale_);
     }
 
-    // ---- IME-SAFE CENTER-ALIGNED DROPDOWN POPUP (0.0 px DPI-INVARIANT FOOTER MATH!) ----
-    const ImVec2 vpSz = ImGui::GetMainViewport()->Size;
-    const float popW = dp(404.0f);
-    const float availBelow = vpSz.y - pillScrP1.y - dp(14.0f);
-    const float popH = std::min(dp(436.0f), std::max(dp(220.0f), availBelow));
-    const float popCenterX = std::clamp(pillScrP0.x + clusterW * 0.5f,
+    // ---- SMART AUTO-FLIP DROPDOWN POPUP (OPENS UPWARD WHEN NEAR BOTTOM; 0.0 px FOOTER CLIP!) ----
+    const float popW = std::clamp(actualPillW, dp(404.0f), dp(460.0f));
+    const float popH = std::min(dp(436.0f), std::max(dp(268.0f), openUpward ? availAbove : availBelow));
+    const float popCenterX = std::clamp(pillScrP0.x + actualPillW * 0.5f,
                                         popW * 0.5f + dp(12.0f),
                                         std::max(popW * 0.5f + dp(12.0f), vpSz.x - popW * 0.5f - dp(12.0f)));
-    const float popTopY = std::min(pillScrP1.y + dp(6.0f), std::max(dp(12.0f), vpSz.y - dp(8.0f) - popH));
-    ImGui::SetNextWindowPos(ImVec2(popCenterX, popTopY), ImGuiCond_Appearing, ImVec2(0.5f, 0.0f));
+    if (openUpward) {
+        const float popBotY = std::max(dp(12.0f) + popH, pillScrP0.y - dp(6.0f));
+        ImGui::SetNextWindowPos(ImVec2(popCenterX, popBotY), ImGuiCond_Appearing, ImVec2(0.5f, 1.0f));
+    } else {
+        const float popTopY = std::min(pillScrP1.y + dp(6.0f), std::max(dp(12.0f), vpSz.y - dp(8.0f) - popH));
+        ImGui::SetNextWindowPos(ImVec2(popCenterX, popTopY), ImGuiCond_Appearing, ImVec2(0.5f, 0.0f));
+    }
     ImGui::SetNextWindowSize(ImVec2(popW, popH), ImGuiCond_Always);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(dp(12.0f), dp(10.0f)));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, dp(10.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(dp(10.0f), dp(8.0f)));
     ImGui::PushStyleColor(ImGuiCol_PopupBg, ImVec4(0.067f, 0.086f, 0.133f, 0.985f));
     ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.149f, 0.847f, 0.965f, 0.45f));
 
@@ -282,7 +291,7 @@ void SpatialStageApp::renderSoundstageHeadphoneQuickBar(float clusterStartX, flo
             ImGui::PopFont();
         }
 
-        // 3. Scrollable deduplicated top-40 headphone list
+        // 3. Scrollable headphone list (with "最近使用" MRU pinned at top when search is empty!)
         const float footerBtnH = dp(36.0f);
         const float footerDivGap = dp(9.0f);
         const float footerReservedH = itemSpY + footerDivGap + footerBtnH;
@@ -294,7 +303,26 @@ void SpatialStageApp::renderSoundstageHeadphoneQuickBar(float clusterStartX, flo
             ImGui::SetScrollY(0.0f);
             hpUi_.resetPopupScroll = false;
         }
-        if (hpUi_.popupResults.empty()) {
+        const bool emptyQuery = (hpUi_.popupQueryBuf[0] == '\0');
+        std::vector<AutoEqCatalogItem> recentItems;
+        if (emptyQuery) {
+            recentItems.reserve(4);
+            for (const auto& rk : config_.hpCalRecentKeys) {
+                if (recentItems.size() >= 4u) break;
+                AutoEqCatalogItem ri{};
+                if (autoEqStore_.findByKey(rk, ri)) {
+                    recentItems.push_back(std::move(ri));
+                }
+            }
+        }
+        auto isInRecent = [&](const std::string& key) -> bool {
+            for (const auto& ri : recentItems) {
+                if (ri.key == key) return true;
+            }
+            return false;
+        };
+
+        if (hpUi_.popupResults.empty() && recentItems.empty()) {
             ImGui::SetCursorPosY(ImGui::GetCursorPosY() + dp(12.0f));
             ImGui::PushFont(fonts_.regular, typo::kAction);
             ImGui::TextDisabled("本地未找到匹配的耳机型号");
@@ -307,11 +335,11 @@ void SpatialStageApp::renderSoundstageHeadphoneQuickBar(float clusterStartX, flo
             const float listW = ImGui::GetContentRegionAvail().x;
             const float rowH = dp(38.0f);
             ImDrawList* ldl = ImGui::GetWindowDrawList();
-            for (int i = 0; i < static_cast<int>(hpUi_.popupResults.size()); ++i) {
-                const auto& it = hpUi_.popupResults[static_cast<size_t>(i)];
+
+            auto drawPopupHpRow = [&](const AutoEqCatalogItem& it, int pushId, bool recentBadge) {
                 const bool isSel = config_.params.hpCalEqEnabled && !config_.hpCalCustomMode &&
                                    (config_.hpCalSelectedKey == it.key);
-                ImGui::PushID(i);
+                ImGui::PushID(pushId);
                 const ImVec2 rp0 = ImGui::GetCursorScreenPos();
                 if (ImGui::InvisibleButton("##row", ImVec2(listW, rowH))) {
                     selectHeadphoneCatalogItem(it, /*autoEnable=*/true);
@@ -326,6 +354,8 @@ void SpatialStageApp::renderSoundstageHeadphoneQuickBar(float clusterStartX, flo
                 const float rcy = rp0.y + rowH * 0.5f;
                 if (isSel) {
                     DrawVectorIcon(ldl, VectorIcon::Check, ImVec2(rp0.x + dp(11.0f), rcy), dp(5.8f), kColCyanBright, dpiScale_);
+                } else if (recentBadge) {
+                    ldl->AddCircleFilled(ImVec2(rp0.x + dp(11.0f), rcy), dp(3.0f), IM_COL32(38, 216, 246, 155), 10);
                 }
                 ImGui::PushFont(fonts_.regular, typo::kCaption);
                 const std::string tag = it.isCloudOnly ? "云端" : std::string(formFactorShortZh(it.formFactor));
@@ -348,6 +378,50 @@ void SpatialStageApp::renderSoundstageHeadphoneQuickBar(float clusterStartX, flo
                 ldl->AddText(ImVec2(nameX, rcy - nts.y * 0.5f),
                              isSel ? kColCyanBright : kColTextPrimary, dispName.c_str());
                 ImGui::PopID();
+            };
+
+            // Optional 1-click custom config restore when user turned off a custom imported/pasted EQ
+            const bool showCustomRestore = emptyQuery && config_.hpCalCustomMode &&
+                                           config_.hpCalBaseCount > 0 && !config_.params.hpCalEqEnabled;
+            if (showCustomRestore || !recentItems.empty()) {
+                ImGui::PushFont(fonts_.regular, typo::kAxisTick);
+                ImGui::SetCursorPosY(ImGui::GetCursorPosY() + dp(2.0f));
+                ImGui::TextColored(ImVec4(0.38f, 0.85f, 1.0f, 0.90f), "  最近使用");
+                ImGui::PopFont();
+                if (showCustomRestore) {
+                    const ImVec2 rp0 = ImGui::GetCursorScreenPos();
+                    if (ImGui::InvisibleButton("##pop_restore_custom", ImVec2(listW, rowH))) {
+                        config_.params.hpCalEqEnabled = true;
+                        pushParamsAndSave(true);
+                        ImGui::CloseCurrentPopup();
+                    }
+                    const bool hov = ImGui::IsItemHovered();
+                    if (hov) {
+                        ldl->AddRectFilled(rp0, ImVec2(rp0.x + listW, rp0.y + rowH), IM_COL32(255, 255, 255, 16), dp(6.0f));
+                    }
+                    const float rcy = rp0.y + rowH * 0.5f;
+                    ldl->AddCircleFilled(ImVec2(rp0.x + dp(11.0f), rcy), dp(3.0f), kColCyan, 10);
+                    const std::string cLbl = "恢复自定义：" + (config_.hpCalCustomLabel.empty() ? "已导入配置" : config_.hpCalCustomLabel);
+                    const std::string cDisp = TruncateUtf8ToWidth(cLbl, listW - dp(34.0f));
+                    const ImVec2 cts = ImGui::CalcTextSize(cDisp.c_str());
+                    ldl->AddText(ImVec2(rp0.x + dp(26.0f), rcy - cts.y * 0.5f), kColTextPrimary, cDisp.c_str());
+                }
+                for (int r = 0; r < static_cast<int>(recentItems.size()); ++r) {
+                    drawPopupHpRow(recentItems[static_cast<size_t>(r)], 1000 + r, true);
+                }
+                const ImVec2 sepP = ImGui::GetCursorScreenPos();
+                ldl->AddLine(ImVec2(sepP.x + dp(4.0f), sepP.y + dp(4.0f)),
+                             ImVec2(sepP.x + listW - dp(4.0f), sepP.y + dp(4.0f)), kColHairlineMid, 1.0f);
+                ImGui::SetCursorPosY(ImGui::GetCursorPosY() + dp(10.0f));
+                ImGui::PushFont(fonts_.regular, typo::kAxisTick);
+                ImGui::TextColored(ImVec4(0.56f, 0.64f, 0.76f, 0.90f), "  全部耳机");
+                ImGui::PopFont();
+            }
+
+            for (int i = 0; i < static_cast<int>(hpUi_.popupResults.size()); ++i) {
+                const auto& it = hpUi_.popupResults[static_cast<size_t>(i)];
+                if (!recentItems.empty() && isInRecent(it.key)) continue;
+                drawPopupHpRow(it, i, false);
             }
         }
         ImGui::PopStyleVar();
@@ -361,12 +435,13 @@ void SpatialStageApp::renderSoundstageHeadphoneQuickBar(float clusterStartX, flo
         const float bGap = dp(8.0f);
         const float halfW = std::floor((innerW - bGap) * 0.5f);
         ImGui::PushFont(fonts_.regular, typo::kBody);
+        if (isHt) ImGui::BeginDisabled();
         if (DolbyOutlineButton("联网找新款##pop_online", ImVec2(halfW, footerBtnH), dpiScale_)) {
             std::snprintf(hpUi_.pageQueryBuf.data(), hpUi_.pageQueryBuf.size(), "%s", hpUi_.popupQueryBuf.data());
             hpUi_.pageSearchDirty = true;
             hpUi_.resetPageScroll = true;
             ImGui::CloseCurrentPopup();
-            eqSubTab_ = 1;
+            eqSubTab_ = static_cast<int>(EqSubTab::Headphone);
             activePage_ = AppPage::Equalizer;
             if (!hpUi_.cloudSyncedOnce) {
                 autoEqStore_.requestOnlineIndexRefresh();
@@ -375,15 +450,16 @@ void SpatialStageApp::renderSoundstageHeadphoneQuickBar(float clusterStartX, flo
         ImGui::SameLine(0, bGap);
         if (DolbyOutlineButton("详细调节##pop_detail", ImVec2(halfW, footerBtnH), dpiScale_, true)) {
             ImGui::CloseCurrentPopup();
-            eqSubTab_ = 1;
+            eqSubTab_ = static_cast<int>(EqSubTab::Headphone);
             activePage_ = AppPage::Equalizer;
         }
+        if (isHt) ImGui::EndDisabled();
         ImGui::PopFont();
         ImGui::PopFont();
         ImGui::EndPopup();
     }
     ImGui::PopStyleColor(2);
-    ImGui::PopStyleVar(2);
+    ImGui::PopStyleVar(3);
     ImGui::PopFont();
 }
 
@@ -429,7 +505,7 @@ void SpatialStageApp::renderEqualizerHeadphoneSubPage(float width, float height,
         }
     }
 
-    const bool knobsAtDefault = (std::abs(config_.hpCalOptStrength - 0.65f) <= 0.005f) &&
+    const bool knobsAtDefault = (std::abs(config_.hpCalOptStrength - 1.00f) <= 0.005f) &&
                                 (config_.hpCalTargetMode == 0) &&
                                 config_.hpCalProtectSpatialHf &&
                                 config_.hpCalKeepSubBass &&
@@ -439,11 +515,8 @@ void SpatialStageApp::renderEqualizerHeadphoneSubPage(float width, float height,
     ImGui::SetCursorPos(ImVec2(bx0 + bImpW + bGap + bPstW + bGap, topY + dp(1.0f)));
     if (knobsAtDefault) ImGui::BeginDisabled();
     if (DolbyOutlineButton("还原##hp_reset_knobs", ImVec2(bDefW, bH), dpiScale_, !knobsAtDefault)) {
-        commitPendingPreampEdit();
-        config_.hpCalOptStrength = 0.65f;
+        config_.hpCalOptStrength = 1.00f;
         p.hpCalUserPreampDb = 0.0f;
-        FormatPreampText(0.0f, hpPreampBuf_, sizeof(hpPreampBuf_));
-        ++preampEpoch_;
         config_.hpCalTargetMode = 0;
         config_.hpCalProtectSpatialHf = true;
         config_.hpCalKeepSubBass = true;
@@ -458,20 +531,20 @@ void SpatialStageApp::renderEqualizerHeadphoneSubPage(float width, float height,
         setHpCalToast("已还原为推荐默认优化参数（保留当前耳机）", kColCyan);
     }
     if (knobsAtDefault) ImGui::EndDisabled();
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
-        DolbyTooltip(knobsAtDefault ? "已是推荐默认参数" : "还原目标、强度与保护为推荐默认", dpiScale_);
+    if (!knobsAtDefault && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+        DolbyTooltip("还原默认参数", dpiScale_);
     }
     ImGui::PopFont();
 
-    // 2. Live FR Curve Plot
+    // 2. Live FR Curve Plot (slightly taller vertical span while preserving zero-scrollbar cards at 1020x670!)
     const float plotY = topY + dp(46.0f);
     const bool compactPageH = (height < dp(560.0f));
-    const float plotH = std::clamp(height * (compactPageH ? 0.130f : 0.145f), dp(66.0f), dp(92.0f));
+    const float plotH = std::clamp(height * (compactPageH ? 0.155f : 0.180f), dp(76.0f), dp(116.0f));
     ImGui::SetCursorPos(ImVec2(padX, plotY));
     drawHpCalEqPlot(contentW, plotH);
 
     // 3. Lower Two-Column Glass Cards
-    const float cardsY = plotY + plotH + dp(compactPageH ? 9.0f : 12.0f);
+    const float cardsY = plotY + plotH + dp(compactPageH ? 8.0f : 12.0f);
     const float cardsH = std::max(dp(180.0f), height - cardsY - dp(10.0f));
     const float colGap = dp(16.0f);
     const float leftW = std::floor((contentW - colGap) * 0.52f);
@@ -560,10 +633,10 @@ void SpatialStageApp::renderEqualizerHeadphoneSubPage(float width, float height,
             const float rowW = ImGui::GetContentRegionAvail().x;
             const float rowH = dp(38.0f);
             ImDrawList* ldl = ImGui::GetWindowDrawList();
-            for (int i = 0; i < static_cast<int>(hpUi_.pageResults.size()); ++i) {
-                const auto& it = hpUi_.pageResults[static_cast<size_t>(i)];
+
+            auto drawPageHpRow = [&](const AutoEqCatalogItem& it, int pushId) {
                 const bool isSel = !config_.hpCalCustomMode && (config_.hpCalSelectedKey == it.key);
-                ImGui::PushID(i);
+                ImGui::PushID(pushId);
                 const ImVec2 rp0 = ImGui::GetCursorScreenPos();
                 if (ImGui::InvisibleButton("##hprow", ImVec2(rowW, rowH))) {
                     selectHeadphoneCatalogItem(it, /*autoEnable=*/true);
@@ -601,6 +674,41 @@ void SpatialStageApp::renderEqualizerHeadphoneSubPage(float width, float height,
                              isSel ? kColCyanBright : kColTextPrimary, dispName.c_str());
                 ImGui::PopFont();
                 ImGui::PopID();
+            };
+
+            std::vector<AutoEqCatalogItem> pageRecent;
+            if (hpUi_.pageQueryBuf[0] == '\0' && hpUi_.formFilter == 0) {
+                for (const auto& rk : config_.hpCalRecentKeys) {
+                    if (pageRecent.size() >= 4u) break;
+                    AutoEqCatalogItem ri{};
+                    if (autoEqStore_.findByKey(rk, ri)) pageRecent.push_back(std::move(ri));
+                }
+            }
+            if (!pageRecent.empty()) {
+                ImGui::PushFont(fonts_.regular, typo::kAxisTick);
+                ImGui::SetCursorPosY(ImGui::GetCursorPosY() + dp(2.0f));
+                ImGui::TextColored(ImVec4(0.38f, 0.85f, 1.0f, 0.90f), "  最近使用");
+                ImGui::PopFont();
+                for (int r = 0; r < static_cast<int>(pageRecent.size()); ++r) {
+                    drawPageHpRow(pageRecent[static_cast<size_t>(r)], 2000 + r);
+                }
+                const ImVec2 sepP = ImGui::GetCursorScreenPos();
+                ldl->AddLine(ImVec2(sepP.x + dp(4.0f), sepP.y + dp(4.0f)),
+                             ImVec2(sepP.x + rowW - dp(4.0f), sepP.y + dp(4.0f)), kColHairlineMid, 1.0f);
+                ImGui::SetCursorPosY(ImGui::GetCursorPosY() + dp(10.0f));
+                ImGui::PushFont(fonts_.regular, typo::kAxisTick);
+                ImGui::TextColored(ImVec4(0.56f, 0.64f, 0.76f, 0.90f), "  全部型号");
+                ImGui::PopFont();
+            }
+
+            for (int i = 0; i < static_cast<int>(hpUi_.pageResults.size()); ++i) {
+                const auto& it = hpUi_.pageResults[static_cast<size_t>(i)];
+                bool dupRecent = false;
+                for (const auto& ri : pageRecent) {
+                    if (ri.key == it.key) { dupRecent = true; break; }
+                }
+                if (dupRecent) continue;
+                drawPageHpRow(it, i);
             }
         }
         ImGui::PopStyleVar();
@@ -616,17 +724,16 @@ void SpatialStageApp::renderEqualizerHeadphoneSubPage(float width, float height,
         dl->AddRectFilled(rc0, rc1, kColGlassBg, dp(10.0f));
         dl->AddRect(rc0, rc1, kColHairlineMid, dp(10.0f), 0, 1.0f);
 
-        // Smooth continuous vertical breathing room: compact & scrollbar-free at 1020x670,
-        // luxuriously balanced & top-to-bottom distributed on 1320x840 / 2K / 4K!
-        const float air = std::clamp((cardsH - dp(350.0f)) / dp(110.0f), 0.0f, 1.0f);
+        // Smooth continuous vertical breathing room: scrollbar-free at BOTH 1020x670 and 1320x840+ (with 4 toggles!)
+        const float air = std::clamp((cardsH - dp(328.0f)) / dp(110.0f), 0.0f, 1.0f);
         const bool tightV = (air < 0.25f);
-        const float cPad = dp(10.0f + 7.0f * air);
+        const float cPad = dp(9.0f + 5.0f * air);
         const float cardInnerH = cardsH - cPad * 2.0f;
         ImGui::SetCursorPos(ImVec2(rx + cPad, cardsY + cPad));
         ImGui::BeginChild("##hp_right_card", ImVec2(rightW - cPad * 2.0f, cardInnerH), ImGuiChildFlags_None);
-        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(dp(8.0f), dp(3.0f + 4.5f * air)));
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(dp(8.0f), dp(2.0f + 3.0f * air)));
         const float rw = ImGui::GetContentRegionAvail().x;
-        const float secGap = dp(3.0f + 13.0f * air);
+        const float secGap = dp(2.0f + 7.0f * air);
 
         if (hpUi_.toastTimerSec > 0.0f && !hpUi_.toastText.empty()) {
             ImGui::PushFont(fonts_.regular, typo::kCaptionTight);
@@ -665,7 +772,10 @@ void SpatialStageApp::renderEqualizerHeadphoneSubPage(float width, float height,
             if (config_.hpCalManualModified) subRaw += " · 画布已微调";
             ImGui::TextDisabled("%s", TruncateUtf8ToWidth(subRaw, rw).c_str());
         } else {
-            ImGui::TextDisabled("%s", TruncateUtf8ToWidth("从左侧搜索你的耳机，或切到「自定义均衡」自由调 Q", rw).c_str());
+            const std::string emptyHint = config_.hpCalApplyAllScenes
+                ? std::string("从左侧搜索你的耳机，或切到「曲线」自由调 Q")
+                : (std::string("当前场景（") + ConfigStore::sceneDisplayName(activeSceneSlot()) + "）尚未指定耳机");
+            ImGui::TextDisabled("%s", TruncateUtf8ToWidth(emptyHint, rw).c_str());
         }
         ImGui::PopFont();
 
@@ -679,7 +789,7 @@ void SpatialStageApp::renderEqualizerHeadphoneSubPage(float width, float height,
                                       hpUi_.activeFormFactor == HeadphoneFormFactor::Earbud);
 
             ImGui::PushFont(fonts_.regular, tightV ? typo::kControl : typo::kSectionHeader);
-            ImGui::TextColored(ImVec4(0.88f, 0.93f, 0.99f, 1.0f), "目标曲线 (Target)");
+            ImGui::TextColored(ImVec4(0.88f, 0.93f, 0.99f, 1.0f), "目标曲线");
             ImGui::PopFont();
 
             const char* hintTxt = config_.hpCalCustomMode ? "自定义配置已锁定"
@@ -701,7 +811,7 @@ void SpatialStageApp::renderEqualizerHeadphoneSubPage(float width, float height,
                 "哈曼",
                 "扩散场"
             };
-            const float tgtSegH = dp(32.0f + 6.0f * air);
+            const float tgtSegH = dp(29.0f + 7.0f * air);
             if (DolbySegmented("##hp_target_mode", tgtLbls, 3, &config_.hpCalTargetMode, rw, tgtSegH, dpiScale_)) {
                 applySelectedHeadphoneCalibration(p.hpCalEqEnabled, /*saveToDisk=*/true);
             }
@@ -711,9 +821,9 @@ void SpatialStageApp::renderEqualizerHeadphoneSubPage(float width, float height,
             // Transparent 1-line dynamic live algorithm readout (NO hover popup!)
             std::string algLine;
             if (!hasSelection) {
-                algLine = "选定耳机后自动校准，并同步显示到「自定义均衡」";
+                algLine = "选定耳机后自动校准（独立于「曲线」层）";
             } else if (config_.hpCalCustomMode) {
-                algLine = "当前直接运行导入的参量配置（可在「自定义均衡」微调）";
+                algLine = "当前直接运行导入的耳机校准（与「曲线」独立串联）";
             } else if (config_.hpCalTargetMode == 1) {
                 algLine = isInEarLike ? "对齐 AutoEq 哈曼曲线（入耳版）"
                                       : "对齐 AutoEq 哈曼曲线（头戴版）";
@@ -743,7 +853,7 @@ void SpatialStageApp::renderEqualizerHeadphoneSubPage(float width, float height,
         ImGui::Text("优化强度");
         const int pct = static_cast<int>(std::lround(config_.hpCalOptStrength * 100.0f));
         char sBuf[24];
-        if (pct == 65) std::snprintf(sBuf, sizeof(sBuf), "65%% (推荐)");
+        if (pct == 100) std::snprintf(sBuf, sizeof(sBuf), "100%% (推荐)");
         else std::snprintf(sBuf, sizeof(sBuf), "%d%%", pct);
         ImGui::SameLine();
         ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, tightV ? typo::kCaption : typo::kAction);
@@ -751,36 +861,36 @@ void SpatialStageApp::renderEqualizerHeadphoneSubPage(float width, float height,
         ImGui::TextColored(ImVec4(0.15f, 0.85f, 0.96f, 1.0f), "%s", sBuf);
         ImGui::PopFont();
         ImGui::PopFont();
-        if (DolbyHSlider("##hp_strength", rw, &config_.hpCalOptStrength, 0.0f, 1.0f, 0.65f, dpiScale_)) {
+        if (DolbyHSlider("##hp_strength", rw, &config_.hpCalOptStrength, 0.0f, 1.0f, 1.00f, dpiScale_)) {
             rebuildActiveEqFromBaseBands(p.hpCalEqEnabled, /*saveToDisk=*/false, /*bumpEpoch=*/false);
         }
         if (ImGui::IsItemDeactivatedAfterEdit()) {
             pushParamsAndSave(true);
         }
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-            DolbyTooltip("控制校准幅度，双击恢复 65%", dpiScale_);
+            DolbyTooltip("双击恢复 100%", dpiScale_);
         }
 
         ImGui::SetCursorPosY(ImGui::GetCursorPosY() + secGap);
 
-        // 3 Protection Toggles
+        // 3 Protection Toggles + "应用于所有声场预设" (default ON; always interactive even before picking a headphone!)
         ImGui::PushFont(fonts_.regular, tightV ? typo::kBody : typo::kControlStrong);
         const float togWRow = CalcDolbyToggleWidth("开", "关", dpiScale_);
-        const float togH = dp(26.0f + 5.0f * air);
-        const float rowGap = dp(3.0f + 9.0f * air);
+        const float togH = dp(24.0f + 3.5f * air);
+        const float rowGap = dp(2.0f + 5.0f * air);
         auto drawGuardRow = [&](const char* id, const char* label, const char* tip, bool* val, bool disabledRow) -> bool {
             if (disabledRow && hasSelection) ImGui::BeginDisabled();
             const float rowY = ImGui::GetCursorPosY();
             const float lblH = ImGui::GetTextLineHeight();
             ImGui::SetCursorPosY(rowY + (togH - lblH) * 0.5f);
             ImGui::Text("%s", label);
-            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
+            if (tip && *tip && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
                 DolbyTooltip(tip, dpiScale_);
             }
             ImGui::SameLine();
             ImGui::SetCursorPos(ImVec2(std::max(ImGui::GetCursorPosX() + dp(6.0f), rw - togWRow), rowY));
             const bool chg = DolbyToggle(id, val, "开", "关", dpiScale_);
-            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
+            if (tip && *tip && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
                 DolbyTooltip(tip, dpiScale_);
             }
             if (disabledRow && hasSelection) ImGui::EndDisabled();
@@ -789,7 +899,7 @@ void SpatialStageApp::renderEqualizerHeadphoneSubPage(float width, float height,
         };
 
         if (drawGuardRow("##hp_guard_hf", "保护高频空间定位",
-                         "高频段平滑淡出不强改，避免影响空间定位",
+                         "淡出高频校准，保留空间定位",
                          &config_.hpCalProtectSpatialHf, config_.hpCalCustomMode)) {
             applySelectedHeadphoneCalibration(p.hpCalEqEnabled, /*saveToDisk=*/true);
         }
@@ -800,14 +910,23 @@ void SpatialStageApp::renderEqualizerHeadphoneSubPage(float width, float height,
                                         hpUi_.activeFormFactor == HeadphoneFormFactor::OnEar) &&
                                        hpUi_.activeHasSameRigHd650;
         if (drawGuardRow("##hp_guard_sub", "保留原耳机低频下潜",
-                         "只压轰头低频，不削弱原有下潜（仅同台 HD 650 生效）",
+                         "不削弱 90 Hz 以下低频",
                          &config_.hpCalKeepSubBass, !subBassApplicable)) {
             applySelectedHeadphoneCalibration(p.hpCalEqEnabled, /*saveToDisk=*/true);
         }
 
         if (drawGuardRow("##hp_only_spatial", "仅开启空间音效时生效",
-                         "关闭空间音效时自动暂停耳机校准",
+                         nullptr,
                          &p.hpCalOnlyWhenSpatialOn, false)) {
+            pushParamsAndSave(true);
+        }
+
+        if (drawGuardRow("##hp_apply_all_scenes", "应用于所有声场预设",
+                         "关闭后可按场景指定耳机",
+                         &config_.hpCalApplyAllScenes, false)) {
+            // Both ON->OFF (seed all scenes smoothly from current headphone) and OFF->ON
+            // (unify all scenes to currently viewed scene's headphone) mirror current live headphone cleanly!
+            ConfigStore::mirrorLiveHeadphoneToAllScenes(config_);
             pushParamsAndSave(true);
         }
         ImGui::PopFont();

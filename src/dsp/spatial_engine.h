@@ -3,9 +3,11 @@
 #include <array>
 #include <vector>
 
+#include "dsp/discrete_pinna.h"
 #include "dsp/eq_bank.h"
 #include "dsp/lr4_crossover.h"
 #include "dsp/obr_pool.h"
+#include "dsp/personal_hearing.h"
 #include "dsp/spatial_types.h"
 #include "dsp/true_peak_limiter.h"
 #include "dsp/upmixer_widestage_3oa.h"
@@ -64,6 +66,13 @@ public:
     WorkshopEngine& workshopEngineMut() noexcept { return workshop_; }
     const WorkshopEngine& workshopEngine() const noexcept { return workshop_; }
 
+    // v1.3 Personal Hearing, Discrete 14ch Pinna & Radar Speaker Audition accessors
+    Discrete71Convolver& discreteConvolverMut() noexcept { return discreteConvolver_; }
+    const Discrete71Convolver& discreteConvolver() const noexcept { return discreteConvolver_; }
+    HearingTestGenerator& hearingTestMut() noexcept { return hearingTestGen_; }
+    const HearingTestGenerator& hearingTest() const noexcept { return hearingTestGen_; }
+    RadarAuditionGenerator& radarAuditionMut() noexcept { return radarAudition_; }
+
 private:
     struct BiquadLpf {
         double b0 = 1.0, b1 = 0.0, b2 = 0.0, a1 = 0.0, a2 = 0.0;
@@ -98,6 +107,7 @@ private:
                        float* delL, float* delR, int delaySamples) noexcept;
     void writeHtDryDelay(int numCh, int delaySamples) noexcept;
     void applyUnifiedEq(float* const* chBufs, int numCh, const SpatialParams& p, bool homeTheaterOut) noexcept;
+    void applyFlavorEq(float* const* chBufs, int numCh, const SpatialParams& p) noexcept;
     static void downmixSurroundBS775(const float* const* ch, int numCh,
                                      float* outL, float* outR, int numSamples) noexcept;
 
@@ -112,6 +122,11 @@ private:
     LR4Crossover lr4_;
     EqBank eq_;
     EqBank hpCalEq_[2];               // Dual-bank post-binaural 2ch Headphone Calibration EQ (10 ms clickless swap!)
+    EqBank flavorEq_[2];              // Dual-bank Scene Flavor / Manual Pro-Q EQ (orthogonal to hpCalEq_!)
+    PersonalHearingEq personalHearing_; // Stereo-linked 6-band L/R independent ear calibration EQ (Headphones only)
+    HearingTestGenerator hearingTestGen_; // Lock-free 240 ms lease-guarded audiometry stimulus generator
+    Discrete71Convolver discreteConvolver_; // Heap-backed 4-slot wait-free 14ch OLS PFFFT convolver
+    RadarAuditionGenerator radarAudition_;  // Lock-free 0.50 s radar virtual speaker click-to-audition
     VolumeLeveler leveler_;
     TruePeakSafetyLimiter limiter_;
     BiquadLpf lfeLpf_;                // Zero-alloc 2nd-order Butterworth 120 Hz LPF for native dry LFE
@@ -156,6 +171,12 @@ private:
     float hpCalWetMix_ = 0.0f;         // Smoothly ramps 0 <-> 1 over 10 ms (0.0 = bit-exact zero-cost bypass)
     int hpCalSwapFade_ = 0;            // 10 ms bank A -> bank B crossfade on live headphone/guardrail switch
     uint32_t lastHpCalProfileEpoch_ = 0;
+    bool lastFlavorEffectiveOn_ = false;
+    int flavorActiveBank_ = 0;
+    float flavorWetMix_ = 0.0f;
+    int flavorSwapFade_ = 0;
+    uint32_t lastFlavorProfileEpoch_ = 0;
+    bool lastUseDiscretePinna_ = false;
     bool lastWorkshopActive_ = false;
     RoomProfile lastWorkshopRoom_ = RoomProfile::Ambient;
     int directDrainBlocks_ = 0;
@@ -167,10 +188,11 @@ private:
     float smoothSurroundGain_ = 1.0f;
     float smoothNativeVocalBoost_ = 1.0f;
     int lfeLpfGdSamples_ = 106;
-    static constexpr int kLfeDelayMax = 1024;
-    std::array<float, kLfeDelayMax> lfeDelayRing_{};
+    static constexpr int kLfeDelayMax = 4096;
+    std::vector<float> lfeDelayRing_;
     int lfeDelayWrite_ = 0;
     float nativeCenterSH_[16] = {};
+    std::array<float, kBlockSize> audBuf_{};
 
     // Pre-allocated RT scratch buffers (ZERO heap allocations in processBlock!)
     float smoothBassMidG_ = 0.82f;
