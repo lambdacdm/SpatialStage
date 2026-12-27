@@ -237,14 +237,14 @@ void SpatialStageApp::renderSoundstageHeadphoneQuickBar(float clusterStartX, flo
             const bool hov = ImGui::IsItemHovered();
             const ImVec2 rp1(rp0.x + innerW, rp0.y + rowH);
             const float rcy = rp0.y + rowH * 0.5f;
-            const ImU32 offAccentCol = hov ? IM_COL32(253, 215, 102, 255) : kColAmber;
+            const ImU32 offAccentCol = hov ? IM_COL32(255, 212, 212, 255) : IM_COL32(250, 158, 158, 240);
 
             if (offSel) {
                 pdl->AddRectFilled(rp0, rp1, IM_COL32(38, 216, 246, hov ? 42 : 30), dp(6.0f));
                 DrawVectorIcon(pdl, VectorIcon::Check, ImVec2(rp0.x + dp(11.0f), rcy), dp(5.8f), kColCyanBright, dpiScale_);
             } else {
                 if (hov) {
-                    pdl->AddRectFilled(rp0, rp1, IM_COL32(251, 191, 36, 22), dp(6.0f));
+                    pdl->AddRectFilled(rp0, rp1, IM_COL32(248, 113, 113, 34), dp(6.0f));
                 }
                 DrawVectorIcon(pdl, VectorIcon::CloseX, ImVec2(rp0.x + dp(11.0f), rcy), dp(5.5f),
                                offAccentCol, dpiScale_);
