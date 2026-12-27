@@ -494,9 +494,10 @@ void SpatialStageApp::renderSceneEqPresetBlock(SceneSlot slot, bool isGreen, flo
                             : (compact ? dp(44.0f) : dp(56.0f));
     const float togH = std::round(28.0f * dpiScale_);
 
-    // Determine currently highlighted preset ID (respecting live Game Auto-EQ overlay!)
+    // Determine currently highlighted preset ID (respecting unified EQ Master & live Game Auto-EQ overlay!)
+    const bool eqMasterOn = isEqMasterOn();
     EqPresetId activeId = EqPresetId::None;
-    if (p.flavorEqEnabled) {
+    if (!p.eqMasterBypass && p.flavorEqEnabled) {
         if (gameEqOverlayActive_ && lastGameDecision_.effectiveGameEqId > 0) {
             activeId = static_cast<EqPresetId>(lastGameDecision_.effectiveGameEqId);
         } else if (!sp.flavorManualModified && sp.activeCustomEqSlot < 0) {
@@ -505,7 +506,7 @@ void SpatialStageApp::renderSceneEqPresetBlock(SceneSlot slot, bool isGreen, flo
     }
 
     // Header row (unboxed, peer-level bold heading matching "环绕声虚拟" / "音量调节器" / "个性化校准" / "耳机"!):
-    // Left [ 均衡器 + Toggle + optional "自动" tag ] | Right [更多曲风/游戏 >] + [调音画布]
+    // Left [ 均衡器 + Unified Master Toggle + optional "自动" tag ] | Right [更多曲风/游戏 >] + [均衡曲线]
     const char* blockTitle = "均衡器";
     ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, peerHeadingSize);
     const float titleH = ImGui::GetTextLineHeight();
@@ -520,18 +521,14 @@ void SpatialStageApp::renderSceneEqPresetBlock(SceneSlot slot, bool isGreen, flo
     ImGui::SetCursorPos(ImVec2(baseX + titleW + dp(12.0f), hdrY + (rowH - togH) * 0.5f));
     ImGui::PushFont(fonts_.regular, typo::kControl);
     const float eqTogW = CalcDolbyToggleWidth("开", "关", dpiScale_);
-    if (DolbyToggle("##quick_eq", &p.flavorEqEnabled, "开", "关", dpiScale_)) {
-        if (gameEqOverlayActive_) {
-            gameEqOverlayActive_ = false;
-            gamePresetResolver_.notifyUserManualEqChange(appMonotonicMs());
-            gamePresetDirty_ = true;
-        }
-        pushParamsAndSave(true);
+    bool quickEqOn = eqMasterOn;
+    if (DolbyToggle("##quick_eq", &quickEqOn, "开", "关", dpiScale_)) {
+        setEqMasterOn(quickEqOn);
     }
     ImGui::PopFont();
 
     ImGui::PushFont(fonts_.regular, typo::kCaption);
-    if (slot == SceneSlot::Game && gameEqOverlayActive_) {
+    if (slot == SceneSlot::Game && gameEqOverlayActive_ && !p.eqMasterBypass) {
         const float pillX = baseX + titleW + dp(12.0f) + eqTogW + dp(8.0f);
         const ImVec2 winP0 = ImGui::GetWindowPos();
         const char* autoTxt = "自动";
@@ -594,7 +591,7 @@ void SpatialStageApp::renderSceneEqPresetBlock(SceneSlot slot, bool isGreen, flo
         for (int s = 0; s < 3; ++s) {
             const auto& uSlot = config_.userEqSlots[static_cast<size_t>(s)];
             const std::string lbl = uSlot.name.empty() ? ("调音 " + std::to_string(s + 1)) : uSlot.name;
-            const bool sel = p.flavorEqEnabled && !gameEqOverlayActive_ &&
+            const bool sel = !p.eqMasterBypass && p.flavorEqEnabled && !gameEqOverlayActive_ &&
                              (sp.activeCustomEqSlot == s) && !sp.flavorManualModified;
             char tid[32];
             std::snprintf(tid, sizeof(tid), "##cust_slot_%d", s);
@@ -629,7 +626,7 @@ void SpatialStageApp::renderSceneEqPresetBlock(SceneSlot slot, bool isGreen, flo
         }
         // 4th Custom tile: [全部预设]
         ImGui::SetCursorPos(ImVec2(baseX + 3.0f * (tileW + tileGap), tilesYUse));
-        const bool anyPresetOn = p.flavorEqEnabled && (sp.flavorPresetId != EqPresetId::None);
+        const bool anyPresetOn = !p.eqMasterBypass && p.flavorEqEnabled && (sp.flavorPresetId != EqPresetId::None);
         const char* fourthLbl = anyPresetOn ? eq_presets::get(sp.flavorPresetId).shortLabel : "全部预设";
         if (DolbyEqPresetTile("##cust_all_pre", fourthLbl, nullptr, 0, anyPresetOn, false, tileW, tileH, dpiScale_)) {
             ImGui::OpenPopup("##stage_eq_more_pop");
@@ -678,7 +675,9 @@ void SpatialStageApp::renderSceneEqPresetBlock(SceneSlot slot, bool isGreen, flo
     ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.149f, 0.847f, 0.965f, 0.45f));
     if (ImGui::BeginPopup("##stage_eq_more_pop")) {
         ImGui::PushFont(fonts_.regular, typo::kBody);
-        if (ImGui::MenuItem("关闭场景风格均衡 (原声平坦)", nullptr, !p.flavorEqEnabled)) {
+        const bool hasHpInHpMode = isHeadphoneBound() && (p.outputTarget == OutputTarget::Headphones);
+        if (ImGui::MenuItem(hasHpInHpMode ? "清空场景风格均衡（保留耳机校准）" : "关闭场景风格均衡 (原声平坦)",
+                            nullptr, !p.flavorEqEnabled)) {
             applySceneFlavorPreset(EqPresetId::None, true, true);
         }
         ImGui::Separator();

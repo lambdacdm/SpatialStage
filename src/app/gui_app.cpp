@@ -295,6 +295,7 @@ void SpatialStageApp::syncActiveParamsToCurrentScene() noexcept {
         dst.flavorPeqCount = savedFlavor.flavorPeqCount;
         dst.flavorUserPreampDb = savedFlavor.flavorUserPreampDb;
         dst.flavorPeq = savedFlavor.flavorPeq;
+        dst.eqMasterBypass = savedFlavor.eqMasterBypass;
         return;
     }
     ConfigStore::captureSceneProfile(activeSceneProfileMut(), config_.params);
@@ -348,11 +349,13 @@ void SpatialStageApp::syncFlavorUiAfterSceneChange() noexcept {
     ++flavorPreampEpoch_;
     proQ_.sumCacheValid = false;
     proQ_.focusCacheValid = false;
+    eqCaches_.flavorPreampValid = false;
+    eqCaches_.combinedPreampValid = false;
     proQ_.activeField = -1;
     proQ_.activeBand = -1;
     ++proQ_.inspectorEpoch;
     if (proQ_.selectedBand >= config_.params.flavorPeqCount) {
-        proQ_.selectedBand = std::max(0, config_.params.flavorPeqCount - 1);
+        proQ_.selectedBand = -1;
     }
 }
 
@@ -362,7 +365,13 @@ void SpatialStageApp::commitPendingFlavorPreampEdit() {
         if (ui::ParsePreampInputText(flavorPreampBuf_, -12.0f, 12.0f, v) &&
             std::abs(v - config_.params.flavorUserPreampDb) > 0.01f) {
             config_.params.flavorUserPreampDb = v;
+            if (std::abs(v) >= 0.05f) {
+                config_.params.flavorEqEnabled = true;
+                config_.params.eqMasterBypass = false;
+            }
             ++config_.params.flavorProfileEpoch;
+            eqCaches_.flavorPreampValid = false;
+            eqCaches_.combinedPreampValid = false;
             activeSceneProfileMut().flavorManualModified = true;
             if (gameEqOverlayActive_) {
                 gameEqOverlayActive_ = false;
@@ -412,15 +421,18 @@ void SpatialStageApp::toggleSpatialEnabled(bool showOsd) {
             }
             osd_.showToast(L"空间环绕声已启用", sub, true);
         } else {
-            const bool hpBound = !config_.hpCalSelectedKey.empty() || config_.hpCalCustomMode;
-            const bool eqActive = config_.params.hpCalEqEnabled &&
-                                  (config_.params.hpCalPeqCount > 0 || std::abs(config_.params.hpCalUserPreampDb) > 0.01f) &&
-                                  !(config_.params.outputTarget != OutputTarget::Headphones && config_.params.hpCalBypassInHomeTheater) &&
-                                  !(config_.params.hpCalBypassInHomeTheater && config_.params.hpCalOnlyWhenSpatialOn);
-            osd_.showToast(L"空间环绕声已关闭",
-                           eqActive ? (hpBound ? L"已切换为原声立体声 · 耳机优化仍开启" : L"已切换为原声立体声 · 均衡器仍开启")
-                                    : L"已切换为等响度原声立体声",
-                           false);
+            const bool isHt = (config_.params.outputTarget != OutputTarget::Headphones);
+            const bool hpBound = isHeadphoneBound();
+            const bool masterOn = !config_.params.eqMasterBypass;
+            const bool hpActive = masterOn && !isHt && hpBound && config_.params.hpCalEqEnabled &&
+                                  !config_.params.hpCalOnlyWhenSpatialOn &&
+                                  (config_.params.hpCalPeqCount > 0 || std::abs(config_.params.hpCalUserPreampDb) > 0.01f);
+            const bool flvActive = masterOn && config_.params.flavorEqEnabled;
+            const wchar_t* eqSub = L"已切换为等响度原声立体声";
+            if (hpActive && flvActive) eqSub = L"已切换为原声立体声 · 耳机与均衡器仍开启";
+            else if (hpActive)         eqSub = L"已切换为原声立体声 · 耳机优化仍开启";
+            else if (flvActive)        eqSub = L"已切换为原声立体声 · 均衡器仍开启";
+            osd_.showToast(L"空间环绕声已关闭", eqSub, false);
         }
     }
 }
@@ -501,7 +513,11 @@ void SpatialStageApp::navigateToPage(AppPage nextPage) {
 
 void SpatialStageApp::resetCurrentSceneToDefault() {
     const SceneSlot slot = activeSceneSlot();
+    const bool keepBypass = (config_.params.outputTarget == OutputTarget::Headphones) &&
+                            isHeadphoneBound() && config_.params.hpCalEqEnabled &&
+                            config_.params.eqMasterBypass;
     activeSceneProfileMut() = ConfigStore::defaultSceneProfile(uiIsGreenMode_, slot);
+    if (keepBypass) activeSceneProfileMut().eqMasterBypass = true;
     preferred71Engine_ = EngineMode::WideStage71OBR;
     if (config_.params.outputTarget != OutputTarget::Headphones) {
         config_.params.lfeTrimMinus10Db = false;
@@ -799,6 +815,7 @@ void SpatialStageApp::updateGamePresetStateMachine() {
                 std::clamp(dec.effectiveGameEqId, 0, static_cast<int>(EqPresetId::Count) - 1));
             eq_presets::applyPresetToPeq(gid, config_.params.flavorPeq, config_.params.flavorPeqCount);
             config_.params.flavorEqEnabled = true;
+            config_.params.eqMasterBypass = false;
             config_.params.flavorUserPreampDb = 0.0f;
             ++config_.params.flavorProfileEpoch;
             gameEqOverlayActive_ = true;
@@ -807,6 +824,7 @@ void SpatialStageApp::updateGamePresetStateMachine() {
         } else if (dec.shouldRestorePriorEq) {
             const auto& sp = activeSceneProfile();
             config_.params.flavorEqEnabled = sp.flavorEqEnabled;
+            config_.params.eqMasterBypass = sp.eqMasterBypass;
             config_.params.flavorPeqCount = std::clamp(sp.flavorPeqCount, 0, kMaxCustomPeqBands);
             config_.params.flavorUserPreampDb = sp.flavorUserPreampDb;
             for (int i = 0; i < kMaxCustomPeqBands; ++i) {
@@ -1010,6 +1028,12 @@ UiFrameFingerprint SpatialStageApp::computeUiFrameFingerprint() const noexcept {
     fp.activeScene = static_cast<int>(activeSceneSlot());
     fp.spatialEnabled = config_.params.spatialEnabled;
     fp.soundstageAdvOpen = soundstageAdvOpen_;
+    fp.eqMasterBypass = config_.params.eqMasterBypass;
+    fp.hpCalEqEnabled = config_.params.hpCalEqEnabled;
+    fp.flavorEqEnabled = config_.params.flavorEqEnabled;
+    fp.flavorProfileEpoch = config_.params.flavorProfileEpoch;
+    fp.hpCalProfileEpoch = config_.params.hpCalProfileEpoch;
+    fp.eqSubTab = eqSubTab_;
     return fp;
 }
 

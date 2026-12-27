@@ -114,6 +114,8 @@ private:
     void writeHtDryDelay(int numCh, int delaySamples) noexcept;
     void applyUnifiedEq(float* const* chBufs, int numCh, const SpatialParams& p, bool homeTheaterOut) noexcept;
     void applyFlavorEq(float* const* chBufs, int numCh, const SpatialParams& p) noexcept;
+    void applyUnifiedPostEqPreamp(float* const* chBufs, int numCh, const SpatialParams& p,
+                                  bool homeTheaterOut, HearingTestRouteState htRoute) noexcept;
     static void downmixSurroundBS775(const float* const* ch, int numCh,
                                      float* outL, float* outR, int numSamples) noexcept;
 
@@ -183,6 +185,17 @@ private:
     float flavorWetMix_ = 0.0f;
     int flavorSwapFade_ = 0;
     uint32_t lastFlavorProfileEpoch_ = 0;
+
+    // Unified single-pass post-EQ preamp smoother (10 ms linear dB ramp, 0 RT allocs, zero crossfade double-preamp!)
+    float unifiedPreampDb_ = 0.0f;
+    float unifiedPreampStartDb_ = 0.0f;
+    float unifiedPreampTargetDb_ = 0.0f;
+    float unifiedPreampGain_ = 1.0f;
+    int unifiedPreampRampRem_ = 0;
+    uint64_t unifiedPreampHash_ = 0;
+    bool unifiedPreampHashValid_ = false;
+    float cachedUnifiedAutoDb_ = 0.0f;
+    float cachedUnifiedTotalDb_ = 0.0f;
     bool lastUseDiscretePinna_ = false;
     bool lastUseCustom3OA_ = false;
     bool lastWorkshopActive_ = false;

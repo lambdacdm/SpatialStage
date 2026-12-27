@@ -92,7 +92,7 @@ EqBank::LoudnessGrid EqBank::buildLoudnessGrid(double sampleRate) noexcept {
     return grid;
 }
 
-const EqBank::LoudnessGrid* EqBank::getLoudnessGrid(double sampleRate, LoudnessGrid& stackFallback) noexcept {
+const EqBank::LoudnessGrid* EqBank::getCachedStdLoudnessGrid(double sampleRate) noexcept {
     const double fs = sanitizeSampleRate(sampleRate);
     // Lock-free, thread-safe C++11 magic-static cache for all standard audio sample rates
     if (fs == 48000.0)  { static const LoudnessGrid g = buildLoudnessGrid(48000.0);  return &g; }
@@ -101,7 +101,12 @@ const EqBank::LoudnessGrid* EqBank::getLoudnessGrid(double sampleRate, LoudnessG
     if (fs == 192000.0) { static const LoudnessGrid g = buildLoudnessGrid(192000.0); return &g; }
     if (fs == 88200.0)  { static const LoudnessGrid g = buildLoudnessGrid(88200.0);  return &g; }
     if (fs == 176400.0) { static const LoudnessGrid g = buildLoudnessGrid(176400.0); return &g; }
-    stackFallback = buildLoudnessGrid(fs);
+    return nullptr;
+}
+
+const EqBank::LoudnessGrid* EqBank::getLoudnessGrid(double sampleRate, LoudnessGrid& stackFallback) noexcept {
+    if (const LoudnessGrid* g = getCachedStdLoudnessGrid(sampleRate)) return g;
+    stackFallback = buildLoudnessGrid(sanitizeSampleRate(sampleRate));
     return &stackFallback;
 }
 
@@ -386,6 +391,108 @@ void EqBank::evalHpCalLoudnessPreamp(const SvfCoeffs* sections, int numSections,
     outTotalDb = std::clamp(autoLoudDb + safeUser, -24.0f, 12.0f);
 }
 
+void EqBank::makeSvfMagEvalStatic(SvfMagEval& c, int type, float freqHz, float gainDb, float q,
+                                  double sampleRate) noexcept {
+    c = SvfMagEval{};
+    if (!std::isfinite(freqHz) || !std::isfinite(gainDb) || !std::isfinite(q) || freqHz <= 0.0f || q <= 0.0f) {
+        return;
+    }
+    const float fc = std::clamp(freqHz, 15.0f, static_cast<float>(sampleRate * 0.45));
+    const float gn = std::clamp(gainDb, -18.0f, 18.0f);
+    const float qv = std::clamp(q, 0.25f, 16.0f);
+    if (std::abs(gn) < 0.02f) return;
+
+    c.active = true;
+    c.freqHz = fc;
+    const double A = std::pow(10.0, static_cast<double>(gn) / 40.0);
+    const double gBase = std::tan(kPi * static_cast<double>(fc) / sampleRate);
+    if (type == 0) {
+        c.g = gBase;
+        c.k = 1.0 / (static_cast<double>(qv) * A);
+        c.tM0 = 1.0;
+        c.tM1 = c.k * (A * A - 1.0);
+        c.tM2 = 0.0;
+    } else if (type == 1) {
+        c.g = gBase / std::sqrt(A);
+        c.k = 1.0 / static_cast<double>(qv);
+        c.tM0 = 1.0;
+        c.tM1 = c.k * (A - 1.0);
+        c.tM2 = A * A - 1.0;
+    } else {
+        c.g = gBase * std::sqrt(A);
+        c.k = 1.0 / static_cast<double>(qv);
+        c.tM0 = A * A;
+        c.tM1 = c.k * (1.0 - A) * A;
+        c.tM2 = 1.0 - A * A;
+    }
+}
+
+double EqBank::evalMagEvalsMagSqAtTanHalf(const SvfMagEval* sections, int numSections, double tanHalf) noexcept {
+    double totalMag2 = 1.0;
+    const double om = tanHalf;
+    const double om2 = om * om;
+    for (int s = 0; s < numSections; ++s) {
+        const auto& c = sections[s];
+        if (!c.active) continue;
+        const double g2 = c.g * c.g;
+        const double dRe = g2 - om2;
+        const double dIm = c.g * c.k * om;
+        const double dMag2 = dRe * dRe + dIm * dIm;
+        if (dMag2 < 1e-24) continue;
+        const double nRe = c.tM0 * dRe + c.tM2 * g2;
+        const double nIm = c.tM0 * dIm + c.tM1 * c.g * om;
+        totalMag2 *= std::max((nRe * nRe + nIm * nIm) / dMag2, 1e-12);
+    }
+    return totalMag2;
+}
+
+void EqBank::evalMagEvalsLoudnessPreamp(const SvfMagEval* sections, int numSections, bool anyActive,
+                                        double sampleRate, float userPreampDb,
+                                        float& outBaseDb, float& outTotalDb) noexcept {
+    const float safeUser = std::isfinite(userPreampDb) ? std::clamp(userPreampDb, -12.0f, 12.0f) : 0.0f;
+    if (!anyActive) {
+        outBaseDb = 0.0f;
+        outTotalDb = safeUser;
+        return;
+    }
+
+    const double fs = sanitizeSampleRate(sampleRate);
+    auto evalWithGrid = [&](const LoudnessGrid* grid) noexcept {
+        double weightedEnergy = 0.0;
+        double maxPeakSq = 1.0;
+        for (int i = 0; i < kLoudnessGridPoints; ++i) {
+            const double m2 = evalMagEvalsMagSqAtTanHalf(sections, numSections, grid->tanHalf[static_cast<size_t>(i)]);
+            weightedEnergy += grid->weights[static_cast<size_t>(i)] * m2;
+            if (m2 > maxPeakSq) maxPeakSq = m2;
+        }
+        for (int s = 0; s < numSections; ++s) {
+            if (!sections[s].active) continue;
+            const double fClamped = std::clamp(static_cast<double>(sections[s].freqHz), 1.0, fs * 0.495);
+            const double m2 = evalMagEvalsMagSqAtTanHalf(sections, numSections, std::tan(kPi * fClamped / fs));
+            if (m2 > maxPeakSq) maxPeakSq = m2;
+        }
+
+        const float gLoudDb = static_cast<float>(10.0 * std::log10(std::max(weightedEnergy, 1e-12)));
+        const float maxPeakDb = static_cast<float>(10.0 * std::log10(std::max(maxPeakSq, 1.0)));
+
+        constexpr float kMaxAutoNetPeakDb = 3.0f;
+        float autoLoudDb = std::clamp(-gLoudDb, -24.0f, 4.0f);
+        autoLoudDb = std::min(autoLoudDb, kMaxAutoNetPeakDb - maxPeakDb);
+        autoLoudDb = std::clamp(autoLoudDb, -24.0f, 4.0f);
+
+        outBaseDb = autoLoudDb;
+        outTotalDb = std::clamp(autoLoudDb + safeUser, -24.0f, 12.0f);
+    };
+
+    if (const LoudnessGrid* stdGrid = getCachedStdLoudnessGrid(fs)) {
+        evalWithGrid(stdGrid);
+        return;
+    }
+    // Cold fallback for non-standard sample rates only (keeps standard-SR RT stack < 2 KB!)
+    const LoudnessGrid customGrid = buildLoudnessGrid(fs);
+    evalWithGrid(&customGrid);
+}
+
 void EqBank::computeHpCalLoudnessPreamp(float userPreampDb) noexcept {
     evalHpCalLoudnessPreamp(sections_.data(), numActive_, anyActive_, sampleRate_, userPreampDb,
                             autoBasePreampDb_, autoPreampDb_);
@@ -493,23 +600,31 @@ float EqBank::updateFromParams(const SpatialParams& params) noexcept {
 }
 
 float EqBank::updateFromHpCalParams(const SpatialParams& params) noexcept {
-    return updateFromHpCalParams(params, params.hpCalEqEnabled, false);
+    return updateFromHpCalParams(params, params.hpCalEqEnabled, false, false, 0.0f);
 }
 
-float EqBank::updateFromHpCalParams(const SpatialParams& params, bool effectiveEnabled, bool snapPreamp) noexcept {
+float EqBank::updateFromHpCalParams(const SpatialParams& params, bool effectiveEnabled, bool snapPreamp,
+                                    bool useExternalPreamp, float externalPreampDb) noexcept {
     return updateFromPeqSlots(params.hpCalPeq, params.hpCalPeqCount, params.hpCalEqStrength,
-                              params.hpCalUserPreampDb, effectiveEnabled, snapPreamp);
+                              params.hpCalUserPreampDb, effectiveEnabled, snapPreamp,
+                              useExternalPreamp, externalPreampDb);
 }
 
 float EqBank::updateFromPeqSlots(const PeqBandSpec* bands, int count, float strengthIn,
-                                 float userPreampDb, bool effectiveEnabled, bool snapPreamp) noexcept {
+                                 float userPreampDb, bool effectiveEnabled, bool snapPreamp,
+                                 bool useExternalPreamp, float externalPreampDb) noexcept {
     const int nClamped = bands ? std::clamp(count, 0, kMaxCustomPeqBands) : 0;
-    const float safeUserPre = std::isfinite(userPreampDb)
-        ? std::clamp(userPreampDb, -12.0f, 12.0f) : 0.0f;
-    const float safeStr = std::isfinite(strengthIn) ? std::clamp(strengthIn, 0.0f, 1.0f) : 1.0f;
+    float safeUserPre = std::isfinite(userPreampDb) ? std::clamp(userPreampDb, -12.0f, 12.0f) : 0.0f;
+    if (safeUserPre == 0.0f) safeUserPre = 0.0f; // Canonicalize -0.0f -> +0.0f for FNV-1a hash
+    float safeExtPre = std::isfinite(externalPreampDb) ? std::clamp(externalPreampDb, -24.0f, 12.0f) : 0.0f;
+    if (safeExtPre == 0.0f) safeExtPre = 0.0f;
+    float safeStr = std::isfinite(strengthIn) ? std::clamp(strengthIn, 0.0f, 1.0f) : 1.0f;
+    if (safeStr == 0.0f) safeStr = 0.0f;
     uint64_t h = fnv1aHash(&effectiveEnabled, sizeof(effectiveEnabled));
     h = fnv1aHash(&safeStr, sizeof(safeStr), h);
     h = fnv1aHash(&safeUserPre, sizeof(safeUserPre), h);
+    h = fnv1aHash(&useExternalPreamp, sizeof(useExternalPreamp), h);
+    h = fnv1aHash(&safeExtPre, sizeof(safeExtPre), h);
     h = fnv1aHash(&nClamped, sizeof(nClamped), h);
     for (int i = 0; i < nClamped; ++i) {
         const auto& b = bands[i];
@@ -547,8 +662,9 @@ float EqBank::updateFromPeqSlots(const PeqBandSpec* bands, int count, float stre
 
     enabled_ = effectiveEnabled;
     anyActive_ = false;
-    // Allow zero-band identity models (e.g. HD 650) to still honor non-zero user Preamp!
-    if (!enabled_ || (nClamped == 0 && std::abs(safeUserPre) <= 0.01f)) {
+    // Allow zero-band identity models (e.g. HD 650) to still honor non-zero user/external Preamp!
+    const float preCheck = useExternalPreamp ? safeExtPre : safeUserPre;
+    if (!enabled_ || (nClamped == 0 && std::abs(preCheck) <= 0.01f)) {
         enabled_ = false;
         numActive_ = 0;
         activeCount_ = 0;
@@ -590,12 +706,54 @@ float EqBank::updateFromPeqSlots(const PeqBandSpec* bands, int count, float stre
             for (auto& s : ch) s.reset();
         }
     }
-    computeHpCalLoudnessPreamp(safeUserPre);
+    if (useExternalPreamp) {
+        autoBasePreampDb_ = safeExtPre;
+        autoPreampDb_ = safeExtPre;
+        autoPreampGain_ = (std::abs(safeExtPre) < 1e-6f) ? 1.0f : std::pow(10.0f, safeExtPre / 20.0f);
+    } else {
+        computeHpCalLoudnessPreamp(safeUserPre);
+    }
     if (snapPreamp) {
         smoothPreamp_ = autoPreampGain_;
     }
     preampSettled_ = (smoothPreamp_ == autoPreampGain_);
     return autoPreampDb_;
+}
+
+void EqBank::computeCombinedPeqPreampBreakdown(const PeqBandSpec* bandsA, int countA, float strengthA,
+                                               const PeqBandSpec* bandsB, int countB, float strengthB,
+                                               float userPreampDb, double sampleRate,
+                                               float& outAutoLoudnessDb, float& outTotalPreampDb) noexcept {
+    const double fs = sanitizeSampleRate(sampleRate);
+    const int nA = bandsA ? std::clamp(countA, 0, kMaxCustomPeqBands) : 0;
+    const int nB = bandsB ? std::clamp(countB, 0, kMaxCustomPeqBands) : 0;
+    const float safeUserPre = std::isfinite(userPreampDb) ? std::clamp(userPreampDb, -12.0f, 12.0f) : 0.0f;
+
+    if (nA == 0 && nB == 0 && std::abs(safeUserPre) <= 0.01f) {
+        outAutoLoudnessDb = 0.0f;
+        outTotalPreampDb = 0.0f;
+        return;
+    }
+
+    const float strA = std::isfinite(strengthA) ? std::clamp(strengthA, 0.0f, 1.0f) : 1.0f;
+    const float strB = std::isfinite(strengthB) ? std::clamp(strengthB, 0.0f, 1.0f) : 1.0f;
+    SvfMagEval localSecs[kMaxCustomPeqBands * 2]{};
+    int totalN = 0;
+    bool anyAct = false;
+    for (int i = 0; i < nA; ++i) {
+        const auto& b = bandsA[i];
+        if (!b.enabled) continue;
+        makeSvfMagEvalStatic(localSecs[totalN], b.type, b.freqHz, b.gainDb * strA, b.q, fs);
+        if (localSecs[totalN].active) { anyAct = true; ++totalN; }
+    }
+    for (int i = 0; i < nB; ++i) {
+        const auto& b = bandsB[i];
+        if (!b.enabled) continue;
+        makeSvfMagEvalStatic(localSecs[totalN], b.type, b.freqHz, b.gainDb * strB, b.q, fs);
+        if (localSecs[totalN].active) { anyAct = true; ++totalN; }
+    }
+    evalMagEvalsLoudnessPreamp(localSecs, totalN, anyAct, fs, safeUserPre,
+                               outAutoLoudnessDb, outTotalPreampDb);
 }
 
 void EqBank::computeHpCalPreampBreakdown(const SpatialParams& params, double sampleRate,

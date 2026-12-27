@@ -96,6 +96,11 @@ void SpatialStageApp::commitPendingInspectorEdit() {
             if (ParseInlineFloatText(rb.gain, -12.0f, 12.0f, 1, false, v) &&
                 std::abs(v - b.gainDb) > 0.01f) {
                 b.gainDb = v;
+                if (std::abs(v) > 9.01f) {
+                    proQ_.yRangeMode = 3; // Auto-expand canvas to ±12 dB so edited node stays visible!
+                } else if (std::abs(v) > 6.01f && proQ_.yRangeMode == 1) {
+                    proQ_.yRangeMode = 2;
+                }
                 changed = true;
             }
         } else if (proQ_.activeField == 2) {
@@ -114,8 +119,11 @@ void SpatialStageApp::commitPendingInspectorEdit() {
                 gamePresetResolver_.notifyUserManualEqChange(appMonotonicMs());
             }
             activeSceneProfileMut().flavorManualModified = true;
-            if (!config_.params.flavorEqEnabled && std::abs(b.gainDb) > 0.05f) {
+            if (std::abs(b.gainDb) > 0.05f) {
                 config_.params.flavorEqEnabled = true;
+                config_.params.eqMasterBypass = false;
+                proQ_.hideFlavorCurve = false;
+                proQ_.hideTotalCurve = false;
             }
             pushParamsAndSave(true);
         }
@@ -134,12 +142,15 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
     (void)width;
     auto& p = config_.params;
     const auto& sp = activeSceneProfile();
-    const bool hpCalActiveInSeries =
-        p.hpCalEqEnabled && (!config_.hpCalSelectedKey.empty() || config_.hpCalCustomMode) &&
-        !(p.outputTarget != OutputTarget::Headphones && p.hpCalBypassInHomeTheater) &&
-        !(p.hpCalBypassInHomeTheater && p.hpCalOnlyWhenSpatialOn && !p.spatialEnabled);
-    const bool activelyRunning = p.flavorEqEnabled &&
-                                 (p.flavorPeqCount > 0 || std::abs(p.flavorUserPreampDb) > 0.01f);
+    const bool isHt = (p.outputTarget != OutputTarget::Headphones);
+    const bool hpBound = isHeadphoneBound();
+    const bool masterOn = !p.eqMasterBypass;
+    const bool hpPausedBySpatial = !isHt && hpBound && p.hpCalEqEnabled && p.hpCalOnlyWhenSpatialOn && !p.spatialEnabled;
+    const bool hpLayerActive = !isHt && hpBound && p.hpCalEqEnabled && !hpPausedBySpatial;
+    const bool hpRunning = masterOn && hpLayerActive;
+    const bool flavorRunning = masterOn && p.flavorEqEnabled &&
+                               (p.flavorPeqCount > 0 || std::abs(p.flavorUserPreampDb) > 0.01f);
+    const bool anyEqRunning = hpRunning || flavorRunning;
 
     // 1. Right-Aligned Top-Bar Actions: [存为槽位] [导入 .txt] [清空]
     ImGui::PushFont(fonts_.regular, narrowTopBar ? typo::kCaption : typo::kAction);
@@ -163,16 +174,16 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
         openHpCalFileDialog(/*asHeadphonePreset=*/false);
     }
 
-    const bool clearDisabled = isStarterFlatTenBand(p) && std::abs(p.flavorUserPreampDb) <= 0.05f;
+    const bool clearDisabled = isStarterFlatTenBand(p) && std::abs(p.flavorUserPreampDb) <= 0.05f &&
+                               (sp.flavorPresetId == EqPresetId::None) && (sp.activeCustomEqSlot < 0);
     ImGui::SetCursorPos(ImVec2(bx0 + bSavW + bGap + bImpW + bGap, topY));
     if (clearDisabled) ImGui::BeginDisabled();
     if (DolbyOutlineButton("清空##proq_clear", ImVec2(bClrW, bH), dpiScale_, false)) {
         seedStarterTenBandEq(/*resetPreamp=*/true, /*saveToDisk=*/true);
-        setHpCalToast("已清空为 10 段 0 dB 平直画布", kColCyan);
     }
     if (clearDisabled) ImGui::EndDisabled();
     if (!clearDisabled && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-        DolbyTooltip("重置为 10 段 0 dB", dpiScale_);
+        DolbyTooltip(hpBound && !isHt ? "清空手动/预设曲线（保留耳机校准）" : "重置为 10 段 0 dB", dpiScale_);
     }
     ImGui::PopFont();
 
@@ -199,22 +210,22 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
     ImGui::PopStyleColor(2);
     ImGui::PopStyleVar(2);
 
-    // Clamp selected band cleanly
-    if (p.flavorPeqCount <= 0) {
+    // Keep selectedBand == -1 valid (blank unselected state enables mouse-wheel Y-axis zoom!)
+    if (p.flavorPeqCount <= 0 || proQ_.selectedBand >= p.flavorPeqCount) {
         proQ_.selectedBand = -1;
-    } else if (proQ_.selectedBand < 0 || proQ_.selectedBand >= p.flavorPeqCount) {
-        proQ_.selectedBand = 0;
     }
 
-    // 2. Taller Interactive FabFilter Pro-Q Canvas (Left) + Vertical Quick Preset Column (Right)
-    //    Bottom band table locked cleanly to exact 3.00 visible rows so the canvas gains max vertical precision!
+    // 2. Interactive 3-Curve Pro-Q Canvas (Left) + Vertical Quick Preset Column (Right)
+    //    Adaptive bottom table: 4.0 visible rows on standard/large viewports (Row 0 HP + #1..#3),
+    //    3.0 visible rows on compact 1020x670 so canvas always keeps generous vertical headroom!
     const float bottomPad = dp(10.0f);
     const float canvasGap = dp(9.0f);
     const float canvasY = topY + dp(46.0f);
     const float availH = std::max(dp(300.0f), height - canvasY - bottomPad);
+    const float visibleRows = (availH >= dp(490.0f)) ? 4.0f : 3.0f;
     const float tblHdrH = dp(38.0f);
     const float tblRowH = dp(38.0f);
-    const float targetTableH = tblHdrH + 3.0f * tblRowH + 2.0f * dp(2.0f) + dp(8.0f);
+    const float targetTableH = tblHdrH + visibleRows * tblRowH + (visibleRows - 1.0f) * dp(2.0f) + dp(8.0f);
     const float canvasH = std::max(dp(170.0f), availH - targetTableH - canvasGap);
     const float tableH  = std::max(dp(118.0f), availH - canvasH - canvasGap);
 
@@ -241,6 +252,20 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
     const float plotH = std::max(dp(80.0f), plotB - plotT);
     const float midY  = plotT + plotH * 0.5f;
 
+    // Adaptive Y-axis vertical range:
+    //   Auto (0): ±12 dB when window/canvas is large (plotH >= 360 dp) OR any manual band exceeds ±9 dB; else ±9 dB.
+    //   Manual (1/2/3): ±6 / ±9 / ±12 dB via mouse wheel on blank canvas or left Y-axis ruler strip!
+    float maxBandAbsDb = 0.0f;
+    for (int i = 0; i < p.flavorPeqCount; ++i) {
+        if (p.flavorPeq[i].enabled) {
+            maxBandAbsDb = std::max(maxBandAbsDb, std::abs(p.flavorPeq[i].gainDb));
+        }
+    }
+    const float autoMaxDb = (plotH >= dp(360.0f) || maxBandAbsDb > 9.05f) ? 12.0f : 9.0f;
+    const float curMaxDb = (proQ_.yRangeMode == 1) ? 6.0f
+                         : ((proQ_.yRangeMode == 2) ? 9.0f
+                         : ((proQ_.yRangeMode == 3) ? 12.0f : autoMaxDb));
+
     constexpr double kLogMin = 1.3010299956639813; // log10(20)
     constexpr double kLogMax = 4.3010299956639813; // log10(20000)
     auto freqToX = [&](float fHz) -> float {
@@ -253,12 +278,15 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
         const double f = std::pow(10.0, kLogMin + static_cast<double>(t) * (kLogMax - kLogMin));
         return static_cast<float>(std::clamp(f, 20.0, 20000.0));
     };
+    auto gainToYUnclamped = [&](float db) -> float {
+        return midY - (db / curMaxDb) * (plotH * 0.5f);
+    };
     auto gainToY = [&](float db) -> float {
-        const float c = std::clamp(db, -12.0f, 12.0f);
-        return midY - (c / 12.0f) * (plotH * 0.5f);
+        const float c = std::clamp(db, -curMaxDb, curMaxDb);
+        return midY - (c / curMaxDb) * (plotH * 0.5f);
     };
     auto yToGain = [&](float y) -> float {
-        const float db = ((midY - y) / (plotH * 0.5f)) * 12.0f;
+        const float db = ((midY - y) / (plotH * 0.5f)) * curMaxDb;
         return std::clamp(std::round(db * 10.0f) * 0.1f, -12.0f, 12.0f);
     };
 
@@ -266,18 +294,74 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
     dl->AddRectFilled(p0, p1, IM_COL32(11, 15, 25, 205), dp(10.0f));
     dl->AddRect(p0, p1, kColHairlineMid, dp(10.0f), 0, 1.0f);
 
-    // Horizontal dB gridlines (+12 / +6 / 0 / -6 / -12) & Y-axis labels
+    // ---- LEFT Y-AXIS RULER STRIP INTERACTION (WHEEL/CLICK CYCLES ±6/±9/±12; DOUBLE-CLICK RESETS AUTO) ----
+    const ImGuiIO& io = ImGui::GetIO();
+    const ImVec2 mp = io.MousePos;
+    const bool anyPopupOpen = ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
+    const bool rulerHov = canvasHov && !anyPopupOpen && proQ_.draggingBand < 0 &&
+                          (mp.x >= p0.x && mp.x < plotL && mp.y >= plotT - dp(10.0f) && mp.y <= plotB + dp(10.0f));
+    auto stepYRange = [&](int dir) {
+        // dir > 0 -> zoom in (12 -> 9 -> 6); dir < 0 -> zoom out (6 -> 9 -> 12)
+        int idx = (curMaxDb <= 6.5f) ? 1 : ((curMaxDb <= 9.5f) ? 2 : 3);
+        idx = std::clamp(idx - dir, 1, 3);
+        proQ_.yRangeMode = idx;
+    };
+    if (rulerHov) {
+        dl->AddRectFilled(ImVec2(p0.x + dp(3.0f), plotT - dp(8.0f)),
+                          ImVec2(plotL - dp(2.0f), plotB + dp(8.0f)),
+                          IM_COL32(38, 216, 246, 18), dp(6.0f));
+        if (std::abs(io.MouseWheel) > 0.01f) {
+            ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
+            stepYRange(io.MouseWheel > 0.0f ? +1 : -1);
+        } else if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+            proQ_.yRangeMode = 0; // Reset to Auto
+        } else if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+            int curIdx = (curMaxDb <= 6.5f) ? 1 : ((curMaxDb <= 9.5f) ? 2 : 3);
+            proQ_.yRangeMode = (curIdx % 3) + 1;
+        }
+        DolbyTooltip(proQ_.yRangeMode == 0
+                         ? "滚轮或点击切换纵轴量程 (±6 / ±9 / ±12 dB)"
+                         : "滚轮或点击切换纵轴量程 · 双击恢复自动",
+                     dpiScale_);
+    }
+
+    // Horizontal dB gridlines (dynamic ticks for ±6 / ±9 / ±12 dB!)
     ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, typo::kAxisTick);
-    const std::pair<float, const char*> yTicks[5] = {
+    static constexpr std::pair<float, const char*> kTicks6[5] = {
+        { +6.0f, "+6" }, { +3.0f, "+3" }, { 0.0f, "0 dB" }, { -3.0f, "-3" }, { -6.0f, "-6" }
+    };
+    static constexpr std::pair<float, const char*> kTicks9[7] = {
+        { +9.0f, "+9" }, { +6.0f, "+6" }, { +3.0f, "+3" }, { 0.0f, "0 dB" },
+        { -3.0f, "-3" }, { -6.0f, "-6" }, { -9.0f, "-9" }
+    };
+    static constexpr std::pair<float, const char*> kTicks12Fine[9] = {
+        { +12.0f, "+12" }, { +9.0f, "+9" }, { +6.0f, "+6" }, { +3.0f, "+3" }, { 0.0f, "0 dB" },
+        { -3.0f, "-3" }, { -6.0f, "-6" }, { -9.0f, "-9" }, { -12.0f, "-12" }
+    };
+    static constexpr std::pair<float, const char*> kTicks12Coarse[5] = {
         { +12.0f, "+12" }, { +6.0f, "+6" }, { 0.0f, "0 dB" }, { -6.0f, "-6" }, { -12.0f, "-12" }
     };
-    for (const auto& yt : yTicks) {
+    const std::pair<float, const char*>* yTicksPtr = kTicks9;
+    int yTicksCnt = 7;
+    if (curMaxDb <= 6.5f) {
+        yTicksPtr = kTicks6;
+        yTicksCnt = 5;
+    } else if (curMaxDb >= 11.5f) {
+        if (plotH >= dp(280.0f)) { yTicksPtr = kTicks12Fine; yTicksCnt = 9; }
+        else                     { yTicksPtr = kTicks12Coarse; yTicksCnt = 5; }
+    }
+    for (int ti = 0; ti < yTicksCnt; ++ti) {
+        const auto& yt = yTicksPtr[ti];
         const float y = gainToY(yt.first);
-        const ImU32 lineCol = (yt.first == 0.0f) ? IM_COL32(255, 255, 255, 44) : IM_COL32(255, 255, 255, 16);
+        const bool isZero = (yt.first == 0.0f);
+        const bool isMajor = isZero || (std::abs(yt.first) == curMaxDb) || (std::abs(yt.first) == 6.0f);
+        const ImU32 lineCol = isZero ? IM_COL32(255, 255, 255, 44)
+                                     : (isMajor ? IM_COL32(255, 255, 255, 17) : IM_COL32(255, 255, 255, 11));
         dl->AddLine(ImVec2(plotL, y), ImVec2(plotR, y), lineCol, 1.0f);
         const ImVec2 ts = ImGui::CalcTextSize(yt.second);
-        dl->AddText(ImVec2(plotL - ts.x - dp(7.0f), y - ts.y * 0.5f),
-                    (yt.first == 0.0f) ? kColTextSecondary : kColTextMuted, yt.second);
+        const ImU32 txtCol = isZero ? kColTextSecondary
+                                    : (rulerHov ? kColCyanBright : kColTextMuted);
+        dl->AddText(ImVec2(plotL - ts.x - dp(7.0f), y - ts.y * 0.5f), txtCol, yt.second);
     }
 
     // Vertical octave gridlines (32..16k Hz) & X-axis labels
@@ -293,13 +377,139 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
     }
     ImGui::PopFont();
 
+    // ---- EVALUATE CACHED CURVES EARLY (0 TRANSCENDENTALS WHEN IDLE) SO INTERACTIVE LEGEND HIT-TESTS BEFORE CANVAS ----
+    const double fs = static_cast<double>(std::max(engine_.sampleRate(), 44100));
+    constexpr int kCurvePts = ProQUiState::kProQCurvePts;
+
+    const EqBankCurveKey sumKey = EqBankCurveKey::make(p.flavorPeq, p.flavorPeqCount, 1.0f, fs);
+    if (!proQ_.sumCacheValid || !(proQ_.sumCacheKey == sumKey)) {
+        AutoEqCalibrator::evalBankMagDbOnLogGrid(p.flavorPeq, p.flavorPeqCount, 1.0f,
+                                                 kCurvePts, fs, proQ_.sumCacheDb.data());
+        proQ_.sumCacheKey = sumKey;
+        proQ_.sumCacheValid = true;
+    }
+    bool flavorCurveNonFlat = false;
+    for (int i = 0; i < kCurvePts; ++i) {
+        if (std::abs(proQ_.sumCacheDb[static_cast<size_t>(i)]) >= 0.05) {
+            flavorCurveNonFlat = true;
+            break;
+        }
+    }
+
+    const bool evalHpCurve = hpLayerActive && (p.hpCalPeqCount > 0);
+    if (evalHpCurve) {
+        const float hpStr = std::clamp(p.hpCalEqStrength, 0.0f, 1.0f);
+        const EqBankCurveKey hpKey = EqBankCurveKey::make(p.hpCalPeq, p.hpCalPeqCount, hpStr, fs);
+        if (!proQ_.hpOverlayCacheValid || !(proQ_.hpOverlayCacheKey == hpKey)) {
+            AutoEqCalibrator::evalBankMagDbOnLogGrid(p.hpCalPeq, p.hpCalPeqCount, hpStr,
+                                                     kCurvePts, fs, proQ_.hpOverlayCacheDb.data());
+            bool nonFlat = false;
+            for (int i = 0; i < kCurvePts; ++i) {
+                if (std::abs(proQ_.hpOverlayCacheDb[static_cast<size_t>(i)]) >= 0.05) {
+                    nonFlat = true;
+                    break;
+                }
+            }
+            proQ_.hpOverlayNonFlat = nonFlat;
+            proQ_.hpOverlayCacheKey = hpKey;
+            proQ_.hpOverlayCacheValid = true;
+        }
+    }
+
+    const bool hasHpComp = evalHpCurve && proQ_.hpOverlayNonFlat;
+    const bool hasFlavorComp = p.flavorEqEnabled && flavorCurveNonFlat;
+    const bool multiCurve = hasHpComp && hasFlavorComp;
+    const bool hasLegend = hasHpComp || hasFlavorComp;
+
+    const ImU32 colHpDash  = IM_COL32(242, 196, 108, masterOn ? 185 : 82);
+    const ImU32 colFlvLine = IM_COL32(178, 152, 255, masterOn ? 225 : 95);
+    const ImU32 colTotDim  = IM_COL32(126, 148, 174, 155);
+
+    // Pre-compute interactive bottom-right legend geometry & per-item hit rects (intercepts hover/click BEFORE canvas!)
+    struct LegEntry { const char* txt; ImU32 col; bool dashed; float lw; bool* hiddenPtr; };
+    LegEntry legItems[3]{};
+    int legCnt = 0;
+    float legLblWs[3]{};
+    ImVec2 legItemP0[3]{};
+    ImVec2 legItemP1[3]{};
+    ImVec2 legChipP0{}, legChipP1{};
+    const float legSwW = dp(14.0f);
+    const float legSwGap = dp(5.0f);
+    const float legItemPadX = dp(6.0f);
+    const float legChipPadX = dp(4.0f);
+    const float legChipPadY = dp(3.0f);
+    const float legItemGap = dp(2.0f);
+    float legTextH = 0.0f;
+
+    if (hasLegend) {
+        const bool compactLeg = (plotW < dp(620.0f));
+        if (multiCurve) {
+            legItems[legCnt++] = { compactLeg ? "总" : "总曲线", anyEqRunning ? kColCyan : colTotDim, false, dp(2.2f), &proQ_.hideTotalCurve };
+            legItems[legCnt++] = { compactLeg ? "耳机" : "耳机校准", colHpDash, true, dp(1.6f), &proQ_.hideHpCurve };
+            legItems[legCnt++] = { compactLeg ? "自调" : "风格/自调", colFlvLine, false, dp(1.6f), &proQ_.hideFlavorCurve };
+        } else if (hasHpComp) {
+            legItems[legCnt++] = { compactLeg ? "总曲线(耳机)" : "总曲线（耳机校准）",
+                                   anyEqRunning ? kColCyan : colTotDim, false, dp(2.2f), &proQ_.hideTotalCurve };
+        } else {
+            legItems[legCnt++] = { "总曲线", anyEqRunning ? kColCyan : colTotDim, false, dp(2.2f), &proQ_.hideTotalCurve };
+        }
+
+        ImGui::PushFont(fonts_.regular, typo::kAxisTick);
+        legTextH = ImGui::GetTextLineHeight();
+        float chipW = legChipPadX * 2.0f;
+        for (int k = 0; k < legCnt; ++k) {
+            legLblWs[k] = ImGui::CalcTextSize(legItems[k].txt).x;
+            chipW += legItemPadX * 2.0f + legSwW + legSwGap + legLblWs[k];
+            if (k + 1 < legCnt) chipW += legItemGap;
+        }
+        const float chipH = legTextH + legChipPadY * 2.0f + dp(2.0f);
+        legChipP0 = ImVec2(plotR - chipW - dp(8.0f), plotB - chipH - dp(6.0f));
+        legChipP1 = ImVec2(legChipP0.x + chipW, legChipP0.y + chipH);
+        float ix = legChipP0.x + legChipPadX;
+        for (int k = 0; k < legCnt; ++k) {
+            const float iw = legItemPadX * 2.0f + legSwW + legSwGap + legLblWs[k];
+            legItemP0[k] = ImVec2(ix, legChipP0.y + dp(1.5f));
+            legItemP1[k] = ImVec2(ix + iw, legChipP1.y - dp(1.5f));
+            ix += iw + legItemGap;
+        }
+        ImGui::PopFont();
+    }
+
+    int legendHoveredIdx = -1;
+    bool legendHov = false;
+    if (hasLegend && canvasHov && !anyPopupOpen && !rulerHov && proQ_.draggingBand < 0 &&
+        mp.x >= legChipP0.x && mp.x <= legChipP1.x && mp.y >= legChipP0.y && mp.y <= legChipP1.y) {
+        legendHov = true;
+        for (int k = 0; k < legCnt; ++k) {
+            if (mp.x >= legItemP0[k].x && mp.x <= legItemP1[k].x &&
+                mp.y >= legChipP0.y && mp.y <= legChipP1.y) {
+                legendHoveredIdx = k;
+                break;
+            }
+        }
+        if (legendHoveredIdx >= 0) {
+            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+                bool& hiddenFlag = *legItems[legendHoveredIdx].hiddenPtr;
+                hiddenFlag = !hiddenFlag;
+                const bool nodesNowHidden = multiCurve ? proQ_.hideFlavorCurve
+                                                       : (hasFlavorComp && !hasHpComp && proQ_.hideTotalCurve);
+                if (nodesNowHidden && proQ_.selectedBand >= 0) {
+                    commitPendingInspectorEdit();
+                    proQ_.selectedBand = -1;
+                    ++proQ_.inspectorEpoch;
+                }
+            }
+        }
+    }
+
+    const bool nodesVisible = multiCurve ? !proQ_.hideFlavorCurve
+                                         : !(hasFlavorComp && !hasHpComp && proQ_.hideTotalCurve);
+
     // ---- HIT-TESTING & PRO-Q MOUSE/KEYBOARD GESTURES ----
-    const ImGuiIO& io = ImGui::GetIO();
-    const ImVec2 mp = io.MousePos;
-    const bool anyPopupOpen = ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
     const float hitR = dp(14.0f);
     int hoveredBand = -1;
-    if (canvasHov && !anyPopupOpen && proQ_.draggingBand < 0) {
+    if (canvasHov && !anyPopupOpen && !rulerHov && !legendHov && nodesVisible && proQ_.draggingBand < 0) {
         float bestDist = hitR;
         for (int i = 0; i < p.flavorPeqCount; ++i) {
             const auto& b = p.flavorPeq[i];
@@ -323,13 +533,16 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
             gamePresetResolver_.notifyUserManualEqChange(appMonotonicMs());
         }
         activeSceneProfileMut().flavorManualModified = true;
-        if (autoEnableIfNonZero && !p.flavorEqEnabled &&
+        if (autoEnableIfNonZero &&
             bandIdx >= 0 && bandIdx < p.flavorPeqCount && std::abs(p.flavorPeq[bandIdx].gainDb) > 0.05f) {
             p.flavorEqEnabled = true;
+            p.eqMasterBypass = false;
+            proQ_.hideFlavorCurve = false;
+            proQ_.hideTotalCurve = false;
         }
     };
 
-    if (canvasHov && !anyPopupOpen) {
+    if (canvasHov && !anyPopupOpen && !rulerHov && !legendHov) {
         // Double-click: on node -> zero gain; on blank canvas -> insert new PK node!
         if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
             proQ_.dragCandidateBand = -1;
@@ -341,7 +554,7 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
                 markManualEdit(false, hoveredBand);
                 ++proQ_.inspectorEpoch;
                 pushParamsAndSave(true);
-            } else if (mp.x >= plotL && mp.x <= plotR && mp.y >= plotT && mp.y <= plotB) {
+            } else if (nodesVisible && mp.x >= plotL && mp.x <= plotR && mp.y >= plotT && mp.y <= plotB) {
                 if (p.flavorPeqCount < kMaxCustomPeqBands) {
                     commitPendingInspectorEdit();
                     const int idx = p.flavorPeqCount++;
@@ -373,6 +586,13 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
                 proQ_.dragLockedX = true;
                 proQ_.dragLogFreq = std::log10(std::clamp(static_cast<double>(p.flavorPeq[hoveredBand].freqHz), 20.0, 20000.0));
                 proQ_.dragGainDb = p.flavorPeq[hoveredBand].gainDb;
+            } else if (mp.x >= plotL && mp.x <= plotR && mp.y >= plotT && mp.y <= plotB) {
+                // Click blank canvas -> deselect node (restores mouse-wheel Y-axis zoom!)
+                if (proQ_.selectedBand >= 0) {
+                    commitPendingInspectorEdit();
+                    proQ_.selectedBand = -1;
+                    ++proQ_.inspectorEpoch;
+                }
             }
         }
 
@@ -385,22 +605,27 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
             ImGui::OpenPopup("##proq_node_ctx");
         }
 
-        // Mouse wheel -> adjust Q of hovered (or selected) node cleanly!
-        const int wheelBand = (hoveredBand >= 0) ? hoveredBand : proQ_.selectedBand;
-        if (wheelBand >= 0 && wheelBand < p.flavorPeqCount && std::abs(io.MouseWheel) > 0.01f) {
-            ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
-            commitPendingInspectorEdit();
-            auto& b = p.flavorPeq[wheelBand];
-            const bool isShelf = (b.type != 0);
-            const float stepMul = isShelf ? (io.KeyShift ? 1.02f : 1.08f) : (io.KeyShift ? 1.03f : 1.12f);
-            float nextQ = (io.MouseWheel > 0.0f) ? (b.q * stepMul) : (b.q / stepMul);
-            nextQ = clampBandQForType(b.type, std::round(nextQ * 100.0f) * 0.01f);
-            if (std::abs(nextQ - b.q) > 0.002f) {
-                b.q = nextQ;
-                proQ_.selectedBand = wheelBand;
-                markManualEdit(false, wheelBand);
-                ++proQ_.inspectorEpoch;
-                pushParamsAndSave(false);
+        // Mouse wheel: adjust Q when hovering/selecting a node; zoom Y-axis (±6/±9/±12 dB) when NO node selected!
+        if (std::abs(io.MouseWheel) > 0.01f) {
+            const int wheelBand = nodesVisible ? ((hoveredBand >= 0) ? hoveredBand : proQ_.selectedBand) : -1;
+            if (wheelBand >= 0 && wheelBand < p.flavorPeqCount) {
+                ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
+                commitPendingInspectorEdit();
+                auto& b = p.flavorPeq[wheelBand];
+                const bool isShelf = (b.type != 0);
+                const float stepMul = isShelf ? (io.KeyShift ? 1.02f : 1.08f) : (io.KeyShift ? 1.03f : 1.12f);
+                float nextQ = (io.MouseWheel > 0.0f) ? (b.q * stepMul) : (b.q / stepMul);
+                nextQ = clampBandQForType(b.type, std::round(nextQ * 100.0f) * 0.01f);
+                if (std::abs(nextQ - b.q) > 0.002f) {
+                    b.q = nextQ;
+                    proQ_.selectedBand = wheelBand;
+                    markManualEdit(false, wheelBand);
+                    ++proQ_.inspectorEpoch;
+                    pushParamsAndSave(false);
+                }
+            } else {
+                ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
+                stepYRange(io.MouseWheel > 0.0f ? +1 : -1);
             }
         }
     }
@@ -429,7 +654,7 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
                     const float dx = lockFreqNow ? 0.0f : ((mp.x - proQ_.lastDragMouse.x) * sens);
                     const float dy = (mp.y - proQ_.lastDragMouse.y) * sens;
                     proQ_.dragLogFreq = std::clamp(proQ_.dragLogFreq + (dx / plotW) * (kLogMax - kLogMin), kLogMin, kLogMax);
-                    proQ_.dragGainDb = std::clamp(proQ_.dragGainDb - (dy / (plotH * 0.5f)) * 12.0f, -12.0f, 12.0f);
+                    proQ_.dragGainDb = std::clamp(proQ_.dragGainDb - (dy / (plotH * 0.5f)) * curMaxDb, -curMaxDb, curMaxDb);
                 }
                 proQ_.lastDragMouse = mp;
                 const float nextFc = lockFreqNow
@@ -458,7 +683,7 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
     }
 
     // Delete/Backspace key deletes selected band (strictly guarded against active InputText!)
-    if (!io.WantTextInput && !ImGui::IsAnyItemActive() && !anyPopupOpen &&
+    if (!io.WantTextInput && !ImGui::IsAnyItemActive() && !anyPopupOpen && nodesVisible &&
         proQ_.selectedBand >= 0 && proQ_.selectedBand < p.flavorPeqCount &&
         (ImGui::IsKeyPressed(ImGuiKey_Delete, false) || ImGui::IsKeyPressed(ImGuiKey_Backspace, false))) {
         commitPendingInspectorEdit();
@@ -481,22 +706,21 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
         }
     }
 
-    // ---- RENDER CACHED ANALYTICAL CYTOMIC TPT SVF CURVES (0 TRANSCENDENTALS/FRAME WHEN IDLE!) ----
-    const double fs = static_cast<double>(std::max(engine_.sampleRate(), 44100));
-    constexpr int kCurvePts = ProQUiState::kProQCurvePts;
+    // ---- RENDER 3-CURVE ANALYTICAL CYTOMIC TPT SVF RESPONSE (RESPECTING PER-CURVE LEGEND VISIBILITY!) ----
     const int focusBand = (proQ_.draggingBand >= 0) ? proQ_.draggingBand
                         : ((hoveredBand >= 0) ? hoveredBand
                         : ((proQ_.hoveredRowBand >= 0 && proQ_.hoveredRowBand < p.flavorPeqCount) ? proQ_.hoveredRowBand
                                                                                                   : proQ_.selectedBand));
-    const bool drawSelFill = activelyRunning &&
+    const bool drawSelFill = nodesVisible && flavorRunning &&
                              (focusBand >= 0 && focusBand < p.flavorPeqCount &&
                               p.flavorPeq[focusBand].enabled && std::abs(p.flavorPeq[focusBand].gainDb) >= 0.05f);
 
-    const EqBankCurveKey sumKey = EqBankCurveKey::make(p.flavorPeq, p.flavorPeqCount, 1.0f, fs);
-    if (!proQ_.sumCacheValid || !(proQ_.sumCacheKey == sumKey)) {
+    // Re-check flavor sum cache in case drag/edit modified a band earlier in this frame!
+    const EqBankCurveKey sumKeyAfter = EqBankCurveKey::make(p.flavorPeq, p.flavorPeqCount, 1.0f, fs);
+    if (!proQ_.sumCacheValid || !(proQ_.sumCacheKey == sumKeyAfter)) {
         AutoEqCalibrator::evalBankMagDbOnLogGrid(p.flavorPeq, p.flavorPeqCount, 1.0f,
                                                  kCurvePts, fs, proQ_.sumCacheDb.data());
-        proQ_.sumCacheKey = sumKey;
+        proQ_.sumCacheKey = sumKeyAfter;
         proQ_.sumCacheValid = true;
     }
 
@@ -513,42 +737,24 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
         proQ_.focusCacheValid = true;
     }
 
-    // Update cached dashed Headphone Calibration overlay curve (0 transcendentals/frame when idle!)
-    const bool wantHpOverlay = hpCalActiveInSeries && (p.hpCalPeqCount > 0);
-    if (wantHpOverlay) {
-        const float hpStr = std::clamp(p.hpCalEqStrength, 0.0f, 1.0f);
-        const EqBankCurveKey hpKey = EqBankCurveKey::make(p.hpCalPeq, p.hpCalPeqCount, hpStr, fs);
-        if (!proQ_.hpOverlayCacheValid || !(proQ_.hpOverlayCacheKey == hpKey)) {
-            AutoEqCalibrator::evalBankMagDbOnLogGrid(p.hpCalPeq, p.hpCalPeqCount, hpStr,
-                                                     kCurvePts, fs, proQ_.hpOverlayCacheDb.data());
-            bool nonFlat = false;
-            for (int i = 0; i < kCurvePts; ++i) {
-                if (std::abs(proQ_.hpOverlayCacheDb[static_cast<size_t>(i)]) >= 0.05) {
-                    nonFlat = true;
-                    break;
-                }
-            }
-            proQ_.hpOverlayNonFlat = nonFlat;
-            proQ_.hpOverlayCacheKey = hpKey;
-            proQ_.hpOverlayCacheValid = true;
-        }
-    }
-    const bool drawHpOverlay = wantHpOverlay && proQ_.hpOverlayNonFlat;
-
-    ImVec2 sumPts[kCurvePts];
+    ImVec2 totalPts[kCurvePts];
+    ImVec2 flavorPts[kCurvePts];
     ImVec2 selPts[kCurvePts];
     ImVec2 hpPts[kCurvePts];
     constexpr float kInvPts = 1.0f / static_cast<float>(kCurvePts - 1);
     for (int i = 0; i < kCurvePts; ++i) {
         const float x = plotL + (static_cast<float>(i) * kInvPts) * plotW;
-        sumPts[i] = ImVec2(x, gainToY(static_cast<float>(proQ_.sumCacheDb[static_cast<size_t>(i)])));
+        const float flvDb = p.flavorEqEnabled ? static_cast<float>(proQ_.sumCacheDb[static_cast<size_t>(i)]) : 0.0f;
+        const float hpDb  = hasHpComp ? static_cast<float>(proQ_.hpOverlayCacheDb[static_cast<size_t>(i)]) : 0.0f;
+        const float totDb = flvDb + hpDb;
+        // ALL curves projected unclamped inside strict plot clip rect -> zero fake flat shelves when zoomed!
+        totalPts[i]  = ImVec2(x, gainToYUnclamped(totDb));
+        flavorPts[i] = ImVec2(x, gainToYUnclamped(static_cast<float>(proQ_.sumCacheDb[static_cast<size_t>(i)])));
         if (drawSelFill) {
-            selPts[i] = ImVec2(x, gainToY(static_cast<float>(proQ_.focusCacheDb[static_cast<size_t>(i)])));
+            selPts[i] = ImVec2(x, gainToYUnclamped(static_cast<float>(proQ_.focusCacheDb[static_cast<size_t>(i)])));
         }
-        if (drawHpOverlay) {
-            // Unclamped Y inside tight inner plot clip so >±12 dB peaks exit cleanly without faking a flat shelf!
-            const float hpDb = static_cast<float>(proQ_.hpOverlayCacheDb[static_cast<size_t>(i)]);
-            hpPts[i] = ImVec2(x, midY - (hpDb / 12.0f) * (plotH * 0.5f));
+        if (hasHpComp) {
+            hpPts[i] = ImVec2(x, gainToYUnclamped(hpDb));
         }
     }
 
@@ -596,87 +802,85 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
         if (drawing) flush();
     };
 
-    dl->PushClipRect(ImVec2(plotL - dp(12.0f), plotT - dp(12.0f)), ImVec2(plotR + dp(12.0f), plotB + dp(12.0f)), true);
-
-    // Background dashed Headphone Calibration reference curve (soft champagne-gold, strict inner clip!)
-    constexpr ImU32 kColHpDash = IM_COL32(242, 196, 108, 155);
-    if (drawHpOverlay) {
-        dl->PushClipRect(ImVec2(plotL, plotT), ImVec2(plotR, plotB), true);
-        drawDashedPolyline(dl, hpPts, kCurvePts, kColHpDash, dp(1.55f), dp(6.0f), dp(4.5f));
-        dl->PopClipRect();
-    }
-
-    // Individual focused band translucent bell/shelf fill (disable AA fill ONLY on contiguous quads to avoid seam stripes!)
+    // 3-Curve Strict Inner Plot Clip (prevents any curve overshooting ticks or bottom axis when zoomed!)
+    dl->PushClipRect(ImVec2(plotL, plotT), ImVec2(plotR, plotB), true);
     const ImDrawListFlags prevDlFlags = dl->Flags;
+
+    // Layer A: Individual focused band translucent fill ONLY (zero stroke collision with #B298FF!)
     if (drawSelFill) {
         dl->Flags &= ~ImDrawListFlags_AntiAliasedFill;
         for (int i = 0; i < kCurvePts - 1; ++i) {
             dl->AddQuadFilled(selPts[i], selPts[i + 1], ImVec2(selPts[i + 1].x, midY), ImVec2(selPts[i].x, midY),
-                              IM_COL32(139, 92, 246, 38));
+                              IM_COL32(167, 139, 250, 28));
         }
         dl->Flags = prevDlFlags;
-        dl->AddPolyline(selPts, kCurvePts, IM_COL32(167, 139, 250, 155), dp(1.4f), 0);
-    }
-
-    // Combined EQ curve: cyan fill + bright stroke when ON; dimmed grey curve attached to dimmed nodes when OFF
-    // (when flat 0 dB or preset canceled, sumPts is a crisp 0 dB line; dashed Headphone FR always stays live!)
-    if (activelyRunning) {
-        dl->Flags &= ~ImDrawListFlags_AntiAliasedFill;
-        for (int i = 0; i < kCurvePts - 1; ++i) {
-            dl->AddQuadFilled(sumPts[i], sumPts[i + 1], ImVec2(sumPts[i + 1].x, midY), ImVec2(sumPts[i].x, midY),
-                              IM_COL32(38, 216, 246, 32));
+        if (!multiCurve) {
+            dl->AddPolyline(selPts, kCurvePts, IM_COL32(167, 139, 250, 125), dp(1.3f), 0);
         }
-        dl->Flags = prevDlFlags;
-        dl->AddPolyline(sumPts, kCurvePts, kColCyan, dp(2.4f), 0);
-    } else {
-        dl->AddPolyline(sumPts, kCurvePts, IM_COL32(126, 140, 166, 150), dp(1.8f), 0);
     }
 
-    // Bottom-right micro legend chip for dashed Headphone Calibration overlay (zero top-bar crowding!)
-    if (drawHpOverlay) {
-        ImGui::PushFont(fonts_.regular, typo::kAxisTick);
-        const char* hpLegTxt = "耳机校准";
-        const ImVec2 lts = ImGui::CalcTextSize(hpLegTxt);
-        const float swW = dp(15.0f);
-        const float chipPadX = dp(7.0f);
-        const float chipPadY = dp(3.0f);
-        const float chipW = chipPadX + swW + dp(6.0f) + lts.x + chipPadX;
-        const float chipH = lts.y + chipPadY * 2.0f;
-        const ImVec2 cp0(plotR - chipW - dp(8.0f), plotB - chipH - dp(6.0f));
-        const ImVec2 cp1(cp0.x + chipW, cp0.y + chipH);
-        dl->AddRectFilled(cp0, cp1, IM_COL32(11, 15, 25, 198), dp(5.0f));
-        dl->AddRect(cp0, cp1, IM_COL32(242, 196, 108, 72), dp(5.0f), 0, 1.0f);
-        const float sy = cp0.y + chipH * 0.5f;
-        const float sx = cp0.x + chipPadX;
-        dl->AddLine(ImVec2(sx, sy), ImVec2(sx + dp(6.0f), sy), kColHpDash, dp(1.7f));
-        dl->AddLine(ImVec2(sx + dp(9.0f), sy), ImVec2(sx + swW, sy), kColHpDash, dp(1.7f));
-        dl->AddText(ImVec2(sx + swW + dp(6.0f), cp0.y + chipPadY), IM_COL32(236, 214, 166, 228), hpLegTxt);
-        ImGui::PopFont();
+    // Layer B & C: Component curves (drawn ONLY when distinct from Total Curve & not hidden via legend!)
+    if (multiCurve) {
+        if (!proQ_.hideHpCurve) {
+            drawDashedPolyline(dl, hpPts, kCurvePts, colHpDash, dp(1.55f), dp(6.0f), dp(4.5f));
+        }
+        if (!proQ_.hideFlavorCurve) {
+            dl->AddPolyline(flavorPts, kCurvePts, colFlvLine, dp(1.65f), 0);
+        }
     }
 
-    // Interactive circular control handles (draw selected node LAST so it's always topmost!)
+    // Layer D (HERO): Total Composite EQ Curve (hidden cleanly if user clicked Total in legend!)
+    const bool drawTotalLine = !hasLegend || !proQ_.hideTotalCurve;
+    if (drawTotalLine) {
+        if (anyEqRunning) {
+            dl->Flags &= ~ImDrawListFlags_AntiAliasedFill;
+            for (int i = 0; i < kCurvePts - 1; ++i) {
+                dl->AddQuadFilled(totalPts[i], totalPts[i + 1], ImVec2(totalPts[i + 1].x, midY), ImVec2(totalPts[i].x, midY),
+                                  IM_COL32(38, 216, 246, 34));
+            }
+            dl->Flags = prevDlFlags;
+            dl->AddPolyline(totalPts, kCurvePts, kColCyan, dp(2.6f), 0);
+        } else {
+            dl->AddPolyline(totalPts, kCurvePts, colTotDim, dp(1.9f), 0);
+        }
+    }
+    dl->PopClipRect();
+
+    // Node & Legend Clip (slightly padded around plot frame so circular node handles never get shaved!)
+    dl->PushClipRect(ImVec2(plotL - dp(12.0f), plotT - dp(12.0f)), ImVec2(plotR + dp(12.0f), plotB + dp(12.0f)), true);
+
+    // Interactive circular control handles (hidden when Manual/Preset curve is toggled off in legend!)
     auto drawNodeHandle = [&](int i) {
         const auto& b = p.flavorPeq[i];
         const ImVec2 nc(freqToX(b.freqHz), gainToY(b.gainDb));
+        const bool isClippedHi = (b.gainDb > curMaxDb + 0.05f);
+        const bool isClippedLo = (b.gainDb < -curMaxDb - 0.05f);
         const bool isSel = (i == proQ_.selectedBand);
         const bool isHov = (i == hoveredBand || i == proQ_.draggingBand || i == proQ_.hoveredRowBand);
-        const bool nodeLive = activelyRunning && b.enabled;
+        const bool nodeLive = flavorRunning && b.enabled;
         const bool nonZero = nodeLive && (std::abs(b.gainDb) >= 0.05f);
         const float r = isSel ? dp(11.5f) : (isHov ? dp(10.6f) : dp(9.5f));
+        const ImU32 accentRim = hpLayerActive ? colFlvLine : kColCyan;
+        const ImU32 accentBright = hpLayerActive ? IM_COL32(210, 192, 255, 255) : kColCyanBright;
 
         if (isSel || isHov) {
             dl->AddCircleFilled(nc, r + dp(5.0f),
                                 !nodeLive ? IM_COL32(150, 165, 190, 22)
-                                          : (isSel ? IM_COL32(38, 216, 246, 52) : IM_COL32(255, 255, 255, 28)), 24);
+                                          : (isSel ? ((accentRim & 0x00FFFFFFu) | (52u << 24)) : IM_COL32(255, 255, 255, 28)), 24);
         }
         const ImU32 fillCol = !nodeLive ? IM_COL32(14, 18, 28, 175)
-                                        : (isSel ? IM_COL32(18, 44, 64, 245)
-                                                 : (nonZero ? IM_COL32(16, 32, 50, 238) : IM_COL32(18, 24, 38, 220)));
+                                        : (isSel ? IM_COL32(22, 38, 64, 245)
+                                                 : (nonZero ? IM_COL32(18, 28, 50, 238) : IM_COL32(18, 24, 38, 220)));
         const ImU32 rimCol  = !nodeLive ? IM_COL32(110, 124, 148, 130)
-                                        : (isSel ? kColCyanBright
-                                                 : (nonZero ? kColCyan : IM_COL32(142, 160, 190, 185)));
+                                        : (isSel ? accentBright
+                                                 : (nonZero ? accentRim : IM_COL32(142, 160, 190, 185)));
         dl->AddCircleFilled(nc, r, fillCol, 24);
         dl->AddCircle(nc, r, rimCol, 24, isSel ? dp(2.0f) : dp(1.4f));
+        if (isClippedHi || isClippedLo) {
+            const float dy = isClippedHi ? -(r + dp(3.0f)) : (r + dp(3.0f));
+            DrawVectorIcon(dl, isClippedHi ? VectorIcon::ChevronUp : VectorIcon::ChevronDown,
+                           ImVec2(nc.x, nc.y + dy), dp(3.5f), kColAmber, dpiScale_);
+        }
 
         ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, typo::kNodeBadge);
         char nBuf[8];
@@ -684,14 +888,103 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
         const ImVec2 nts = ImGui::CalcTextSize(nBuf);
         dl->AddText(ImVec2(nc.x - nts.x * 0.5f, nc.y - nts.y * 0.5f),
                     !nodeLive ? IM_COL32(115, 128, 150, 165)
-                              : (isSel ? kColCyanBright : (nonZero ? kColTextPrimary : kColTextSecondary)), nBuf);
+                              : (isSel ? accentBright : (nonZero ? kColTextPrimary : kColTextSecondary)), nBuf);
         ImGui::PopFont();
     };
-    for (int i = 0; i < p.flavorPeqCount; ++i) {
-        if (i != proQ_.selectedBand) drawNodeHandle(i);
+    if (nodesVisible) {
+        for (int i = 0; i < p.flavorPeqCount; ++i) {
+            if (i != proQ_.selectedBand) drawNodeHandle(i);
+        }
+        if (proQ_.selectedBand >= 0 && proQ_.selectedBand < p.flavorPeqCount) {
+            drawNodeHandle(proQ_.selectedBand);
+        }
     }
-    if (proQ_.selectedBand >= 0 && proQ_.selectedBand < p.flavorPeqCount) {
-        drawNodeHandle(proQ_.selectedBand);
+
+    // Interactive Bottom-Right Legend Chip (per-item hover dims ONLY hovered item; click toggles curve visibility!)
+    if (hasLegend) {
+        ImGui::PushFont(fonts_.regular, typo::kAxisTick);
+        // Only fade entire chip during active node dragging near the chip so normal clicks never fight fade!
+        bool dragNearChip = false;
+        if (proQ_.draggingBand >= 0 && proQ_.draggingBand < p.flavorPeqCount) {
+            const ImVec2 pad0(legChipP0.x - dp(14.0f), legChipP0.y - dp(14.0f));
+            const ImVec2 pad1(legChipP1.x + dp(14.0f), legChipP1.y + dp(14.0f));
+            const ImVec2 dnc(freqToX(p.flavorPeq[proQ_.draggingBand].freqHz),
+                             gainToY(p.flavorPeq[proQ_.draggingBand].gainDb));
+            dragNearChip = (mp.x >= pad0.x && mp.x <= pad1.x && mp.y >= pad0.y && mp.y <= pad1.y) ||
+                           (dnc.x >= pad0.x && dnc.x <= pad1.x && dnc.y >= pad0.y && dnc.y <= pad1.y);
+        }
+        const float chipAlpha = dragNearChip ? 0.22f : 1.0f;
+        auto scaleAlpha = [&](ImU32 c) -> ImU32 {
+            const uint32_t a = static_cast<uint32_t>(std::round(((c >> 24) & 0xFFu) * chipAlpha));
+            return (c & 0x00FFFFFFu) | (a << 24);
+        };
+
+        dl->AddRectFilled(legChipP0, legChipP1, scaleAlpha(IM_COL32(11, 15, 25, 214)), dp(6.0f));
+        dl->AddRect(legChipP0, legChipP1, scaleAlpha(IM_COL32(148, 174, 212, 66)), dp(6.0f), 0, 1.0f);
+
+        const float sy = (legChipP0.y + legChipP1.y) * 0.5f;
+        const float ty = sy - legTextH * 0.5f;
+        for (int k = 0; k < legCnt; ++k) {
+            const bool isHidden = *legItems[k].hiddenPtr;
+            const bool isHovItem = (legendHoveredIdx == k);
+
+            if (isHovItem) {
+                dl->AddRectFilled(legItemP0[k], legItemP1[k],
+                                  scaleAlpha(isHidden ? IM_COL32(255, 255, 255, 22) : IM_COL32(255, 255, 255, 14)),
+                                  dp(4.0f));
+            }
+
+            // Per-item visual state:
+            //  - Visible & idle: vivid curve color
+            //  - Visible & hovered: ONLY this item turns grey (previewing hide!)
+            //  - Hidden & idle: ONLY this item stays grey
+            //  - Hidden & hovered: slightly lifted slate-grey (signals click to restore)
+            ImU32 swCol = legItems[k].col;
+            ImU32 txCol = IM_COL32(228, 236, 248, 238);
+            if (!isHidden && isHovItem) {
+                swCol = IM_COL32(118, 132, 154, 152);
+                txCol = IM_COL32(138, 150, 170, 168);
+            } else if (isHidden && !isHovItem) {
+                swCol = IM_COL32(102, 114, 134, 128);
+                txCol = IM_COL32(118, 130, 150, 142);
+            } else if (isHidden && isHovItem) {
+                swCol = IM_COL32(156, 170, 192, 198);
+                txCol = IM_COL32(184, 196, 216, 218);
+            }
+            swCol = scaleAlpha(swCol);
+            txCol = scaleAlpha(txCol);
+
+            const float sx = legItemP0[k].x + legItemPadX;
+            if (legItems[k].dashed) {
+                dl->AddLine(ImVec2(sx, sy), ImVec2(sx + dp(5.5f), sy), swCol, legItems[k].lw);
+                dl->AddLine(ImVec2(sx + dp(8.5f), sy), ImVec2(sx + legSwW, sy), swCol, legItems[k].lw);
+            } else {
+                dl->AddLine(ImVec2(sx, sy), ImVec2(sx + legSwW, sy), swCol, legItems[k].lw);
+            }
+            dl->AddText(ImVec2(sx + legSwW + legSwGap, ty), txCol, legItems[k].txt);
+        }
+        ImGui::PopFont();
+    }
+
+    // Translucent Toast Overlay Chip inside Pro-Q canvas (bottom-left) so save/clear/cancel toasts are clearly visible!
+    if (hpUi_.toastTimerSec > 0.0f && !hpUi_.toastText.empty()) {
+        ImGui::PushFont(fonts_.regular, typo::kCaptionTight);
+        const float fadeT = std::clamp(hpUi_.toastTimerSec / 0.45f, 0.0f, 1.0f);
+        const float maxToastW = std::max(dp(120.0f), plotW * 0.55f);
+        const std::string tDisp = TruncateUtf8ToWidth(hpUi_.toastText, maxToastW - dp(20.0f));
+        const ImVec2 tts = ImGui::CalcTextSize(tDisp.c_str());
+        const float tw = tts.x + dp(18.0f);
+        const float th = tts.y + dp(8.0f);
+        const ImVec2 tp0(plotL + dp(8.0f), plotB - th - dp(6.0f));
+        const ImVec2 tp1(tp0.x + tw, tp0.y + th);
+        const ImU32 baseCol = hpUi_.toastCol ? hpUi_.toastCol : kColCyan;
+        const uint32_t bgA = static_cast<uint32_t>(std::round(220.0f * fadeT));
+        const uint32_t bdA = static_cast<uint32_t>(std::round(150.0f * fadeT));
+        const uint32_t txA = static_cast<uint32_t>(std::round(245.0f * fadeT));
+        dl->AddRectFilled(tp0, tp1, IM_COL32(10, 16, 28, bgA), dp(6.0f));
+        dl->AddRect(tp0, tp1, (baseCol & 0x00FFFFFFu) | (bdA << 24), dp(6.0f), 0, 1.1f);
+        dl->AddText(ImVec2(tp0.x + dp(9.0f), tp0.y + dp(4.0f)), (baseCol & 0x00FFFFFFu) | (txA << 24), tDisp.c_str());
+        ImGui::PopFont();
     }
     dl->PopClipRect();
 
@@ -716,16 +1009,18 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
         const float bx = std::clamp(nc.x - bw * 0.5f, plotL, std::max(plotL, plotR - bw));
         float by = nc.y - dp(16.0f) - bh;
         if (by < plotT) by = nc.y + dp(16.0f);
+        const ImU32 tipBorder = hpLayerActive ? IM_COL32(178, 152, 255, 185) : IM_COL32(38, 216, 246, 175);
+        const ImU32 tipText   = hpLayerActive ? IM_COL32(212, 196, 255, 255) : kColCyanBright;
         dl->AddRectFilled(ImVec2(bx, by), ImVec2(bx + bw, by + bh), IM_COL32(10, 16, 28, 240), dp(6.0f));
-        dl->AddRect(ImVec2(bx, by), ImVec2(bx + bw, by + bh), IM_COL32(38, 216, 246, 175), dp(6.0f));
-        dl->AddText(ImVec2(bx + dp(8.0f), by + dp(4.0f)), kColCyanBright, tipBuf);
+        dl->AddRect(ImVec2(bx, by), ImVec2(bx + bw, by + bh), tipBorder, dp(6.0f));
+        dl->AddText(ImVec2(bx + dp(8.0f), by + dp(4.0f)), tipText, tipBuf);
         ImGui::PopFont();
     }
 
-    // Top-left gesture legend & top-right transparent status pill inside canvas header
+    // Top-left gesture legend & top-right unified combined Auto-Preamp status pill
     const char* legendTxt = (plotW < dp(820.0f))
-        ? "拖圆点调频点/增益 · 滚轮调 Q · 双击加点"
-        : "拖圆点调频点/增益 · 滚轮调 Q · 双击空白加点 · 右键更多";
+        ? "拖点调频/增益 · 滚轮调 Q/缩放 · 双击加点"
+        : "拖圆点调频点/增益 · 滚轮调 Q（空白滚轮缩放纵轴）· 双击加点 · 右键更多";
     ImGui::PushFont(fonts_.regular, (plotW < dp(820.0f)) ? typo::kLegendCompact : typo::kCaption);
     const float legendW = ImGui::CalcTextSize(legendTxt).x;
     dl->AddText(ImVec2(plotL, p0.y + dp(8.0f)), IM_COL32(154, 170, 196, 225), legendTxt);
@@ -736,20 +1031,24 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
     if (maxPillTotalW >= dp(96.0f)) {
         std::string pillMsg;
         ImU32 pillCol = kColTextMuted;
-        std::string curName = ConfigStore::sceneDisplayName(activeSceneSlot());
+        std::string flvName;
         if (gameEqOverlayActive_ && lastGameDecision_.effectiveGameEqId > 0) {
-            curName = std::string("游戏自动: ") + eq_presets::get(static_cast<EqPresetId>(lastGameDecision_.effectiveGameEqId)).shortLabel;
+            flvName = std::string("游戏自动: ") + eq_presets::get(static_cast<EqPresetId>(lastGameDecision_.effectiveGameEqId)).shortLabel;
         } else if (sp.activeCustomEqSlot >= 0 && sp.activeCustomEqSlot < 3) {
             const auto& sl = config_.userEqSlots[static_cast<size_t>(sp.activeCustomEqSlot)];
-            curName = sl.name.empty() ? ("调音 " + std::to_string(sp.activeCustomEqSlot + 1)) : sl.name;
+            flvName = sl.name.empty() ? ("调音 " + std::to_string(sp.activeCustomEqSlot + 1)) : sl.name;
         } else if (sp.flavorPresetId != EqPresetId::None) {
-            curName = eq_presets::get(sp.flavorPresetId).shortLabel;
+            flvName = eq_presets::get(sp.flavorPresetId).shortLabel;
+        } else if (sp.flavorManualModified) {
+            flvName = "手动微调";
         }
-        if (sp.flavorManualModified && !gameEqOverlayActive_) curName += "(微调)";
+        if (sp.flavorManualModified && sp.flavorPresetId != EqPresetId::None && !gameEqOverlayActive_) {
+            flvName += "(微调)";
+        }
 
-        if (activelyRunning) {
+        if (anyEqRunning) {
             float autoLoudDb = 0.0f, totalPreDb = 0.0f;
-            getCachedFlavorPreampBreakdown(fs, autoLoudDb, totalPreDb);
+            getCachedCombinedEqPreampBreakdown(fs, flavorRunning, hpRunning, autoLoudDb, totalPreDb);
             if (std::abs(autoLoudDb) < 0.05f) autoLoudDb = 0.0f;
             const float userPre = std::isfinite(p.flavorUserPreampDb) ? p.flavorUserPreampDb : 0.0f;
             char gBuf[72];
@@ -758,13 +1057,23 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
             } else {
                 std::snprintf(gBuf, sizeof(gBuf), "自动等响 %+.1f dB", autoLoudDb);
             }
-            std::string fullMsg = curName + " · " + gBuf;
-            if (hpCalActiveInSeries) fullMsg += " · 已串联耳机校准";
+            std::string prefix;
+            if (hpRunning && flavorRunning && !flvName.empty())      prefix = "耳机 + " + flvName;
+            else if (hpRunning && flavorRunning && flavorCurveNonFlat) prefix = "耳机 + 自调";
+            else if (hpRunning)                                       prefix = "耳机校准";
+            else if (!flvName.empty())                                prefix = flvName;
+            else                                                      prefix = ConfigStore::sceneDisplayName(activeSceneSlot());
+            std::string fullMsg = prefix + " · " + gBuf;
             pillMsg = TruncateUtf8ToWidth(fullMsg, maxPillTotalW - dp(22.0f));
             pillCol = kColCyan;
+        } else if (!masterOn && (hpLayerActive || p.flavorEqEnabled)) {
+            pillMsg = TruncateUtf8ToWidth("均衡器已关闭（原声直通）", maxPillTotalW - dp(22.0f));
+            pillCol = kColTextMuted;
+        } else if (hpPausedBySpatial && masterOn) {
+            pillMsg = TruncateUtf8ToWidth("原声模式 · 耳机校准已暂停", maxPillTotalW - dp(22.0f));
+            pillCol = kColAmber;
         } else {
-            std::string fullMsg = curName + " · 已关闭";
-            if (hpCalActiveInSeries) fullMsg += "（耳机校准独立运行中）";
+            std::string fullMsg = (flvName.empty() ? std::string(ConfigStore::sceneDisplayName(activeSceneSlot())) : flvName) + " · 已关闭";
             pillMsg = TruncateUtf8ToWidth(fullMsg, maxPillTotalW - dp(22.0f));
             pillCol = kColTextMuted;
         }
@@ -799,9 +1108,9 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
         }
         ImGui::PopFont();
 
-        // Subtle miniature reference ticks aligned with +12 / +6 / 0 / -6 / -12 dB gridlines
+        // Subtle miniature reference ticks aligned with the Preamp slider's own +12..0..-12 dB travel!
         for (float tDb : { +12.0f, +6.0f, 0.0f, -6.0f, -12.0f }) {
-            const float ty = gainToY(tDb);
+            const float ty = midY - (tDb / 12.0f) * (plotH * 0.5f);
             const float halfT = (tDb == 0.0f) ? dp(10.0f) : dp(5.0f);
             const ImU32 tc = (tDb == 0.0f) ? IM_COL32(255, 255, 255, 52) : IM_COL32(255, 255, 255, 24);
             dl->AddLine(ImVec2(preCx - halfT - dp(6.0f), ty), ImVec2(preCx - dp(6.0f), ty), tc, 1.0f);
@@ -828,8 +1137,9 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
             flavorPreampInputActive_ = false;
             ++flavorPreampEpoch_;
             activeSceneProfileMut().flavorManualModified = true;
-            if (std::abs(p.flavorUserPreampDb) >= 0.05f && !p.flavorEqEnabled) {
+            if (std::abs(p.flavorUserPreampDb) >= 0.05f) {
                 p.flavorEqEnabled = true;
+                p.eqMasterBypass = false;
             }
             if (gameEqOverlayActive_) {
                 gameEqOverlayActive_ = false;
@@ -858,8 +1168,9 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
                            fonts_.mono, dpiScale_, &preActive, nullptr,
                            /*showLabel=*/false, /*compact=*/true)) {
             activeSceneProfileMut().flavorManualModified = true;
-            if (std::abs(p.flavorUserPreampDb) >= 0.05f && !p.flavorEqEnabled) {
+            if (std::abs(p.flavorUserPreampDb) >= 0.05f) {
                 p.flavorEqEnabled = true;
+                p.eqMasterBypass = false;
             }
             if (gameEqOverlayActive_) {
                 gameEqOverlayActive_ = false;
@@ -882,7 +1193,7 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
             EqPresetId::GameValorant
         };
         const EqPresetId curActiveId =
-            (p.flavorEqEnabled && !sp.flavorManualModified && sp.activeCustomEqSlot < 0)
+            (masterOn && p.flavorEqEnabled && !sp.flavorManualModified && sp.activeCustomEqSlot < 0)
                 ? (gameEqOverlayActive_ && lastGameDecision_.effectiveGameEqId > 0
                        ? static_cast<EqPresetId>(lastGameDecision_.effectiveGameEqId)
                        : sp.flavorPresetId)
@@ -896,6 +1207,8 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
         const ImVec2 colP0(winScrP0.x + presetColX, winScrP0.y + canvasY);
         const ImVec2 colP1(colP0.x + presetColW, colP0.y + canvasH);
         ImVec2 libBtnP1(colP1.x, colP1.y);
+
+        const ImU32 presetAccent = hpLayerActive ? IM_COL32(178, 152, 255, 255) : kColCyan;
 
         if (canvasH >= dp(280.0f)) {
             // Spacious glass-framed column (1320x840+): header + capped buttons + hairline + bottom [预设库 >]
@@ -927,7 +1240,7 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
                 char pid[48];
                 std::snprintf(pid, sizeof(pid), "%s##proq_qp_%d", def.shortLabel, i);
                 ImGui::SetCursorPos(ImVec2(presetColX + padIn, curY));
-                if (DolbyOutlineButton(pid, ImVec2(btnW, btnH), dpiScale_, isSel)) {
+                if (DolbyOutlineButton(pid, ImVec2(btnW, btnH), dpiScale_, isSel, presetAccent)) {
                     toggleOrApplySceneFlavorPreset(kQuickIds[i]);
                 }
                 curY += btnH + pGap;
@@ -940,7 +1253,7 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
 
             ImGui::SetCursorPos(ImVec2(presetColX + padIn, libY));
             libBtnP1 = ImVec2(colP0.x + padIn + btnW, winScrP0.y + libY + btnH);
-            if (DolbyOutlineButton("预设库 >##proq_presets", ImVec2(btnW, btnH), dpiScale_, nonQuickActive)) {
+            if (DolbyOutlineButton("预设库 >##proq_presets", ImVec2(btnW, btnH), dpiScale_, nonQuickActive, presetAccent)) {
                 ImGui::OpenPopup("##proq_preset_menu");
             }
             ImGui::PopFont();
@@ -962,12 +1275,12 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
                     const bool isSel = (curActiveId == kQuickIds[i]);
                     char pid[48];
                     std::snprintf(pid, sizeof(pid), "%s##proq_qp_%d", def.shortLabel, i);
-                    if (DolbyOutlineButton(pid, ImVec2(presetColW, slotH), dpiScale_, isSel)) {
+                    if (DolbyOutlineButton(pid, ImVec2(presetColW, slotH), dpiScale_, isSel, presetAccent)) {
                         toggleOrApplySceneFlavorPreset(kQuickIds[i]);
                     }
                 } else {
                     libBtnP1 = ImVec2(colP0.x + presetColW, winScrP0.y + slotTop + slotH);
-                    if (DolbyOutlineButton("预设库 >##proq_presets", ImVec2(presetColW, slotH), dpiScale_, nonQuickActive)) {
+                    if (DolbyOutlineButton("预设库 >##proq_presets", ImVec2(presetColW, slotH), dpiScale_, nonQuickActive, presetAccent)) {
                         ImGui::OpenPopup("##proq_preset_menu");
                     }
                 }
@@ -984,7 +1297,8 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
         ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.149f, 0.847f, 0.965f, 0.45f));
         if (ImGui::BeginPopup("##proq_preset_menu")) {
             ImGui::PushFont(fonts_.regular, typo::kBody);
-            if (ImGui::MenuItem("关闭风格均衡 (原声平坦)", nullptr, !p.flavorEqEnabled)) {
+            const char* clrPreLbl = (hpBound && !isHt) ? "清空风格均衡（保留耳机校准）" : "关闭风格均衡 (原声平坦)";
+            if (ImGui::MenuItem(clrPreLbl, nullptr, !p.flavorEqEnabled)) {
                 applySceneFlavorPreset(EqPresetId::None, true, true);
             }
             ImGui::Separator();
@@ -1178,6 +1492,7 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
             p.flavorPeq[idx] = { true, 0, nf, 0.0f, 1.41f };
             proQ_.selectedBand = idx;
             proQ_.scrollToBand = idx;
+            proQ_.hideFlavorCurve = false;
             markManualEdit(false, idx);
             ++proQ_.inspectorEpoch;
             ++p.flavorProfileEpoch;
@@ -1199,7 +1514,7 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
                     ImVec2(tc1.x - padInX, tc0.y + hdrH), kColHairlineMid, 1.0f);
     }
 
-    // ---- SCROLLABLE MULTI-ROW BAND LIST (EXACT 3.00 VISIBLE ROWS) ----
+    // ---- SCROLLABLE MULTI-ROW BAND LIST (ROW 0: MERGED HEADPHONE ROW + #1..#N MANUAL BANDS!) ----
     const float listTopY = tableY + hdrH + dp(4.0f);
     const float listH = std::max(dp(64.0f), tableH - hdrH - dp(8.0f));
     ImGui::SetCursorPos(ImVec2(padX + padInX, listTopY));
@@ -1210,6 +1525,154 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
     int nextActiveBand = -1;
     int nextActiveField = -1;
     int deleteRowIdx = -1;
+    bool wantOpenHpSettings = false;
+    bool wantCancelHp = false;
+
+    ImDrawList* rdl = ImGui::GetWindowDrawList();
+    const float fullRowW = ImGui::GetContentRegionAvail().x;
+    const float rowH = tblRowH;
+    const bool childHov = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
+
+    // Merged Row 0: Active Headphone Calibration Layer (rendered BEFORE flavorPeqCount check; never eats 10/16 slots!)
+    if (hpBound && !isHt) {
+        ImGui::PushID("##hp_cal_row");
+        const ImVec2 rowLocalStart = ImGui::GetCursorPos();
+        const ImVec2 rp0 = ImGui::GetCursorScreenPos();
+        const ImVec2 rp1(rp0.x + fullRowW, rp0.y + rowH);
+        const bool hpRowLive = masterOn && p.hpCalEqEnabled && !hpPausedBySpatial;
+        const bool rowHov = childHov && ImGui::IsMouseHoveringRect(rp0, rp1);
+
+        // Warm champagne-gold tint + left accent rail matching dashed gold curve identity!
+        rdl->AddRectFilled(rp0, rp1,
+                           IM_COL32(242, 196, 108, hpRowLive ? (rowHov ? 30 : 20) : (rowHov ? 18 : 10)), dp(7.0f));
+        rdl->AddRectFilled(ImVec2(rp0.x, rp0.y + dp(4.0f)),
+                           ImVec2(rp0.x + dp(3.0f), rp1.y - dp(4.0f)),
+                           IM_COL32(242, 196, 108, hpRowLive ? 225 : 90), dp(1.5f));
+
+        // 1. Headphone Vector Icon Badge (aligned with #1..#N badge column)
+        {
+            const float bh = dp(24.0f);
+            ImGui::SetCursorPos(ImVec2(rowLocalStart.x + xBadge, rowLocalStart.y + (rowH - bh) * 0.5f));
+            const ImVec2 bp0 = ImGui::GetCursorScreenPos();
+            const ImVec2 bp1(bp0.x + colBadgeW, bp0.y + bh);
+            if (ImGui::InvisibleButton("##hp_row_badge", ImVec2(colBadgeW, bh))) {
+                wantOpenHpSettings = true;
+            }
+            const bool bHov = ImGui::IsItemHovered();
+            rdl->AddRectFilled(bp0, bp1, IM_COL32(242, 196, 108, hpRowLive ? (bHov ? 46 : 30) : 16), dp(6.0f));
+            rdl->AddRect(bp0, bp1, IM_COL32(242, 196, 108, hpRowLive ? 168 : 85), dp(6.0f));
+            DrawVectorIcon(rdl, VectorIcon::Headphones,
+                           ImVec2(bp0.x + colBadgeW * 0.5f, bp0.y + bh * 0.5f), dp(6.2f),
+                           hpRowLive ? IM_COL32(246, 206, 126, 250) : kColTextMuted, dpiScale_);
+        }
+
+        // 2. Per-Layer Headphone Toggle (aligned with band enable switch column)
+        {
+            const float swW = dp(34.0f);
+            const float swH = dp(19.0f);
+            ImGui::SetCursorPos(ImVec2(rowLocalStart.x + xTog, rowLocalStart.y + (rowH - swH) * 0.5f));
+            const ImVec2 sp0 = ImGui::GetCursorScreenPos();
+            const ImVec2 sp1(sp0.x + swW, sp0.y + swH);
+            if (ImGui::InvisibleButton("##hp_row_en", ImVec2(swW, swH))) {
+                p.hpCalEqEnabled = !p.hpCalEqEnabled;
+                if (p.hpCalEqEnabled) {
+                    p.eqMasterBypass = false;
+                }
+                eqCaches_.combinedPreampValid = false;
+                pushParamsAndSave(true);
+            }
+            const bool sHov = ImGui::IsItemHovered();
+            const bool swVisualOn = p.hpCalEqEnabled && masterOn;
+            const ImU32 sBg = swVisualOn ? IM_COL32(182, 144, 62, sHov ? 235 : 205)
+                                         : (p.hpCalEqEnabled ? IM_COL32(92, 82, 60, 175)
+                                                             : IM_COL32(36, 44, 62, sHov ? 220 : 185));
+            const ImU32 sBd = swVisualOn ? IM_COL32(242, 196, 108, 240) : IM_COL32(115, 130, 156, 135);
+            rdl->AddRectFilled(sp0, sp1, sBg, swH * 0.5f);
+            rdl->AddRect(sp0, sp1, sBd, swH * 0.5f);
+            const float knobR = swH * 0.5f - dp(2.5f);
+            const float knobX = p.hpCalEqEnabled ? (sp1.x - knobR - dp(2.5f)) : (sp0.x + knobR + dp(2.5f));
+            rdl->AddCircleFilled(ImVec2(knobX, sp0.y + swH * 0.5f), knobR,
+                                 swVisualOn ? kColTextPrimary : IM_COL32(170, 182, 202, 220), 16);
+        }
+
+        // 3..6. Merged Model Name + Target/Strength/Band Summary (covers ALL 5 headphone states!)
+        {
+            const float summaryX = rp0.x + xType;
+            const float summaryMaxW = std::max(dp(120.0f), (rp0.x + xZero - dp(10.0f)) - summaryX);
+            const int pct = static_cast<int>(std::lround(config_.hpCalOptStrength * 100.0f));
+            const bool isInEarLike = !config_.hpCalCustomMode &&
+                                     (hpUi_.activeFormFactor == HeadphoneFormFactor::InEar ||
+                                      hpUi_.activeFormFactor == HeadphoneFormFactor::Earbud);
+            const char* tgtName = (config_.hpCalTargetMode == 1) ? "哈曼"
+                                : ((config_.hpCalTargetMode == 2) ? "扩散场"
+                                                                  : (isInEarLike ? "JM-1" : "HD 650"));
+
+            std::string metaStr;
+            char mBuf[128];
+            if (hpUi_.pendingCloudGen != 0) {
+                metaStr = "云端配置下载中...";
+            } else if (!masterOn) {
+                metaStr = "总开关已关（耳机原声）";
+            } else if (!p.hpCalEqEnabled) {
+                metaStr = "已临时关闭";
+            } else if (hpPausedBySpatial) {
+                metaStr = "仅环绕时生效 · 已暂停";
+            } else if (config_.hpCalCustomMode) {
+                std::snprintf(mBuf, sizeof(mBuf), "自定义导入 · %d%% · %d 段", pct, p.hpCalPeqCount);
+                metaStr = mBuf;
+            } else if (p.hpCalPeqCount == 0) {
+                std::snprintf(mBuf, sizeof(mBuf), "%s 基准 · 原声 0 dB 对齐", tgtName);
+                metaStr = mBuf;
+            } else {
+                std::snprintf(mBuf, sizeof(mBuf), "%s 目标 · %d%% · %d 段", tgtName, pct, p.hpCalPeqCount);
+                metaStr = mBuf;
+            }
+
+            ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, wideTbl ? typo::kBody : typo::kCaption);
+            const std::string hpLabel = "耳机：" + config_.hpCalSelectedName;
+            const float maxNameW = std::min(summaryMaxW * 0.56f, summaryMaxW - dp(80.0f));
+            const std::string dispName = TruncateUtf8ToWidth(hpLabel, std::max(dp(72.0f), maxNameW));
+            const ImVec2 nts = ImGui::CalcTextSize(dispName.c_str());
+            const float rcy = rp0.y + rowH * 0.5f;
+            rdl->AddText(ImVec2(summaryX, rcy - nts.y * 0.5f),
+                         hpRowLive ? IM_COL32(246, 220, 162, 250) : kColTextSecondary, dispName.c_str());
+            ImGui::PopFont();
+
+            const float metaX = summaryX + nts.x + dp(12.0f);
+            const float metaAvailW = (summaryX + summaryMaxW) - metaX;
+            if (metaAvailW >= dp(48.0f)) {
+                ImGui::PushFont(fonts_.regular, typo::kCaption);
+                const std::string dispMeta = TruncateUtf8ToWidth(metaStr, metaAvailW);
+                const ImVec2 mts = ImGui::CalcTextSize(dispMeta.c_str());
+                rdl->AddText(ImVec2(metaX, rcy - mts.y * 0.5f),
+                             hpPausedBySpatial ? kColAmber : (hpRowLive ? kColTextSecondary : kColTextMuted),
+                             dispMeta.c_str());
+                ImGui::PopFont();
+            }
+        }
+
+        // 7. Right Actions: [ 设置 ] + [ × 取消耳机 ] (exact column alignment with [归零] + [×]!)
+        ImGui::PushFont(fonts_.regular, wideTbl ? typo::kBody : typo::kCaptionTight);
+        const float actH = dp(28.0f);
+        const float actY = rowLocalStart.y + (rowH - actH) * 0.5f;
+        ImGui::SetCursorPos(ImVec2(rowLocalStart.x + xZero, actY));
+        if (DolbyOutlineButton("设置##hp_row_cfg", ImVec2(colZeroW, actH), dpiScale_,
+                               hpRowLive, IM_COL32(242, 196, 108, 255))) {
+            wantOpenHpSettings = true;
+        }
+        ImGui::SetCursorPos(ImVec2(rowLocalStart.x + xDel, actY));
+        if (DolbyIconButton("##hp_row_clr", VectorIcon::CloseX, ImVec2(colDelW, actH), dpiScale_)) {
+            wantCancelHp = true;
+        }
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+            DolbyTooltip("取消耳机", dpiScale_);
+        }
+        ImGui::PopFont();
+
+        ImGui::SetCursorPos(ImVec2(rowLocalStart.x, rowLocalStart.y + rowH));
+        ImGui::Dummy(ImVec2(1.0f, 0.0f));
+        ImGui::PopID();
+    }
 
     if (p.flavorPeqCount <= 0) {
         ImGui::PushFont(fonts_.regular, typo::kBody);
@@ -1217,10 +1680,12 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
         ImGui::TextDisabled("当前没有频段，双击画布空白处或点击右上角「+ 新增频段」添加");
         ImGui::PopFont();
     } else {
-        ImDrawList* rdl = ImGui::GetWindowDrawList();
-        const float fullRowW = ImGui::GetContentRegionAvail().x;
-        const float rowH = tblRowH;
-        const bool childHov = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
+        // Harmonize custom/manual rows (#1..#N) with canvas curve identity:
+        //   - Headphone calibration active -> Lavender-Violet (matches 风格/自调 violet curve; Row 0 is Gold, Total is Cyan!)
+        //   - No headphone calibration     -> Classic Cyan (matches single Cyan curve!)
+        const bool useVioletRow = hpLayerActive;
+        const ImU32 rowAccent       = useVioletRow ? IM_COL32(178, 152, 255, 255) : kColCyan;
+        const ImU32 rowAccentBright = useVioletRow ? IM_COL32(212, 196, 255, 255) : kColCyanBright;
 
         for (int i = 0; i < p.flavorPeqCount; ++i) {
             auto& b = p.flavorPeq[i];
@@ -1241,11 +1706,11 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
             const bool rowHov = childHov && ImGui::IsMouseHoveringRect(rp0, rp1);
             if (rowHov) nextHoveredRow = i;
 
-            // Row background wash + selected cyan left rail
+            // Row background wash + selected accent left rail
             if (isSel) {
-                rdl->AddRectFilled(rp0, rp1, IM_COL32(38, 216, 246, 26), dp(7.0f));
+                rdl->AddRectFilled(rp0, rp1, (rowAccent & 0x00FFFFFFu) | (28u << 24), dp(7.0f));
                 rdl->AddRectFilled(ImVec2(rp0.x, rp0.y + dp(4.0f)),
-                                   ImVec2(rp0.x + dp(3.0f), rp1.y - dp(4.0f)), kColCyan, dp(1.5f));
+                                   ImVec2(rp0.x + dp(3.0f), rp1.y - dp(4.0f)), rowAccent, dp(1.5f));
             } else if (rowHov) {
                 rdl->AddRectFilled(rp0, rp1, IM_COL32(255, 255, 255, 13), dp(7.0f));
             }
@@ -1265,10 +1730,10 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
                 }
                 const bool bHov = ImGui::IsItemHovered();
                 const ImU32 bBg = !b.enabled ? IM_COL32(22, 28, 42, 165)
-                                             : (isSel ? IM_COL32(38, 216, 246, 40)
+                                             : (isSel ? ((rowAccent & 0x00FFFFFFu) | (42u << 24))
                                                       : (bHov ? IM_COL32(255, 255, 255, 22) : IM_COL32(255, 255, 255, 10)));
                 const ImU32 bBd = !b.enabled ? IM_COL32(100, 114, 138, 100)
-                                             : (isSel ? IM_COL32(38, 216, 246, 175) : IM_COL32(130, 148, 178, 105));
+                                             : (isSel ? ((rowAccent & 0x00FFFFFFu) | (180u << 24)) : IM_COL32(130, 148, 178, 105));
                 rdl->AddRectFilled(bp0, bp1, bBg, dp(6.0f));
                 rdl->AddRect(bp0, bp1, bBd, dp(6.0f));
                 ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, typo::kCaptionTight);
@@ -1276,11 +1741,11 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
                 std::snprintf(bLbl, sizeof(bLbl), "#%d", i + 1);
                 const ImVec2 bts = ImGui::CalcTextSize(bLbl);
                 rdl->AddText(ImVec2(bp0.x + (colBadgeW - bts.x) * 0.5f, bp0.y + (bh - bts.y) * 0.5f),
-                             !b.enabled ? kColTextMuted : (isSel ? kColCyanBright : kColTextPrimary), bLbl);
+                             !b.enabled ? kColTextMuted : (isSel ? rowAccentBright : kColTextPrimary), bLbl);
                 ImGui::PopFont();
             }
 
-            // 2. Compact Per-Band Enable/Bypass Pill Switch (0-click smooth SVF fade!)
+            // 2. Compact Per-Band Enable/Bypass Pill Switch (Violet when HP active, Cyan when HP inactive!)
             {
                 const float swW = dp(34.0f);
                 const float swH = dp(19.0f);
@@ -1294,9 +1759,10 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
                     pushParamsAndSave(true);
                 }
                 const bool sHov = ImGui::IsItemHovered();
-                const ImU32 sBg = b.enabled ? IM_COL32(20, 145, 172, sHov ? 235 : 205)
-                                            : IM_COL32(36, 44, 62, sHov ? 220 : 185);
-                const ImU32 sBd = b.enabled ? kColCyan : IM_COL32(115, 130, 156, 135);
+                const ImU32 onFill = useVioletRow ? IM_COL32(114, 86, 198, sHov ? 240 : 210)
+                                                  : IM_COL32(20, 145, 172, sHov ? 235 : 205);
+                const ImU32 sBg = b.enabled ? onFill : IM_COL32(36, 44, 62, sHov ? 220 : 185);
+                const ImU32 sBd = b.enabled ? rowAccent : IM_COL32(115, 130, 156, 135);
                 rdl->AddRectFilled(sp0, sp1, sBg, swH * 0.5f);
                 rdl->AddRect(sp0, sp1, sBd, swH * 0.5f);
                 const float knobR = swH * 0.5f - dp(2.5f);
@@ -1316,7 +1782,8 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
                 ImGui::SetCursorPos(ImVec2(rowLocalStart.x + xType, rowLocalStart.y + (rowH - segH) * 0.5f));
                 const char* typeLbls[3] = { "峰值", "低架", "高架" };
                 int tIdx = std::clamp(b.type, 0, 2);
-                if (DolbySegmented("##row_type", typeLbls, 3, &tIdx, colTypeW, segH, dpiScale_)) {
+                if (DolbySegmented("##row_type", typeLbls, 3, &tIdx, colTypeW, segH, dpiScale_,
+                                   nullptr, nullptr, rowAccent)) {
                     commitPendingInspectorEdit();
                     proQ_.selectedBand = i;
                     if (b.type != tIdx) {
@@ -1339,7 +1806,7 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
             if (DolbyInlineFloatBox("##row_fc", nullptr, "Hz", &b.freqHz, 20.0f, 20000.0f, 1000.0f,
                                     0, false, true, 0.0f, 0.0f, colFreqBoxW,
                                     rb.freq, sizeof(rb.freq), proQ_.inspectorEpoch,
-                                    fonts_.mono, dpiScale_, &fAct, nullptr)) {
+                                    fonts_.mono, dpiScale_, &fAct, nullptr, rowAccent)) {
                 proQ_.selectedBand = i;
                 markManualEdit(false, i);
                 pushParamsAndSave(true);
@@ -1349,8 +1816,13 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
             if (DolbyInlineFloatBox("##row_gn", nullptr, "dB", &b.gainDb, -12.0f, 12.0f, 0.0f,
                                     1, true, false, 0.0f, 0.0f, colGainBoxW,
                                     rb.gain, sizeof(rb.gain), proQ_.inspectorEpoch,
-                                    fonts_.mono, dpiScale_, &gAct, nullptr)) {
+                                    fonts_.mono, dpiScale_, &gAct, nullptr, rowAccent)) {
                 proQ_.selectedBand = i;
+                if (std::abs(b.gainDb) > 9.01f) {
+                    proQ_.yRangeMode = 3; // Auto-expand canvas to ±12 dB!
+                } else if (std::abs(b.gainDb) > 6.01f && proQ_.yRangeMode == 1) {
+                    proQ_.yRangeMode = 2;
+                }
                 markManualEdit(true, i);
                 pushParamsAndSave(true);
             }
@@ -1362,7 +1834,7 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
             if (DolbyInlineFloatBox("##row_q", nullptr, nullptr, &b.q, qMin, qMax, qDef,
                                     2, false, false, 0.0f, 0.0f, colQBoxW,
                                     rb.q, sizeof(rb.q), proQ_.inspectorEpoch,
-                                    fonts_.mono, dpiScale_, &qAct, nullptr)) {
+                                    fonts_.mono, dpiScale_, &qAct, nullptr, rowAccent)) {
                 proQ_.selectedBand = i;
                 markManualEdit(false, i);
                 pushParamsAndSave(true);
@@ -1382,7 +1854,7 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
                 const bool isFlat = (std::abs(b.gainDb) < 0.05f);
                 ImGui::SetCursorPos(ImVec2(rowLocalStart.x + xZero, actY));
                 if (isFlat) ImGui::BeginDisabled();
-                if (DolbyOutlineButton("归零##row_z", ImVec2(colZeroW, actH), dpiScale_)) {
+                if (DolbyOutlineButton("归零##row_z", ImVec2(colZeroW, actH), dpiScale_, !isFlat, rowAccent)) {
                     commitPendingInspectorEdit();
                     b.gainDb = 0.0f;
                     proQ_.selectedBand = i;
@@ -1425,6 +1897,16 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
     proQ_.hoveredRowBand = nextHoveredRow;
     proQ_.activeBand = nextActiveBand;
     proQ_.activeField = nextActiveField;
+
+    // Deferred Row 0 headphone actions (safely outside ##proq_band_rows EndChild!)
+    if (wantOpenHpSettings) {
+        commitPendingFlavorPreampEdit();
+        commitPendingInspectorEdit();
+        autoEqStore_.ensureLoaded();
+        eqSubTab_ = static_cast<int>(EqSubTab::Headphone);
+    } else if (wantCancelHp) {
+        clearHeadphoneSelection(/*saveToDisk=*/true);
+    }
 
     // Deferred band deletion (never mutates array during ImGui row iteration!)
     if (deleteRowIdx >= 0 && deleteRowIdx < p.flavorPeqCount && p.flavorPeqCount > 1) {

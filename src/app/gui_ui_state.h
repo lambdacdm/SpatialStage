@@ -136,6 +136,12 @@ struct UiFrameFingerprint {
     int activeScene = 0;
     bool spatialEnabled = false;
     bool soundstageAdvOpen = false;
+    bool eqMasterBypass = false;
+    bool hpCalEqEnabled = false;
+    bool flavorEqEnabled = false;
+    uint32_t flavorProfileEpoch = 0;
+    uint32_t hpCalProfileEpoch = 0;
+    int eqSubTab = 0;
 
     bool operator==(const UiFrameFingerprint&) const noexcept = default;
 };
@@ -147,7 +153,11 @@ struct ProQUiState {
         char gain[24] = "0.0";
         char q[24] = "1.41";
     };
-    int selectedBand = 0;
+    int selectedBand = -1;
+    int yRangeMode = 0; // 0=Auto (±9 default, ±12 when plotH>=360dp), 1=±6, 2=±9, 3=±12
+    bool hideTotalCurve = false;
+    bool hideHpCurve = false;
+    bool hideFlavorCurve = false;
     int hoveredRowBand = -1;
     int scrollToBand = -1;
     int dragCandidateBand = -1;
@@ -194,6 +204,11 @@ struct EqPlotCaches {
     eq_ui::EqPreampCacheKey flavorPreampKey{};
     float flavorAutoLoudDb = 0.0f;
     float flavorTotalPreDb = 0.0f;
+
+    bool combinedPreampValid = false;
+    eq_ui::EqCombinedPreampCacheKey combinedPreampKey{};
+    float combinedAutoLoudDb = 0.0f;
+    float combinedTotalPreDb = 0.0f;
 
     static constexpr int kHpPlotPts = 180;
     bool hpPlotValid = false;

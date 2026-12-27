@@ -170,6 +170,15 @@ void SpatialEngine::reset() noexcept {
     smoothLfeGain_ = 1.0f;
     smoothSurroundGain_ = 1.0f;
     smoothNativeVocalBoost_ = 1.0f;
+    unifiedPreampDb_ = 0.0f;
+    unifiedPreampStartDb_ = 0.0f;
+    unifiedPreampTargetDb_ = 0.0f;
+    unifiedPreampGain_ = 1.0f;
+    unifiedPreampRampRem_ = 0;
+    unifiedPreampHash_ = 0;
+    unifiedPreampHashValid_ = false;
+    cachedUnifiedAutoDb_ = 0.0f;
+    cachedUnifiedTotalDb_ = 0.0f;
     bassGainInited_ = false;
     inRmsAcc_ = 0.0f;
     outRmsAcc_ = 0.0f;
@@ -446,7 +455,7 @@ void SpatialEngine::applyUnifiedEq(float* const* chBufs, int numCh,
     const float hpUserPre = std::isfinite(p.hpCalUserPreampDb) ? p.hpCalUserPreampDb : 0.0f;
     const bool bypassForHt = homeTheaterOut && p.hpCalBypassInHomeTheater;
     const bool pausedForSpatial = p.hpCalBypassInHomeTheater && p.hpCalOnlyWhenSpatialOn && !p.spatialEnabled;
-    const bool effectiveHpCalOn = p.hpCalEqEnabled &&
+    const bool effectiveHpCalOn = !p.eqMasterBypass && p.hpCalEqEnabled &&
                                   (p.hpCalPeqCount > 0 || std::abs(hpUserPre) > 0.01f) &&
                                   !bypassForHt && !pausedForSpatial;
 
@@ -458,17 +467,16 @@ void SpatialEngine::applyUnifiedEq(float* const* chBufs, int numCh,
             lastHpCalEffectiveOn_ = false;
         }
         lastHpCalProfileEpoch_ = p.hpCalProfileEpoch;
-        meters_.hpCalAutoPreampDb.store(0.0f, std::memory_order_relaxed);
         return;
     }
 
-    float hpCalPreampDb = 0.0f;
+    // Pure LTI filtering ONLY (0.0 dB external preamp) — single unified post-EQ preamp runs in applyUnifiedPostEqPreamp!
     if (effectiveHpCalOn && !lastHpCalEffectiveOn_) {
         const bool coldStart = (hpCalWetMix_ <= 1e-5f);
         if (coldStart) {
             hpCalEq_[hpCalActiveBank_].reset();
         }
-        hpCalPreampDb = hpCalEq_[hpCalActiveBank_].updateFromHpCalParams(p, true, /*snapPreamp=*/coldStart);
+        hpCalEq_[hpCalActiveBank_].updateFromHpCalParams(p, true, /*snapPreamp=*/coldStart, true, 0.0f);
         hpCalSwapFade_ = 0;
         lastHpCalProfileEpoch_ = p.hpCalProfileEpoch;
     } else if (effectiveHpCalOn && hpCalSwapFade_ == 0 && p.hpCalProfileEpoch != lastHpCalProfileEpoch_) {
@@ -476,23 +484,21 @@ void SpatialEngine::applyUnifiedEq(float* const* chBufs, int numCh,
         // (If a fade is already running, hold epoch until it completes monotonically -> zero mid-fade jump!)
         const int nextBank = 1 - hpCalActiveBank_;
         hpCalEq_[nextBank].reset();
-        hpCalPreampDb = hpCalEq_[nextBank].updateFromHpCalParams(p, true, /*snapPreamp=*/true);
+        hpCalEq_[nextBank].updateFromHpCalParams(p, true, /*snapPreamp=*/true, true, 0.0f);
         hpCalSwapFade_ = transitionFadeTotal_;
         lastHpCalProfileEpoch_ = p.hpCalProfileEpoch;
     } else if (effectiveHpCalOn) {
         if (hpCalSwapFade_ > 0) {
             const int nextBank = 1 - hpCalActiveBank_;
-            hpCalPreampDb = hpCalEq_[nextBank].updateFromHpCalParams(p, true, false);
+            hpCalEq_[nextBank].updateFromHpCalParams(p, true, false, true, 0.0f);
         } else {
-            hpCalPreampDb = hpCalEq_[hpCalActiveBank_].updateFromHpCalParams(p, true, false);
+            hpCalEq_[hpCalActiveBank_].updateFromHpCalParams(p, true, false, true, 0.0f);
         }
     } else {
         // ON -> OFF fade-out: keep active bank filtering at current coefficients while hpCalWetMix_ ramps -> 0
-        hpCalPreampDb = 0.0f;
         hpCalSwapFade_ = 0;
     }
     lastHpCalEffectiveOn_ = effectiveHpCalOn;
-    meters_.hpCalAutoPreampDb.store(effectiveHpCalOn ? hpCalPreampDb : 0.0f, std::memory_order_relaxed);
 
     // Fast path: steady-state in-place processing directly on chBufs (0 memcpy round-trips!).
     // Also skips cleanly on flat 0 dB EQ via EqBank::process early return.
@@ -565,7 +571,7 @@ void SpatialEngine::applyFlavorEq(float* const* chBufs, int numCh, const Spatial
     // Works on BOTH Headphones and Home Theater speakers; reuses hpCalWork_/hpCalAlt_ sequentially (0 extra stack!).
     const int eqCh = std::clamp(numCh, 1, kMaxCh);
     const float userPre = std::isfinite(p.flavorUserPreampDb) ? p.flavorUserPreampDb : 0.0f;
-    const bool effectiveOn = p.flavorEqEnabled &&
+    const bool effectiveOn = !p.eqMasterBypass && p.flavorEqEnabled &&
                              (p.flavorPeqCount > 0 || std::abs(userPre) > 0.01f);
 
     if (!effectiveOn && flavorWetMix_ <= 0.0f) {
@@ -576,35 +582,32 @@ void SpatialEngine::applyFlavorEq(float* const* chBufs, int numCh, const Spatial
             lastFlavorEffectiveOn_ = false;
         }
         lastFlavorProfileEpoch_ = p.flavorProfileEpoch;
-        meters_.flavorAutoPreampDb.store(0.0f, std::memory_order_relaxed);
         return;
     }
 
-    float flvPreampDb = 0.0f;
+    // Pure LTI filtering ONLY (0.0 dB external preamp) — single unified post-EQ preamp runs in applyUnifiedPostEqPreamp!
     if (effectiveOn && !lastFlavorEffectiveOn_) {
         const bool coldStart = (flavorWetMix_ <= 1e-5f);
         if (coldStart) flavorEq_[flavorActiveBank_].reset();
-        flvPreampDb = flavorEq_[flavorActiveBank_].updateFromPeqSlots(
-            p.flavorPeq, p.flavorPeqCount, 1.0f, userPre, true, /*snapPreamp=*/coldStart);
+        flavorEq_[flavorActiveBank_].updateFromPeqSlots(
+            p.flavorPeq, p.flavorPeqCount, 1.0f, userPre, true, /*snapPreamp=*/coldStart, true, 0.0f);
         flavorSwapFade_ = 0;
         lastFlavorProfileEpoch_ = p.flavorProfileEpoch;
     } else if (effectiveOn && flavorSwapFade_ == 0 && p.flavorProfileEpoch != lastFlavorProfileEpoch_) {
         const int nextBank = 1 - flavorActiveBank_;
         flavorEq_[nextBank].reset();
-        flvPreampDb = flavorEq_[nextBank].updateFromPeqSlots(
-            p.flavorPeq, p.flavorPeqCount, 1.0f, userPre, true, /*snapPreamp=*/true);
+        flavorEq_[nextBank].updateFromPeqSlots(
+            p.flavorPeq, p.flavorPeqCount, 1.0f, userPre, true, /*snapPreamp=*/true, true, 0.0f);
         flavorSwapFade_ = transitionFadeTotal_;
         lastFlavorProfileEpoch_ = p.flavorProfileEpoch;
     } else if (effectiveOn) {
         const int dstIdx = (flavorSwapFade_ > 0) ? (1 - flavorActiveBank_) : flavorActiveBank_;
-        flvPreampDb = flavorEq_[dstIdx].updateFromPeqSlots(
-            p.flavorPeq, p.flavorPeqCount, 1.0f, userPre, true, false);
+        flavorEq_[dstIdx].updateFromPeqSlots(
+            p.flavorPeq, p.flavorPeqCount, 1.0f, userPre, true, false, true, 0.0f);
     } else {
-        flvPreampDb = 0.0f;
         flavorSwapFade_ = 0;
     }
     lastFlavorEffectiveOn_ = effectiveOn;
-    meters_.flavorAutoPreampDb.store(effectiveOn ? flvPreampDb : 0.0f, std::memory_order_relaxed);
 
     if (effectiveOn && flavorSwapFade_ == 0 && flavorWetMix_ == 1.0f) {
         bool aliased = false;
@@ -657,6 +660,130 @@ void SpatialEngine::applyFlavorEq(float* const* chBufs, int numCh, const Spatial
             flavorEq_[0].reset();
             flavorEq_[1].reset();
         }
+    }
+}
+
+void SpatialEngine::applyUnifiedPostEqPreamp(float* const* chBufs, int numCh, const SpatialParams& p,
+                                             bool homeTheaterOut, HearingTestRouteState htRoute) noexcept {
+    const int eqCh = std::clamp(numCh, 1, kMaxCh);
+    const float flvUserRaw = std::isfinite(p.flavorUserPreampDb) ? std::clamp(p.flavorUserPreampDb, -12.0f, 12.0f) : 0.0f;
+    const float hpUserRaw  = std::isfinite(p.hpCalUserPreampDb) ? std::clamp(p.hpCalUserPreampDb, -12.0f, 12.0f) : 0.0f;
+    const bool bypassForHt = homeTheaterOut && p.hpCalBypassInHomeTheater;
+    const bool pausedForSpatial = p.hpCalBypassInHomeTheater && p.hpCalOnlyWhenSpatialOn && !p.spatialEnabled;
+
+    const bool effectiveFlavorOn = !p.eqMasterBypass && p.flavorEqEnabled &&
+                                   (p.flavorPeqCount > 0 || std::abs(flvUserRaw) > 0.01f);
+    const bool effectiveHpCalOn = !p.eqMasterBypass && p.hpCalEqEnabled &&
+                                  (p.hpCalPeqCount > 0 || std::abs(hpUserRaw) > 0.01f) &&
+                                  !bypassForHt && !pausedForSpatial;
+
+    // HearingTest isolation: AuditionPreview & Clinical tones are injected AFTER flavorEq_,
+    // so they never pass through flavorEq_; Clinical tone also excludes user Preamp!
+    const bool includeFlavor = effectiveFlavorOn && (htRoute == HearingTestRouteState::None);
+    const bool includeHp     = effectiveHpCalOn;
+    float combinedUserPre = 0.0f;
+    if (includeFlavor) combinedUserPre += flvUserRaw;
+    if (includeHp && htRoute != HearingTestRouteState::Clinical) combinedUserPre += hpUserRaw;
+    combinedUserPre = std::clamp(combinedUserPre, -12.0f, 12.0f);
+    if (combinedUserPre == 0.0f) combinedUserPre = 0.0f;
+
+    float targetDb = 0.0f;
+    if (includeFlavor || includeHp) {
+        auto fnvMix = [](const void* data, size_t n, uint64_t seed) noexcept -> uint64_t {
+            const auto* b = static_cast<const uint8_t*>(data);
+            uint64_t h = seed;
+            for (size_t i = 0; i < n; ++i) {
+                h ^= static_cast<uint64_t>(b[i]);
+                h *= 1099511628211ULL;
+            }
+            return h;
+        };
+        const int flvCnt = includeFlavor ? std::clamp(p.flavorPeqCount, 0, kMaxCustomPeqBands) : 0;
+        const int hpCnt  = includeHp ? std::clamp(p.hpCalPeqCount, 0, kMaxCustomPeqBands) : 0;
+        float hpStr = std::isfinite(p.hpCalEqStrength) ? std::clamp(p.hpCalEqStrength, 0.0f, 1.0f) : 1.0f;
+        if (hpStr == 0.0f) hpStr = 0.0f;
+        uint64_t h = 14695981039346656037ULL;
+        h = fnvMix(&sampleRate_, sizeof(sampleRate_), h);
+        h = fnvMix(&includeFlavor, sizeof(includeFlavor), h);
+        h = fnvMix(&includeHp, sizeof(includeHp), h);
+        h = fnvMix(&combinedUserPre, sizeof(combinedUserPre), h);
+        h = fnvMix(&flvCnt, sizeof(flvCnt), h);
+        h = fnvMix(&hpCnt, sizeof(hpCnt), h);
+        h = fnvMix(&hpStr, sizeof(hpStr), h);
+        auto hashBand = [&](const PeqBandSpec& b) noexcept {
+            float fc = b.freqHz == 0.0f ? 0.0f : b.freqHz;
+            float gn = b.gainDb == 0.0f ? 0.0f : b.gainDb;
+            float qv = b.q == 0.0f ? 0.0f : b.q;
+            h = fnvMix(&b.enabled, sizeof(b.enabled), h);
+            h = fnvMix(&b.type, sizeof(b.type), h);
+            h = fnvMix(&fc, sizeof(fc), h);
+            h = fnvMix(&gn, sizeof(gn), h);
+            h = fnvMix(&qv, sizeof(qv), h);
+        };
+        for (int i = 0; i < flvCnt; ++i) hashBand(p.flavorPeq[i]);
+        for (int i = 0; i < hpCnt; ++i)  hashBand(p.hpCalPeq[i]);
+
+        if (!unifiedPreampHashValid_ || h != unifiedPreampHash_) {
+            EqBank::computeCombinedPeqPreampBreakdown(
+                includeFlavor ? p.flavorPeq : nullptr, flvCnt, 1.0f,
+                includeHp ? p.hpCalPeq : nullptr, hpCnt, hpStr,
+                combinedUserPre, static_cast<double>(sampleRate_),
+                cachedUnifiedAutoDb_, cachedUnifiedTotalDb_);
+            unifiedPreampHash_ = h;
+            unifiedPreampHashValid_ = true;
+        }
+        targetDb = cachedUnifiedTotalDb_;
+    }
+
+    meters_.hpCalAutoPreampDb.store(includeHp ? targetDb : 0.0f, std::memory_order_relaxed);
+    meters_.flavorAutoPreampDb.store(includeFlavor ? targetDb : 0.0f, std::memory_order_relaxed);
+
+    if (std::abs(targetDb - unifiedPreampTargetDb_) > 1e-4f) {
+        unifiedPreampStartDb_ = unifiedPreampDb_;
+        unifiedPreampTargetDb_ = targetDb;
+        unifiedPreampRampRem_ = std::max(1, transitionFadeTotal_);
+    }
+
+    // Bit-exact zero-overhead bypass when settled at 0.0 dB unity!
+    if (unifiedPreampRampRem_ == 0 && std::abs(unifiedPreampDb_) < 1e-6f) {
+        return;
+    }
+
+    if (unifiedPreampRampRem_ == 0) {
+        const float g = unifiedPreampGain_;
+        for (int c = 0; c < eqCh; ++c) {
+            float* dst = chBufs[c];
+            for (int i = 0; i < kBlockSize; ++i) dst[i] *= g;
+        }
+        return;
+    }
+
+    const int rampTotal = std::max(1, transitionFadeTotal_);
+    const double dbStep = static_cast<double>(unifiedPreampTargetDb_ - unifiedPreampStartDb_) /
+                          static_cast<double>(rampTotal);
+    const double gMul = std::pow(10.0, dbStep * 0.05);
+    double curG = std::pow(10.0, static_cast<double>(unifiedPreampDb_) * 0.05);
+    for (int i = 0; i < kBlockSize; ++i) {
+        if (unifiedPreampRampRem_ > 0) {
+            --unifiedPreampRampRem_;
+            if (unifiedPreampRampRem_ == 0) {
+                unifiedPreampDb_ = unifiedPreampTargetDb_;
+                curG = (std::abs(unifiedPreampDb_) < 1e-6f)
+                           ? 1.0
+                           : std::pow(10.0, static_cast<double>(unifiedPreampDb_) * 0.05);
+                unifiedPreampGain_ = static_cast<float>(curG);
+            } else {
+                unifiedPreampDb_ = static_cast<float>(static_cast<double>(unifiedPreampDb_) + dbStep);
+                curG *= gMul;
+            }
+        }
+        const float gf = static_cast<float>(curG);
+        for (int c = 0; c < eqCh; ++c) {
+            chBufs[c][i] *= gf;
+        }
+    }
+    if (unifiedPreampRampRem_ > 0) {
+        unifiedPreampGain_ = static_cast<float>(curG);
     }
 }
 
@@ -793,6 +920,12 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
                 flavorWetMix_ = 0.0f;
                 flavorSwapFade_ = 0;
                 lastFlavorEffectiveOn_ = false;
+                unifiedPreampDb_ = 0.0f;
+                unifiedPreampStartDb_ = 0.0f;
+                unifiedPreampTargetDb_ = 0.0f;
+                unifiedPreampGain_ = 1.0f;
+                unifiedPreampRampRem_ = 0;
+                unifiedPreampHashValid_ = false;
                 personalHearing_.reset();
                 hearingTestGen_.stopImmediate();
                 limiter_.reset();
@@ -833,6 +966,12 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
             flavorSwapFade_ = 0;
             lastFlavorEffectiveOn_ = false;
         }
+        unifiedPreampDb_ = 0.0f;
+        unifiedPreampStartDb_ = 0.0f;
+        unifiedPreampTargetDb_ = 0.0f;
+        unifiedPreampGain_ = 1.0f;
+        unifiedPreampRampRem_ = 0;
+        unifiedPreampHashValid_ = false;
         personalHearing_.reset();
         hearingTestGen_.stopImmediate();
         radarAudition_.cancel();
@@ -867,6 +1006,7 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
         meters_.limiterGrDb.store(limiter_.lastGainReductionDb(), std::memory_order_relaxed);
         meters_.feedbackTripped.store(limiter_.isFeedbackTripped() ? 1 : 0, std::memory_order_relaxed);
         meters_.hpCalAutoPreampDb.store(0.0f, std::memory_order_relaxed);
+        meters_.flavorAutoPreampDb.store(0.0f, std::memory_order_relaxed);
         meters_.algoLatencySamples.store(limiter_.latencySamples(), std::memory_order_relaxed);
         return;
     }
@@ -1066,9 +1206,10 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
             radar16[sec] = std::max(radar16[sec], static_cast<float>(std::sqrt(audSq / kBlockSize)));
         }
 
-        // Scene Flavor EQ (runs on ALL 6/8 physical speakers!) + Unified Headphone/Manual EQ
+        // Scene Flavor EQ (runs on ALL 6/8 physical speakers!) + Unified Headphone/Manual EQ + Single Post-EQ Preamp
         applyFlavorEq(outCh, nOut, p);
         applyUnifiedEq(outCh, nOut, p, /*homeTheaterOut=*/true);
+        applyUnifiedPostEqPreamp(outCh, nOut, p, /*homeTheaterOut=*/true, HearingTestRouteState::None);
 
         // Hidden 2 ms True-Peak Safety Limiter across ALL 6/8 speaker channels!
         limiter_.process(outCh, nOut, kBlockSize, true, rawInPeak_.data());
@@ -1726,12 +1867,15 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
     leveler_.process(oL, oR, delayedDryL_.data(), delayedDryR_.data(), kBlockSize, p.levelerStrength);
     meters_.levelerGainDb.store(leveler_.lastGainDb(), std::memory_order_relaxed);
 
-    // 5a. Stage B: Scene Flavor / Manual Pro-Q EQ (orthogonal to Headphone AutoEq -> 0.000e+00 when OFF!)
+    // Latch RT hearing-test routing state ONCE per block before Stage B -> Stage A (zero mid-block race!)
+    const HearingTestRouteState htRoute = hearingTestGen_.activeRouteStateRt();
+    const bool auditionPre = (htRoute == HearingTestRouteState::AuditionPreview);
+
+    // 5a. Stage B: Scene Flavor / Manual Pro-Q EQ (pure LTI filtering -> 0.000e+00 when OFF!)
     applyFlavorEq(outCh, std::min(nOut, 2), p);
 
     // Optional built-in AuditionPreview (gentle broadband chord loop) injected BEFORE PersonalHearingEq
-    // so clicking "声音测试" on the "耳朵" page lets you audition PersonalHearingEq, Strength & Balance live!
-    const bool auditionPre = hearingTestGen_.isAuditionPreview();
+    // so clicking "声音测试" on the "听觉" page lets you audition PersonalHearingEq, Strength & Balance live!
     if (auditionPre) {
         hearingTestGen_.processStereo(oL, oR, kBlockSize, !p.bypassAllEffects);
     }
@@ -1749,8 +1893,11 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
         hearingTestGen_.processStereo(oL, oR, kBlockSize, !p.bypassAllEffects);
     }
 
-    // 5d. Stage A: Dedicated Unified Headphone Hardware Calibration EQ (clickless dual-bank!)
+    // 5d. Stage A: Dedicated Unified Headphone Hardware Calibration EQ (pure LTI clickless dual-bank!)
     applyUnifiedEq(outCh, std::min(nOut, 2), p, /*homeTheaterOut=*/false);
+
+    // 5e. Unified Single-Pass Post-EQ Auto-Preamp + User Preamp (10 ms linear dB ramp -> ZERO crossfade double-preamp!)
+    applyUnifiedPostEqPreamp(outCh, std::min(nOut, 2), p, /*homeTheaterOut=*/false, htRoute);
 
     // 6. Hidden Lookahead 4x True-Peak Safety Limiter (-1.0 dBTP) + Raw-Capture 50 ms Feedback Breaker
     //    Feedback breaker monitors raw capture input (`rawInPeak_`) so internal EQ / +12 dB user Preamp

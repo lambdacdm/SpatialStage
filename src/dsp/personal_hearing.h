@@ -160,6 +160,12 @@ enum class HearingTestMode : int {
     AuditionPreview = 5  // Built-in gentle harmonic acoustic loop routed THROUGH PersonalHearingEq for live A/B!
 };
 
+enum class HearingTestRouteState : int {
+    None = 0,
+    AuditionPreview = 1,
+    Clinical = 2
+};
+
 class HearingTestGenerator {
 public:
     void prepare(int sampleRate) noexcept;
@@ -175,6 +181,8 @@ public:
     bool isActive() const noexcept { return active_.load(std::memory_order_relaxed); }
     // RT-only query: pins routing side cleanly throughout 20 ms fadeout (zero mid-fade EQ teleport!).
     bool isAuditionPreview() const noexcept;
+    // RT-only query: pins active stimulus route (None / AuditionPreview / Clinical) until full 20 ms fadeout completes.
+    HearingTestRouteState activeRouteStateRt() const noexcept;
 
     // RT audio thread: smoothly fades program audio out (20 ms) while generating calibrated test stimulus,
     // and smoothly restores program audio (20 ms) once stopped or lease expires. Zero allocations!

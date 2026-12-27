@@ -164,6 +164,13 @@ void DrawVectorIcon(ImDrawList* dl, VectorIcon icon, ImVec2 c, float r, ImU32 co
                         ImVec2(c.x + r * 0.72f, c.y - r * 0.48f), col, th * 1.15f);
             break;
 
+        case VectorIcon::ChevronLeft:
+            dl->AddLine(ImVec2(c.x + r * 0.30f, c.y - r * 0.56f),
+                        ImVec2(c.x - r * 0.36f, c.y), col, th);
+            dl->AddLine(ImVec2(c.x - r * 0.36f, c.y),
+                        ImVec2(c.x + r * 0.30f, c.y + r * 0.56f), col, th);
+            break;
+
         case VectorIcon::ChevronRight:
             dl->AddLine(ImVec2(c.x - r * 0.30f, c.y - r * 0.56f),
                         ImVec2(c.x + r * 0.36f, c.y), col, th);
@@ -470,7 +477,8 @@ bool DolbyHSlider(const char* id, float width, float* v, float vMin, float vMax,
 bool DolbySegmented(const char* id, const char* const* labels, int count, int* selected,
                     float totalWidth, float height, float s,
                     const uint8_t* disabledMask,
-                    const char* const* disabledTips) {
+                    const char* const* disabledTips,
+                    ImU32 accentCol) {
     ImGui::PushID(id);
     ImGui::BeginGroup();
     const ImVec2 p0 = ImGui::GetCursorScreenPos();
@@ -504,8 +512,8 @@ bool DolbySegmented(const char* id, const char* const* labels, int count, int* s
         const ImVec2 a(p0.x + i * segW + pad, p0.y + pad);
         const ImVec2 b(p0.x + (i + 1) * segW - pad, p0.y + height - pad);
         if (sel) {
-            dl->AddRectFilled(a, b, ApplyStyleAlpha(dis ? IM_COL32(130, 144, 168, 36) : IM_COL32(38, 216, 246, 48)), r - 1.5f);
-            dl->AddRect(a, b, ApplyStyleAlpha(dis ? IM_COL32(130, 144, 168, 120) : IM_COL32(38, 216, 246, 185)), r - 1.5f, 0, 1.25f);
+            dl->AddRectFilled(a, b, ApplyStyleAlpha(dis ? IM_COL32(130, 144, 168, 36) : ((accentCol & 0x00FFFFFFu) | (48u << 24))), r - 1.5f);
+            dl->AddRect(a, b, ApplyStyleAlpha(dis ? IM_COL32(130, 144, 168, 120) : ((accentCol & 0x00FFFFFFu) | (185u << 24))), r - 1.5f, 0, 1.25f);
         } else if (segDis && !dis) {
             dl->AddRectFilled(a, b, ApplyStyleAlpha(IM_COL32(8, 11, 18, 85)), r - 1.5f);
         } else if (hov) {
@@ -610,7 +618,9 @@ bool DolbyNumberCapsule(const char* id, const char* label, const char* unit,
     ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, ImVec4(0, 0, 0, 0));
     ImGui::PushStyleColor(ImGuiCol_FrameBgActive, ImVec4(0, 0, 0, 0));
     ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.96f, 0.98f, 1.0f, 1.0f));
-    ImGui::PushStyleColor(ImGuiCol_TextSelectedBg, ImVec4(0.15f, 0.85f, 0.96f, 0.35f));
+    ImVec4 selBg = ImGui::ColorConvertU32ToFloat4(accentCol);
+    selBg.w = 0.35f;
+    ImGui::PushStyleColor(ImGuiCol_TextSelectedBg, selBg);
     const float padV = std::max(1.0f, (boxH - ImGui::GetTextLineHeight()) * 0.5f);
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(std::round(8.0f * s), padV));
     ImGui::SetNextItemWidth(boxW);
@@ -711,7 +721,7 @@ bool DolbyNumberCapsule(const char* id, const char* label, const char* unit,
     return changed;
 }
 
-bool DolbyOutlineButton(const char* label, ImVec2 size, float s, bool highlighted) {
+bool DolbyOutlineButton(const char* label, ImVec2 size, float s, bool highlighted, ImU32 accentCol) {
     const char* hashPos = std::strstr(label, "##");
     const ImVec2 dispTs = hashPos ? ImGui::CalcTextSize(label, hashPos) : ImGui::CalcTextSize(label);
     const float w = (size.x > 0.0f) ? size.x : (dispTs.x + std::round(28.0f * s));
@@ -725,16 +735,17 @@ bool DolbyOutlineButton(const char* label, ImVec2 size, float s, bool highlighte
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 p1(p0.x + w, p0.y + h);
     const float r = std::round(7.0f * s);
-    const ImU32 bg = act ? IM_COL32(38, 216, 246, 55)
-                         : ((highlighted && !dis) ? IM_COL32(38, 216, 246, hov ? 48 : 30)
+    const ImU32 accentBright = (accentCol == kColCyan) ? kColCyanBright : accentCol;
+    const ImU32 bg = act ? ((accentCol & 0x00FFFFFFu) | (55u << 24))
+                         : ((highlighted && !dis) ? ((accentCol & 0x00FFFFFFu) | ((hov ? 48u : 30u) << 24))
                                                   : (hov ? IM_COL32(255, 255, 255, 22) : IM_COL32(255, 255, 255, 10)));
-    const ImU32 bd = (highlighted && !dis) ? IM_COL32(38, 216, 246, 195)
+    const ImU32 bd = (highlighted && !dis) ? ((accentCol & 0x00FFFFFFu) | (195u << 24))
                                            : (hov ? IM_COL32(200, 214, 236, 155) : IM_COL32(130, 146, 174, 115));
     dl->AddRectFilled(p0, p1, ApplyStyleAlpha(bg), r);
     dl->AddRect(p0, p1, ApplyStyleAlpha(bd), r, 0, 1.15f);
 
     dl->AddText(ImVec2(p0.x + (w - dispTs.x) * 0.5f, p0.y + (h - dispTs.y) * 0.5f),
-                ApplyStyleAlpha((highlighted && !dis) ? kColCyanBright : kColTextPrimary),
+                ApplyStyleAlpha((highlighted && !dis) ? accentBright : kColTextPrimary),
                 label, hashPos ? hashPos : nullptr);
     return clicked;
 }
@@ -833,6 +844,13 @@ bool DolbyHeadphonePill(const char* id, const char* text, int state, float maxWi
         icCol = kColAmber;
         txtCol = IM_COL32(236, 224, 196, 245);
         chevCol = kColAmber;
+    } else if (state == 3) {
+        bg = IM_COL32(255, 255, 255, hov ? 18 : 9);
+        bd = IM_COL32(130, 146, 174, hov ? 165 : 115);
+        icCol = kColTextMuted;
+        txtCol = kColTextSecondary;
+        chevCol = kColTextMuted;
+        bdThickness = 1.15f;
     }
 
     dl->AddRectFilled(p0, p1, ApplyStyleAlpha(bg), r);
@@ -1132,7 +1150,8 @@ bool DolbyInlineFloatBox(const char* id, const char* label, const char* unit,
                          float wheelStep, float wheelMul, float boxW,
                          char* buf, size_t bufSize, int resetEpoch,
                          ImFont* monoFont, float s,
-                         bool* outIsActive, float* outTotalWidth) {
+                         bool* outIsActive, float* outTotalWidth,
+                         ImU32 accentCol) {
     ImGui::PushID(id);
     const bool dis = IsDisabledStyle();
     const float rowH = std::round(34.0f * s);
@@ -1163,18 +1182,19 @@ bool DolbyInlineFloatBox(const char* id, const char* label, const char* unit,
     const bool lblHov = !dis && winHov && (lblTs.x > 0.0f) && ImGui::IsMouseHoveringRect(lblP0, lblP1);
 
     ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImU32 accentBright = (accentCol == kColCyan) ? kColCyanBright : accentCol;
     if (wasActive) {
         dl->AddRectFilled(ImVec2(boxP0.x - std::round(1.5f * s), boxP0.y - std::round(1.5f * s)),
                           ImVec2(boxP1.x + std::round(1.5f * s), boxP1.y + std::round(1.5f * s)),
-                          IM_COL32(38, 216, 246, 38), std::round(6.5f * s));
+                          (accentCol & 0x00FFFFFFu) | (38u << 24), std::round(6.5f * s));
     }
     dl->AddRectFilled(boxP0, boxP1, ApplyStyleAlpha(IM_COL32(8, 12, 22, 244)), std::round(6.0f * s));
-    const ImU32 boxBd = wasActive ? kColCyanBright
-                                  : (boxHov ? IM_COL32(38, 216, 246, 200) : IM_COL32(130, 156, 194, 130));
+    const ImU32 boxBd = wasActive ? accentBright
+                                  : (boxHov ? ((accentCol & 0x00FFFFFFu) | (200u << 24)) : IM_COL32(130, 156, 194, 130));
     dl->AddRect(boxP0, boxP1, ApplyStyleAlpha(boxBd), std::round(6.0f * s), 0, wasActive ? 1.5f : 1.05f);
     dl->AddLine(ImVec2(boxP0.x + std::round(5.0f * s), boxP1.y - 1.0f),
                 ImVec2(boxP1.x - std::round(5.0f * s), boxP1.y - 1.0f),
-                ApplyStyleAlpha(wasActive ? kColCyanBright : IM_COL32(38, 216, 246, 145)),
+                ApplyStyleAlpha(wasActive ? accentBright : ((accentCol & 0x00FFFFFFu) | (145u << 24))),
                 std::max(1.1f, 1.3f * s));
 
     if (lblTs.x > 0.0f) {
@@ -1195,7 +1215,9 @@ bool DolbyInlineFloatBox(const char* id, const char* label, const char* unit,
     ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, ImVec4(0, 0, 0, 0));
     ImGui::PushStyleColor(ImGuiCol_FrameBgActive, ImVec4(0, 0, 0, 0));
     ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.96f, 0.98f, 1.0f, 1.0f));
-    ImGui::PushStyleColor(ImGuiCol_TextSelectedBg, ImVec4(0.15f, 0.85f, 0.96f, 0.35f));
+    ImVec4 selBg = ImGui::ColorConvertU32ToFloat4(accentCol);
+    selBg.w = 0.35f;
+    ImGui::PushStyleColor(ImGuiCol_TextSelectedBg, selBg);
     const float padV = std::max(1.0f, (boxH - ImGui::GetTextLineHeight()) * 0.5f);
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(std::round(5.0f * s), padV));
     ImGui::SetNextItemWidth(boxW);

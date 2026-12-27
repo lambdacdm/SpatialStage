@@ -353,9 +353,11 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
     const bool cliMinimized = (lpCmdLine && wcsstr(lpCmdLine, L"--minimized") != nullptr);
     const bool cliSmokeTest = (lpCmdLine && wcsstr(lpCmdLine, L"--smoke-test") != nullptr);
     const bool cliMinSize   = cliSmokeTest && (lpCmdLine && wcsstr(lpCmdLine, L"--min-size") != nullptr);
+    const bool cliBigSize   = cliSmokeTest && (lpCmdLine && wcsstr(lpCmdLine, L"--big-size") != nullptr);
     const bool cliSmokeOpenPopup = cliSmokeTest && (lpCmdLine && wcsstr(lpCmdLine, L"--smoke-open-hp-popup") != nullptr);
     const bool cliSmokeGreen     = cliSmokeTest && (lpCmdLine && wcsstr(lpCmdLine, L"--smoke-green") != nullptr);
     const bool cliSmokeStageAdv  = cliSmokeTest && (lpCmdLine && wcsstr(lpCmdLine, L"--smoke-stage-adv") != nullptr);
+    const bool cliSmokeEqOff     = cliSmokeTest && (lpCmdLine && wcsstr(lpCmdLine, L"--smoke-eq-off") != nullptr);
     if (cliSmokeTest) {
         // Hard process-wide isolation: smoke tests NEVER read/write real user config.ini or HKCU Run!
         spatial::ConfigStore::setSmokeTestMode(true);
@@ -365,6 +367,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
     int cliEqTab = -1;
     int cliCalTab = -1;
     int cliSmokeEarWizard = -1;
+    int cliSmokeEqPreset = -1;
     std::wstring cliSmokeShot;
     std::string cliSmokeHp;
     if (lpCmdLine) {
@@ -383,6 +386,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
         if (cliSmokeTest) {
             if (const wchar_t* p = wcsstr(lpCmdLine, L"--smoke-ear-wizard=")) {
                 cliSmokeEarWizard = std::clamp(_wtoi(p + 19), 0, 5);
+            }
+            if (const wchar_t* p = wcsstr(lpCmdLine, L"--smoke-eq-preset=")) {
+                cliSmokeEqPreset = std::clamp(_wtoi(p + 18), 0, static_cast<int>(spatial::EqPresetId::Count) - 1);
             }
             if (const wchar_t* p = wcsstr(lpCmdLine, L"--smoke-shot=")) {
                 const wchar_t* s = p + 13;
@@ -436,9 +442,11 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
     const int waW = std::max(800, static_cast<int>(wa.right - wa.left));
     const int waH = std::max(600, static_cast<int>(wa.bottom - wa.top));
     const int initW = cliMinSize ? static_cast<int>(std::round(1020.0f * g_currentDpiScale))
-                                 : std::min(static_cast<int>(std::round(1320.0f * g_currentDpiScale)), waW - 24);
+                                 : (cliBigSize ? std::min(static_cast<int>(std::round(1600.0f * g_currentDpiScale)), waW - 24)
+                                               : std::min(static_cast<int>(std::round(1320.0f * g_currentDpiScale)), waW - 24));
     const int initH = cliMinSize ? static_cast<int>(std::round(670.0f * g_currentDpiScale))
-                                 : std::min(static_cast<int>(std::round(840.0f * g_currentDpiScale)), waH - 24);
+                                 : (cliBigSize ? std::min(static_cast<int>(std::round(980.0f * g_currentDpiScale)), waH - 24)
+                                               : std::min(static_cast<int>(std::round(840.0f * g_currentDpiScale)), waH - 24));
 
     HWND hwnd = CreateWindowExW(0, kMainWindowClass, L"SpatialStage — 实时空间环绕声",
                                 WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT,
@@ -552,6 +560,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
         }
     }
     if (cliSmokeTest && !cliSmokeHp.empty()) app->smokeSelectHeadphoneByQuery(cliSmokeHp);
+    if (cliSmokeTest && cliSmokeEqPreset >= 0) {
+        app->smokeApplyEqPreset(static_cast<spatial::EqPresetId>(cliSmokeEqPreset));
+    }
+    if (cliSmokeEqOff) app->smokeSetEqMasterOff();
     if (cliSmokeOpenPopup) app->smokeRequestOpenHpPopup();
     if (cliSmokeStageAdv) app->smokeOpenSoundstageAdv();
     if (cliSmokeTest && cliSmokeEarWizard >= 0) app->smokeOpenEarWizard(cliSmokeEarWizard);

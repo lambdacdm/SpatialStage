@@ -147,26 +147,6 @@ bool SpatialStageApp::openPinnaWavFileDialog() {
     config_.params.pinnaProfileId = static_cast<int>(PinnaProfileId::CustomWav);
     rebuildActivePinnaSlot(false);
     pushParamsAndSave(true);
-
-    char msg[192];
-    if (res.isSofaFile) {
-        const double rawMs = (res.origSampleRate > 0)
-            ? (static_cast<double>(res.origFrames) * 1000.0 / static_cast<double>(res.origSampleRate))
-            : static_cast<double>(earUi_.pinnaMetrics.origDurationMs);
-        const char* kind = res.supports3OA ? "3D 全景声 SOFA" : (res.isDryHrir ? "离散 7.1 SOFA" : "房间 BRIR SOFA");
-        if (rawMs < 10.0) {
-            std::snprintf(msg, sizeof(msg), "已加载 %s（%s · %d Hz · %.1f ms）",
-                          res.displayName.c_str(), kind, res.origSampleRate, rawMs);
-        } else {
-            std::snprintf(msg, sizeof(msg), "已加载 %s（%s · %d Hz · %.0f ms）",
-                          res.displayName.c_str(), kind, res.origSampleRate, rawMs);
-        }
-    } else {
-        std::snprintf(msg, sizeof(msg), "已加载 %s（%dch WAV · %.0f ms）",
-                      res.displayName.c_str(), res.origChannels,
-                      earUi_.pinnaMetrics.origDurationMs);
-    }
-    setEarToast(msg, kColGreen);
     return true;
 }
 
@@ -218,7 +198,6 @@ void SpatialStageApp::renderEarCalibrationSubPage(float width, float height, flo
             ++p.personalHearingEpoch;
             rebuildActivePinnaSlot(false);
             pushParamsAndSave(true);
-            setEarToast("已还原默认参数", kColCyan);
         }
         if (earAtDefault) ImGui::EndDisabled();
         ImGui::PopFont();
@@ -1244,6 +1223,8 @@ void SpatialStageApp::renderEarCalibrationSubPage(float width, float height, flo
         const float rightMsgAvailW = (rightW - rp) - erEndX;
         const bool impulciferConflict =
             (curPinna == static_cast<int>(PinnaProfileId::CustomWav)) &&
+            !config_.params.eqMasterBypass &&
+            isHeadphoneBound() &&
             config_.params.hpCalEqEnabled &&
             !earUi_.pinnaMetrics.isDryHrir &&
             !earUi_.pinnaMetrics.isSofaFile;

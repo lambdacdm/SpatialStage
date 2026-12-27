@@ -70,6 +70,7 @@ struct SceneProfile {
     bool eqEnabled = false;
 
     // v1.3 Orthogonal Stage-B Scene Flavor / Manual Pro-Q EQ (remembered per scene; NEVER clobbers Headphone AutoEq!)
+    bool eqMasterBypass = false;
     bool flavorEqEnabled = false;
     EqPresetId flavorPresetId = EqPresetId::None;
     bool flavorManualModified = false;

@@ -174,6 +174,7 @@ struct SpatialParams {
 
     // Orthogonal Stage-B Scene Flavor / Manual Pro-Q EQ (default OFF -> 0.000e+00 bit-exact legacy parity!)
     // Runs on BOTH Headphones and Home Theater speakers; never clobbers Headphone AutoEq (hpCalEq)!
+    bool eqMasterBypass = false;         // Unified EQ master bypass (gates BOTH hpCalEq & flavorEq; default false -> 100% test parity)
     bool flavorEqEnabled = false;
     int flavorPeqCount = 0;
     float flavorUserPreampDb = 0.0f;     // [-12.0, +12.0]

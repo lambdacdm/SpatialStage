@@ -73,6 +73,8 @@ public:
     void setEqSubTab(int tab) noexcept { eqSubTab_ = std::clamp(tab, 0, static_cast<int>(EqSubTab::Count) - 1); }
     void smokeSelectHeadphoneByQuery(std::string_view query);
     void smokeRequestOpenHpPopup() noexcept { if (smokeTestMode_) hpUi_.smokeOpenPopupOnce = true; }
+    void smokeApplyEqPreset(EqPresetId id) { if (smokeTestMode_) applySceneFlavorPreset(id, false, false); }
+    void smokeSetEqMasterOff() { if (smokeTestMode_) setEqMasterOn(false); }
     void smokeOpenSoundstageAdv() noexcept {
         if (smokeTestMode_) {
             activePage_ = AppPage::Soundstage;
@@ -165,8 +167,14 @@ private:
     void seedStarterTenBandEq(bool resetPreamp, bool saveToDisk);
     bool applyCustomHpCalText(std::string_view text, const std::string& label, bool asHeadphonePreset = true);
     bool openHpCalFileDialog(bool asHeadphonePreset = true);
+    bool isHeadphoneBound() const noexcept;
+    bool isEqMasterOn() const noexcept;
+    void setEqMasterOn(bool on);
+    void clearHeadphoneSelection(bool saveToDisk = true);
     void getCachedHpCalPreampBreakdown(double sampleRate, float& outAutoLoudDb, float& outTotalPreDb) noexcept;
     void getCachedFlavorPreampBreakdown(double sampleRate, float& outAutoLoudDb, float& outTotalPreDb) noexcept;
+    void getCachedCombinedEqPreampBreakdown(double sampleRate, bool includeFlavor, bool includeHp,
+                                            float& outAutoLoudDb, float& outTotalPreDb) noexcept;
     const std::vector<AutoEqCatalogItem>& resolveRecentHeadphones();
     float calcSoundstageHeadphoneClusterWidth(float maxPillW, float btnH, bool& outVisible, std::string& outLabel,
                                               int& outState, bool& outHasDetail) const;

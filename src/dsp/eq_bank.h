@@ -30,11 +30,13 @@ public:
     // Preserves authentic AutoEq Q without clamping HF driver-dip fills; applies Music-Weighted
     // BS.1770-4 Equal-Loudness Compensation + soft peak-headroom guard + user hpCalUserPreampDb.
     float updateFromHpCalParams(const SpatialParams& params) noexcept;
-    float updateFromHpCalParams(const SpatialParams& params, bool effectiveEnabled, bool snapPreamp = false) noexcept;
+    float updateFromHpCalParams(const SpatialParams& params, bool effectiveEnabled, bool snapPreamp = false,
+                                bool useExternalPreamp = false, float externalPreampDb = 0.0f) noexcept;
 
     // Fixed 1:1 16-slot clickless PEQ updater shared by both Headphone Calibration & Scene Flavor EQ!
     float updateFromPeqSlots(const PeqBandSpec* bands, int count, float strength,
-                             float userPreampDb, bool effectiveEnabled, bool snapPreamp = false) noexcept;
+                             float userPreampDb, bool effectiveEnabled, bool snapPreamp = false,
+                             bool useExternalPreamp = false, float externalPreampDb = 0.0f) noexcept;
 
     // Process stereo or multichannel buffers in-place (zero RT allocations).
     void process(float* const* chBufs, int numCh, int numSamples) noexcept;
@@ -52,6 +54,12 @@ public:
     static void computePeqSlotsPreampBreakdown(const PeqBandSpec* bands, int count,
                                                float strength, float userPreampDb, double sampleRate,
                                                float& outAutoLoudnessDb, float& outTotalPreampDb) noexcept;
+    // Unified single-pass equal-loudness + net-peak preamp across two cascaded PEQ banks (0 RT heap allocs, small stack).
+    // Canonical order: bandsA (Flavor) then bandsB (Headphone) — shared 1:1 between RT DSP and UI!
+    static void computeCombinedPeqPreampBreakdown(const PeqBandSpec* bandsA, int countA, float strengthA,
+                                                  const PeqBandSpec* bandsB, int countB, float strengthB,
+                                                  float userPreampDb, double sampleRate,
+                                                  float& outAutoLoudnessDb, float& outTotalPreampDb) noexcept;
 
     float lastAutoBasePreampDb() const noexcept { return autoBasePreampDb_; }
     float lastTotalPreampDb() const noexcept { return autoPreampDb_; }
@@ -86,6 +94,14 @@ private:
         void reset() noexcept { ic1eq = ic2eq = 0.0; }
     };
 
+    struct SvfMagEval {
+        double g = 0.0;
+        double k = 1.0;
+        double tM0 = 1.0, tM1 = 0.0, tM2 = 0.0;
+        float freqHz = 1000.0f;
+        bool active = false;
+    };
+
     struct LoudnessGrid {
         std::array<double, kLoudnessGridPoints> tanHalf{};
         std::array<double, kLoudnessGridPoints> weights{};
@@ -93,13 +109,21 @@ private:
 
     static LoudnessGrid buildLoudnessGrid(double sampleRate) noexcept;
     static const LoudnessGrid* getLoudnessGrid(double sampleRate, LoudnessGrid& stackFallback) noexcept;
+    static const LoudnessGrid* getCachedStdLoudnessGrid(double sampleRate) noexcept;
     static void makeSvfStatic(SvfCoeffs& c, int type, float freqHz, float gainDb, float q,
                               double sampleRate, bool snap) noexcept;
+    static void makeSvfMagEvalStatic(SvfMagEval& c, int type, float freqHz, float gainDb, float q,
+                                     double sampleRate) noexcept;
     static double evalSectionsMagSqAtTanHalf(const SvfCoeffs* sections, int numSections,
+                                             double tanHalf) noexcept;
+    static double evalMagEvalsMagSqAtTanHalf(const SvfMagEval* sections, int numSections,
                                              double tanHalf) noexcept;
     static void evalHpCalLoudnessPreamp(const SvfCoeffs* sections, int numSections, bool anyActive,
                                         double sampleRate, float userPreampDb,
                                         float& outBaseDb, float& outTotalDb) noexcept;
+    static void evalMagEvalsLoudnessPreamp(const SvfMagEval* sections, int numSections, bool anyActive,
+                                           double sampleRate, float userPreampDb,
+                                           float& outBaseDb, float& outTotalDb) noexcept;
 
     void makeSvf(SvfCoeffs& c, int type, float freqHz, float gainDb, float q, bool snap) const noexcept;
     void makeSvfUnityTarget(SvfCoeffs& c, bool snap) const noexcept;

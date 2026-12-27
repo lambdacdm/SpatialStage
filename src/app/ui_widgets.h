@@ -31,6 +31,7 @@ enum class VectorIcon {
     Gamepad,
     Sliders,
     Check,
+    ChevronLeft,
     ChevronRight,
     ChevronDown,
     ChevronUp,
@@ -69,7 +70,8 @@ bool DolbyHSlider(const char* id, float width, float* v, float vMin, float vMax,
 bool DolbySegmented(const char* id, const char* const* labels, int count, int* selected,
                     float totalWidth, float height, float s,
                     const uint8_t* disabledMask = nullptr,
-                    const char* const* disabledTips = nullptr);
+                    const char* const* disabledTips = nullptr,
+                    ImU32 accentCol = kColCyan);
 
 // Custom styled radio row for modals (replaces raw ImGui RadioButton)
 bool DolbyRadioRow(const char* id, const char* primaryText, const char* tagText,
@@ -83,7 +85,8 @@ bool DolbyNumberCapsule(const char* id, const char* label, const char* unit,
                         bool* outHoveredOrActive = nullptr, float* outWidth = nullptr);
 
 // Clean minimalist outline button (matches Dolby Access "默认" button)
-bool DolbyOutlineButton(const char* label, ImVec2 size, float s, bool highlighted = false);
+bool DolbyOutlineButton(const char* label, ImVec2 size, float s, bool highlighted = false,
+                        ImU32 accentCol = kColCyan);
 
 // Compact vector-icon outline button (e.g. 34x34 dp "详细调节" next to Soundstage headphone pill)
 bool DolbyIconButton(const char* id, VectorIcon icon, ImVec2 size, float s, bool highlighted = false);
@@ -92,7 +95,7 @@ bool DolbyIconButton(const char* id, VectorIcon icon, ImVec2 size, float s, bool
 float CalcDolbyHeadphonePillWidth(const char* text, float maxWidth, float s);
 
 // Soundstage quick headphone selector pill (vector Headphones + truncated model + ChevronDown; ZERO emoji tofu!)
-// state: 0 = Off/Unselected, 1 = Active (cyan glow), 2 = Paused/Bypassed (dimmed amber dot)
+// state: 0 = Off/Unselected, 1 = Active (cyan glow), 2 = Paused/Spatial-only (amber), 3 = Bypassed/Muted (slate)
 bool DolbyHeadphonePill(const char* id, const char* text, int state, float maxWidth, float height, float s,
                         float* outActualWidth = nullptr, bool chevronUp = false, bool fillFullWidth = false);
 
@@ -120,7 +123,8 @@ bool DolbyInlineFloatBox(const char* id, const char* label, const char* unit,
                          float wheelStep, float wheelMul, float boxW,
                          char* buf, size_t bufSize, int resetEpoch,
                          ImFont* monoFont, float s,
-                         bool* outIsActive = nullptr, float* outTotalWidth = nullptr);
+                         bool* outIsActive = nullptr, float* outTotalWidth = nullptr,
+                         ImU32 accentCol = kColCyan);
 
 // Dolby Access-inspired rectangular EQ Preset Tile with authentic live mini frequency-curve preview!
 //  - `curveDb[curvePts]` in [-6..+6 dB] renders a delicate luminous vector EQ silhouette above the centered label

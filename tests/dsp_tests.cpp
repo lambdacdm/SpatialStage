@@ -5756,6 +5756,176 @@ end
     }
 }
 
+static void testV16UnifiedEqMasterAndCombinedPreamp() {
+    std::printf("\n=== Test 29: Unified EQ Master Bypass, Joint Auto-Preamp & Clinical Test Isolation ===\n");
+
+    // 1. computeCombinedPeqPreampBreakdown: 0-ULP single-bank parity + exact joint cancellation
+    {
+        PeqBandSpec flv[2] = {
+            { true, 0, 1000.0f, +6.0f, 1.41f },
+            { true, 1,  100.0f, +3.0f, 0.71f }
+        };
+        PeqBandSpec hp[2] = {
+            { true, 0, 1000.0f, -6.0f, 1.41f },
+            { true, 1,  100.0f, -3.0f, 0.71f }
+        };
+        float aFlvOnly = 0.0f, tFlvOnly = 0.0f, aFlvComb = 0.0f, tFlvComb = 0.0f;
+        EqBank::computePeqSlotsPreampBreakdown(flv, 2, 1.0f, +1.5f, 48000.0, aFlvOnly, tFlvOnly);
+        EqBank::computeCombinedPeqPreampBreakdown(flv, 2, 1.0f, nullptr, 0, 0.0f, +1.5f, 48000.0, aFlvComb, tFlvComb);
+
+        float aHpOnly = 0.0f, tHpOnly = 0.0f, aHpComb = 0.0f, tHpComb = 0.0f;
+        EqBank::computePeqSlotsPreampBreakdown(hp, 2, 1.0f, -2.0f, 48000.0, aHpOnly, tHpOnly);
+        EqBank::computeCombinedPeqPreampBreakdown(nullptr, 0, 0.0f, hp, 2, 1.0f, -2.0f, 48000.0, aHpComb, tHpComb);
+
+        float aJoint = 0.0f, tJoint = 0.0f;
+        EqBank::computeCombinedPeqPreampBreakdown(flv, 2, 1.0f, hp, 2, 1.0f, 0.0f, 48000.0, aJoint, tJoint);
+
+        CHECK(aFlvOnly == aFlvComb && tFlvOnly == tFlvComb &&
+              aHpOnly == aHpComb && tHpOnly == tHpComb &&
+              std::abs(aJoint) < 0.05f && std::abs(tJoint) < 0.05f,
+              "Combined Auto-Preamp 0-ULP parity & joint cancellation: flv(%.4f vs %.4f) hp(%.4f vs %.4f) joint=%.4fdB",
+              aFlvOnly, aFlvComb, aHpOnly, aHpComb, aJoint);
+    }
+
+    // 2. eqMasterBypass=true -> exact 0.000e+00 bypass of BOTH hpCalEq & flavorEq, 0 RT allocs
+    {
+        SpatialEngine engByp, engDry;
+        engByp.prepare(48000);
+        engDry.prepare(48000);
+
+        SpatialParams pDry{};
+        pDry.spatialEnabled = false;
+        pDry.flavorEqEnabled = false;
+        pDry.hpCalEqEnabled = false;
+        pDry.eqMasterBypass = false;
+        engDry.publishParams(pDry);
+
+        SpatialParams pByp = pDry;
+        pByp.eqMasterBypass = true;
+        pByp.flavorEqEnabled = true;
+        pByp.flavorPeqCount = 1;
+        pByp.flavorPeq[0] = { true, 0, 250.0f, +6.0f, 1.2f };
+        pByp.flavorUserPreampDb = +3.5f;
+        pByp.hpCalEqEnabled = true;
+        pByp.hpCalPeqCount = 1;
+        pByp.hpCalPeq[0] = { true, 0, 1000.0f, +6.0f, 1.41f };
+        engByp.publishParams(pByp);
+
+        std::array<float, 256> iL{}, iR{}, oLB{}, oRB{}, oLD{}, oRD{};
+        g_rtAllocCount = 0;
+        g_forbidRtAlloc = true;
+        float maxDiff = 0.0f;
+        for (int b = 0; b < 24; ++b) {
+            for (int i = 0; i < 256; ++i) {
+                const float t = static_cast<float>(b * 256 + i) / 48000.0f;
+                const float s = 0.25f * std::sin(2.0f * kPi * 1000.0f * t) + 0.15f * std::sin(2.0f * kPi * 250.0f * t);
+                iL[static_cast<size_t>(i)] = s;
+                iR[static_cast<size_t>(i)] = s;
+            }
+            engByp.processStereoBlock(iL.data(), iR.data(), oLB.data(), oRB.data());
+            engDry.processStereoBlock(iL.data(), iR.data(), oLD.data(), oRD.data());
+            if (b >= 8) {
+                for (int i = 0; i < 256; ++i) {
+                    maxDiff = std::max(maxDiff, std::abs(oLB[static_cast<size_t>(i)] - oLD[static_cast<size_t>(i)]));
+                    maxDiff = std::max(maxDiff, std::abs(oRB[static_cast<size_t>(i)] - oRD[static_cast<size_t>(i)]));
+                }
+            }
+        }
+        g_forbidRtAlloc = false;
+        const int rtAllocs = g_rtAllocCount;
+        CHECK(maxDiff == 0.0f && rtAllocs == 0,
+              "eqMasterBypass=true bit-exact dual-layer bypass: maxDiff=%.3e rtAllocs=%d", maxDiff, rtAllocs);
+    }
+
+    // 3. Zero double-preamp spike & 0 RT allocs across HP+Flavor -> Flavor -> Master OFF -> ON transitions
+    {
+        SpatialEngine eng;
+        eng.prepare(48000);
+        SpatialParams p{};
+        p.spatialEnabled = false;
+        p.flavorEqEnabled = true;
+        p.flavorPeqCount = 1;
+        p.flavorPeq[0] = { true, 0, 1000.0f, +6.0f, 1.41f };
+        p.hpCalEqEnabled = true;
+        p.hpCalPeqCount = 1;
+        p.hpCalPeq[0] = { true, 0, 1000.0f, +6.0f, 1.41f };
+        p.eqMasterBypass = false;
+        eng.publishParams(p);
+
+        std::array<float, 256> iL{}, iR{}, oL{}, oR{};
+        auto runBlk = [&](int b) {
+            for (int i = 0; i < 256; ++i) {
+                const float t = static_cast<float>(b * 256 + i) / 48000.0f;
+                const float s = 0.20f * std::sin(2.0f * kPi * 1000.0f * t);
+                iL[static_cast<size_t>(i)] = s;
+                iR[static_cast<size_t>(i)] = s;
+            }
+            eng.processStereoBlock(iL.data(), iR.data(), oL.data(), oR.data());
+        };
+        for (int b = 0; b < 20; ++b) runBlk(b);
+
+        g_rtAllocCount = 0;
+        g_forbidRtAlloc = true;
+        float maxPeak = 0.0f;
+        bool allFinite = true;
+        for (int b = 20; b < 50; ++b) {
+            if (b == 20) { p.hpCalEqEnabled = false; eng.publishParams(p); }
+            if (b == 30) { p.eqMasterBypass = true;  eng.publishParams(p); }
+            if (b == 40) { p.eqMasterBypass = false; p.hpCalEqEnabled = true; eng.publishParams(p); }
+            runBlk(b);
+            for (float v : oL) {
+                if (!std::isfinite(v)) allFinite = false;
+                maxPeak = std::max(maxPeak, std::abs(v));
+            }
+        }
+        g_forbidRtAlloc = false;
+        const int rtAllocs = g_rtAllocCount;
+        CHECK(allFinite && rtAllocs == 0 && maxPeak < 0.45f,
+              "Unified post-EQ preamp transitions (0 spike, 0 RT alloc): peak=%.3f (<0.45) finite=%d allocs=%d",
+              maxPeak, allFinite ? 1 : 0, rtAllocs);
+    }
+
+    // 4. Clinical Hearing Test isolation from flavorEq & flavorUserPreampDb (including 20 ms fadeout after stopImmediate!)
+    {
+        SpatialEngine engFlav, engRef;
+        engFlav.prepare(48000);
+        engRef.prepare(48000);
+
+        SpatialParams pRef{};
+        pRef.spatialEnabled = false;
+        pRef.flavorEqEnabled = false;
+        pRef.hpCalEqEnabled = false;
+        engRef.publishParams(pRef);
+
+        SpatialParams pFlav = pRef;
+        pFlav.flavorEqEnabled = true;
+        pFlav.flavorPeqCount = 1;
+        pFlav.flavorPeq[0] = { true, 0, 1000.0f, +9.0f, 1.4f };
+        pFlav.flavorUserPreampDb = +6.0f;
+        engFlav.publishParams(pFlav);
+
+        std::array<float, 256> z{}, oLF{}, oRF{}, oLR{}, oRR{};
+        float maxDiff = 0.0f;
+        for (int b = 0; b < 20; ++b) {
+            if (b < 12) {
+                engFlav.hearingTestMut().keepAlive(HearingTestMode::ReferenceNoise, 3, 1000.0f, -19.0f, 0.0f);
+                engRef.hearingTestMut().keepAlive(HearingTestMode::ReferenceNoise, 3, 1000.0f, -19.0f, 0.0f);
+            } else if (b == 12) {
+                engFlav.hearingTestMut().stopImmediate();
+                engRef.hearingTestMut().stopImmediate();
+            }
+            engFlav.processStereoBlock(z.data(), z.data(), oLF.data(), oRF.data());
+            engRef.processStereoBlock(z.data(), z.data(), oLR.data(), oRR.data());
+            for (int i = 0; i < 256; ++i) {
+                maxDiff = std::max(maxDiff, std::abs(oLF[static_cast<size_t>(i)] - oLR[static_cast<size_t>(i)]));
+                maxDiff = std::max(maxDiff, std::abs(oRF[static_cast<size_t>(i)] - oRR[static_cast<size_t>(i)]));
+            }
+        }
+        CHECK(maxDiff == 0.0f,
+              "Clinical Hearing Test & 20ms fadeout bit-exact isolation from flavorEq/Preamp: maxDiff=%.3e", maxDiff);
+    }
+}
+
 int main() {
     testShAccuracy();
     testStftLatencyAndCola();
@@ -5785,6 +5955,7 @@ int main() {
     testV13ThreeLayerEqPersonalHearingAndDiscretePinna();
     testV14NativeSofaImportAndHardening();
     testV15Phase2Sofa3OAMagLSAndRoom();
+    testV16UnifiedEqMasterAndCombinedPreamp();
 
     std::printf("\n============================================\n");
     std::printf("Phase 1+P0+Workshop+AutoEq+SOFA DSP Objective Tests: %s (failures=%d)\n",

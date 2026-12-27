@@ -818,11 +818,10 @@ void SpatialStageApp::renderHearingTestWizardModal() {
                 config_.hearingProfile.centerBalanceDb = earUi_.draftCenterBal;
                 config_.hearingProfile.boundHpKey = config_.hpCalSelectedKey;
                 config_.hearingProfile.boundHpName = config_.hpCalSelectedName;
-                config_.hearingProfile.boundHpWasEnabled = config_.params.hpCalEqEnabled;
+                config_.hearingProfile.boundHpWasEnabled = config_.params.hpCalEqEnabled && !config_.params.eqMasterBypass;
                 config_.hearingProfile.boundPhysicalId = uiSnap_.activePhysicalId;
                 recomputePersonalHearingFromProfile(true, true);
                 abortHearingTest();
-                setEarToast("已保存你的专属左右耳补偿曲线", kColGreen);
                 ImGui::CloseCurrentPopup();
             }
             if (!isValid) ImGui::EndDisabled();

@@ -114,6 +114,35 @@ struct EqPreampCacheKey {
     }
 };
 
+struct EqCombinedPreampCacheKey {
+    bool includeFlavor = false;
+    bool includeHp = false;
+    EqBankCurveKey flavorBank{};
+    EqBankCurveKey hpBank{};
+    uint32_t userPreBits = 0;
+
+    static EqCombinedPreampCacheKey make(const SpatialParams& p, double fs,
+                                         bool includeFlavor, bool includeHp) noexcept {
+        EqCombinedPreampCacheKey k{};
+        k.includeFlavor = includeFlavor;
+        k.includeHp = includeHp;
+        if (includeFlavor) {
+            k.flavorBank = EqBankCurveKey::make(p.flavorPeq, p.flavorPeqCount, 1.0f, fs);
+        }
+        if (includeHp) {
+            k.hpBank = EqBankCurveKey::make(p.hpCalPeq, p.hpCalPeqCount, p.hpCalEqStrength, fs);
+        }
+        k.userPreBits = canonFloatBits(p.flavorUserPreampDb);
+        return k;
+    }
+    bool operator==(const EqCombinedPreampCacheKey& o) const noexcept {
+        return includeFlavor == o.includeFlavor && includeHp == o.includeHp &&
+               userPreBits == o.userPreBits &&
+               (!includeFlavor || flavorBank == o.flavorBank) &&
+               (!includeHp || hpBank == o.hpBank);
+    }
+};
+
 struct AutoEqCalCacheKey {
     std::string modelKey;
     AutoEqTargetMode targetMode = AutoEqTargetMode::Hd650Reference;

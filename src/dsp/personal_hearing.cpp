@@ -569,16 +569,23 @@ void HearingTestGenerator::stopImmediate() noexcept {
 }
 
 bool HearingTestGenerator::isAuditionPreview() const noexcept {
-    // Pin routing side throughout fadeout so stopping/switching NEVER teleports across PersonalHearingEq!
-    if (activeMode_ == HearingTestMode::AuditionPreview && (toneEnv_ > 0.0f || stimEnv_ > 0.0f)) {
-        return true;
+    return activeRouteStateRt() == HearingTestRouteState::AuditionPreview;
+}
+
+HearingTestRouteState HearingTestGenerator::activeRouteStateRt() const noexcept {
+    // Pin routing side throughout 20 ms fadeout so stopping/switching NEVER teleports across EQ/preamp!
+    if (toneEnv_ > 0.0f || stimEnv_ > 0.0f) {
+        return (activeMode_ == HearingTestMode::AuditionPreview)
+                   ? HearingTestRouteState::AuditionPreview
+                   : HearingTestRouteState::Clinical;
     }
-    if (activeMode_ != HearingTestMode::Off && (toneEnv_ > 0.0f || stimEnv_ > 0.0f)) {
-        return false;
+    if (!stopFlag_.load(std::memory_order_acquire) &&
+        leaseBlocks_.load(std::memory_order_acquire) > 0) {
+        const auto pm = static_cast<HearingTestMode>(pendingMode_.load(std::memory_order_acquire));
+        if (pm == HearingTestMode::AuditionPreview) return HearingTestRouteState::AuditionPreview;
+        if (pm != HearingTestMode::Off)             return HearingTestRouteState::Clinical;
     }
-    return !stopFlag_.load(std::memory_order_acquire) &&
-           pendingMode_.load(std::memory_order_acquire) == static_cast<int>(HearingTestMode::AuditionPreview) &&
-           leaseBlocks_.load(std::memory_order_acquire) > 0;
+    return HearingTestRouteState::None;
 }
 
 float HearingTestGenerator::nextWhite() noexcept {

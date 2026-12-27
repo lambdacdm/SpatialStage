@@ -166,6 +166,7 @@ void writeSceneProfile(std::ofstream& f, const std::string& pfx, const SceneProf
     f << pfx << "nativeSurroundTrimDb=" << s.nativeSurroundTrimDb << "\n";
     f << pfx << "levelerStrength=" << static_cast<int>(s.levelerStrength) << "\n";
     f << pfx << "eqEnabled=" << (s.eqEnabled ? 1 : 0) << "\n";
+    f << pfx << "eqMasterBypass=" << (s.eqMasterBypass ? 1 : 0) << "\n";
     f << pfx << "flavorEqEnabled=" << (s.flavorEqEnabled ? 1 : 0) << "\n";
     f << pfx << "flavorPresetId=" << static_cast<int>(s.flavorPresetId) << "\n";
     f << pfx << "flavorManualModified=" << (s.flavorManualModified ? 1 : 0) << "\n";
@@ -217,6 +218,7 @@ bool parseSceneField(SceneProfile& s, const std::string& field, const std::strin
     if (field == "nativeSurroundTrimDb") { s.nativeSurroundTrimDb = std::clamp(asFlt(), -3.0f, 6.0f); return true; }
     if (field == "levelerStrength") { s.levelerStrength = static_cast<LevelerStrength>(std::clamp(asInt(), 0, 3)); return true; }
     if (field == "eqEnabled") { s.eqEnabled = (asInt() != 0); return true; }
+    if (field == "eqMasterBypass") { s.eqMasterBypass = (asInt() != 0); return true; }
     if (field == "flavorEqEnabled") { s.flavorEqEnabled = (asInt() != 0); return true; }
     if (field == "flavorPresetId") {
         s.flavorPresetId = static_cast<EqPresetId>(std::clamp(asInt(), 0, static_cast<int>(EqPresetId::Count) - 1));
@@ -517,7 +519,8 @@ void ConfigStore::applySceneProfile(SpatialParams& dst, const SceneProfile& src)
     dst.levelerStrength = src.levelerStrength;
     dst.eqEnabled = src.eqEnabled;
 
-    // Stage-B Scene Flavor EQ sync
+    // Stage-B Scene Flavor EQ & Unified Master Bypass sync
+    dst.eqMasterBypass = src.eqMasterBypass;
     dst.flavorEqEnabled = src.flavorEqEnabled;
     dst.flavorPeqCount = std::clamp(src.flavorPeqCount, 0, kMaxCustomPeqBands);
     dst.flavorUserPreampDb = std::isfinite(src.flavorUserPreampDb) ? std::clamp(src.flavorUserPreampDb, -12.0f, 12.0f) : 0.0f;
@@ -552,6 +555,7 @@ void ConfigStore::captureSceneProfile(SceneProfile& dst, const SpatialParams& sr
     dst.levelerStrength = src.levelerStrength;
     dst.eqEnabled = src.eqEnabled;
 
+    dst.eqMasterBypass = src.eqMasterBypass;
     dst.flavorEqEnabled = src.flavorEqEnabled;
     dst.flavorPeqCount = std::clamp(src.flavorPeqCount, 0, kMaxCustomPeqBands);
     dst.flavorUserPreampDb = std::isfinite(src.flavorUserPreampDb) ? std::clamp(src.flavorUserPreampDb, -12.0f, 12.0f) : 0.0f;

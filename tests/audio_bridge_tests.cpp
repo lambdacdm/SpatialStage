@@ -1540,6 +1540,21 @@ static void testWave2AtomicConfigAndAudioControlWorker() {
         const bool saveSyncOk = ConfigStore::saveToPath(cfgFile.wstring(), migCfg, /*writeThrough=*/true);
         const bool rejectEmpty = !ConfigStore::saveToPath(L"", migCfg, false);
 
+        // Verify eqMasterBypass per-scene persistence & legacy default=false
+        const bool legacyDefaultFalse = !migCfg.blueScenes[static_cast<size_t>(SceneSlot::Music)].eqMasterBypass &&
+                                        !migCfg.params.eqMasterBypass;
+        migCfg.blueScenes[static_cast<size_t>(SceneSlot::Music)].eqMasterBypass = true;
+        migCfg.blueScenes[static_cast<size_t>(SceneSlot::Movie)].eqMasterBypass = false;
+        migCfg.activeBlueScene = SceneSlot::Music;
+        ConfigStore::applySceneProfile(migCfg.params, migCfg.blueScenes[static_cast<size_t>(SceneSlot::Music)]);
+        const bool saveMasterOk = ConfigStore::saveToPath(cfgFile.wstring(), migCfg, /*writeThrough=*/true);
+        AppConfig reloadCfg{};
+        const bool reloadMasterOk = ConfigStore::loadFromPath(cfgFile.wstring(), reloadCfg, /*persistMigration=*/false);
+        const bool masterRoundTripOk = reloadMasterOk &&
+                                       reloadCfg.blueScenes[static_cast<size_t>(SceneSlot::Music)].eqMasterBypass &&
+                                       !reloadCfg.blueScenes[static_cast<size_t>(SceneSlot::Movie)].eqMasterBypass &&
+                                       reloadCfg.params.eqMasterBypass;
+
         int strayTmpFiles = 0;
         for (const auto& entry : std::filesystem::directory_iterator(testDir, ec)) {
             const std::wstring fn = entry.path().filename().wstring();
@@ -1547,12 +1562,13 @@ static void testWave2AtomicConfigAndAudioControlWorker() {
         }
         std::filesystem::remove_all(testDir, ec);
 
-        CHECK(loadOk && wroteV16 && noUserTrimWritten && saveFastOk && saveSyncOk && rejectEmpty && strayTmpFiles == 0 &&
+        CHECK(loadOk && wroteV16 && noUserTrimWritten && saveFastOk && saveSyncOk && rejectEmpty &&
+              legacyDefaultFalse && saveMasterOk && masterRoundTripOk && strayTmpFiles == 0 &&
               std::abs(migCfg.params.personalHearingStrength - 1.00f) < 0.005f &&
               std::abs(migCfg.params.hpCalUserPreampDb) < 0.005f &&
               std::abs(migCfg.params.userTrimDb) < 1e-6f,
-              "Atomic ConfigStore migration persist + userTrimDb scrub + fast/sync save + 0 stray .tmp files passed (wroteV16=%d, noTrim=%d, tmp=%d)",
-              wroteV16 ? 1 : 0, noUserTrimWritten ? 1 : 0, strayTmpFiles);
+              "Atomic ConfigStore migration persist + eqMasterBypass round-trip + userTrimDb scrub + 0 stray .tmp files passed (wroteV16=%d, noTrim=%d, masterRT=%d, tmp=%d)",
+              wroteV16 ? 1 : 0, noUserTrimWritten ? 1 : 0, masterRoundTripOk ? 1 : 0, strayTmpFiles);
     }
 
     // 2. Headless IAudioTransport polymorphism & AudioControlWorker decoupling (ZERO ImGui/GUI deps!)
