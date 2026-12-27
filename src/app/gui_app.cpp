@@ -465,9 +465,47 @@ void SpatialStageApp::selectScene(SceneSlot slot, bool isManual, bool showOsd) {
     }
 }
 
+void SpatialStageApp::navigateToPage(AppPage nextPage) {
+    const bool missingVirtualSink = uiSnap_.audioInitialized && !uiSnap_.preflight.hasVirtualSink;
+    const bool isHt = (config_.params.outputTarget != OutputTarget::Headphones);
+    if (missingVirtualSink && nextPage != AppPage::Soundstage && nextPage != AppPage::Settings) {
+        return;
+    }
+    if (isHt && nextPage == AppPage::Hearing) {
+        return;
+    }
+    if (activePage_ == AppPage::Equalizer && nextPage != AppPage::Equalizer) {
+        commitPendingFlavorPreampEdit();
+        commitPendingInspectorEdit();
+    }
+    if (activePage_ == AppPage::Hearing && nextPage != AppPage::Hearing) {
+        abortHearingTest();
+        if (config_.params.personalHearingAbBypass) {
+            config_.params.personalHearingAbBypass = false;
+            engine_.publishParams(config_.params);
+        }
+    }
+    if (activePage_ == AppPage::Soundstage && nextPage != AppPage::Soundstage) {
+        soundstageAdvOpen_ = false;
+    }
+    if ((nextPage == AppPage::AppsGlobal || nextPage == AppPage::Soundstage) &&
+        activePage_ != nextPage && uiSnap_.audioInitialized) {
+        audioCtrl_.requestSessionRefresh(/*coalesced=*/true);
+        lastSessionPoll_ = std::chrono::steady_clock::now();
+    }
+    if (nextPage == AppPage::Equalizer && eqSubTab_ == static_cast<int>(EqSubTab::Headphone)) {
+        autoEqStore_.ensureLoaded();
+    }
+    activePage_ = nextPage;
+}
+
 void SpatialStageApp::resetCurrentSceneToDefault() {
     const SceneSlot slot = activeSceneSlot();
     activeSceneProfileMut() = ConfigStore::defaultSceneProfile(uiIsGreenMode_, slot);
+    preferred71Engine_ = EngineMode::WideStage71OBR;
+    if (config_.params.outputTarget != OutputTarget::Headphones) {
+        config_.params.lfeTrimMinus10Db = false;
+    }
     if (slot == SceneSlot::Workshop) {
         resetWorkshopOrbOffsets();
         for (size_t i = 0; i < wsUi_.activeParams.size() && i < static_cast<size_t>(kMaxWorkshopParams); ++i) {
@@ -971,6 +1009,7 @@ UiFrameFingerprint SpatialStageApp::computeUiFrameFingerprint() const noexcept {
     fp.activePage = static_cast<int>(activePage_);
     fp.activeScene = static_cast<int>(activeSceneSlot());
     fp.spatialEnabled = config_.params.spatialEnabled;
+    fp.soundstageAdvOpen = soundstageAdvOpen_;
     return fp;
 }
 
@@ -1042,6 +1081,10 @@ void SpatialStageApp::renderUi(float width, float height) {
         }
     }
 
+    if (activePage_ != AppPage::Soundstage || missingVirtualSink || activeSceneSlot() == SceneSlot::Workshop) {
+        soundstageAdvOpen_ = false;
+    }
+
     renderTopHeader();
     ImGui::SetCursorPos(ImVec2(0, dp(56.0f)));
     renderOutputModeRibbon();
@@ -1052,7 +1095,7 @@ void SpatialStageApp::renderUi(float width, float height) {
     const float bodyTopY = ImGui::GetCursorPosY();
     const float bodyH = std::max(dp(260.0f), height - bodyTopY - footerH);
 
-    // Left 5-scene preset sidebar is ALWAYS present across all 6 orthogonal top tabs
+    // Left 5-scene preset sidebar is ALWAYS present across all 5 orthogonal top tabs
     const float sbW = dp(180.0f);
     const float mainW = std::max(dp(480.0f), width - sbW);
     renderLeftPresetSidebar(sbW, bodyH);
@@ -1069,7 +1112,6 @@ void SpatialStageApp::renderUi(float width, float height) {
         case AppPage::Equalizer:  renderPageEqualizer(mainW, bodyH);  break;
         case AppPage::Hearing:    renderPageHearing(mainW, bodyH);    break;
         case AppPage::AppsGlobal: renderPageAppsGlobal(mainW, bodyH); break;
-        case AppPage::Advanced:   renderPageAdvanced(mainW, bodyH);   break;
         case AppPage::Settings:   renderPageSettings(mainW, bodyH);   break;
         default:                  renderPageSoundstage(mainW, bodyH); break;
     }

@@ -18,7 +18,7 @@ namespace spatial {
 using namespace ui;
 
 // =============================================================================
-// TOP HEADER BAR (DOLBY-SYMMETRIC: LOGO + 6 CLEAN TABS, UNIFIED 22PT BOLD!)
+// TOP HEADER BAR (DOLBY-SYMMETRIC: LOGO + 5 CLEAN TABS, UNIFIED 22PT BOLD!)
 // =============================================================================
 void SpatialStageApp::renderTopHeader() {
     const float h = dp(56.0f);
@@ -38,13 +38,13 @@ void SpatialStageApp::renderTopHeader() {
 
     const float rightClusterW = dp(20.0f);
     static constexpr int kTabCount = static_cast<int>(AppPage::Count);
-    const char* tabLabels[kTabCount] = { "空间声场", "均衡", "听觉", "应用", "高级", "设置" };
+    const char* tabLabels[kTabCount] = { "空间声场", "均衡", "听觉", "应用", "设置" };
     ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, typo::kNavPrimary);
     float pureTabsW = 0.0f;
     for (int i = 0; i < kTabCount; ++i) pureTabsW += ImGui::CalcTextSize(tabLabels[i]).x + dp(20.0f);
     const float minTabStart = dp(216.0f);
     const float availForTabs = std::max(dp(420.0f), winW - minTabStart - rightClusterW - dp(12.0f));
-    const float tabGap = std::clamp((availForTabs - pureTabsW) / static_cast<float>(kTabCount - 1), dp(8.0f), dp(24.0f));
+    const float tabGap = std::clamp((availForTabs - pureTabsW) / static_cast<float>(kTabCount - 1), dp(12.0f), dp(28.0f));
     const float totalTabsW = pureTabsW + tabGap * static_cast<float>(kTabCount - 1);
 
     const float maxTabEnd = std::max(minTabStart + totalTabsW, winW - rightClusterW - dp(12.0f));
@@ -62,34 +62,12 @@ void SpatialStageApp::renderTopHeader() {
         const bool tabDisabled = disabledForMissingSink || disabledForHt;
         if (tabDisabled) ImGui::BeginDisabled();
         if (DolbyNavTab(tabLabels[i], activePage_ == nextPage, h, dpiScale_)) {
-            if (activePage_ == AppPage::Equalizer && nextPage != AppPage::Equalizer) {
-                commitPendingFlavorPreampEdit();
-                commitPendingInspectorEdit();
-            }
-            if (activePage_ == AppPage::Hearing && nextPage != AppPage::Hearing) {
-                abortHearingTest();
-                if (config_.params.personalHearingAbBypass) {
-                    config_.params.personalHearingAbBypass = false;
-                    engine_.publishParams(config_.params);
-                }
-            }
-            if ((nextPage == AppPage::AppsGlobal || nextPage == AppPage::Soundstage) &&
-                activePage_ != nextPage && uiSnap_.audioInitialized) {
-                audioCtrl_.requestSessionRefresh(/*coalesced=*/true);
-                lastSessionPoll_ = std::chrono::steady_clock::now();
-            }
-            if (nextPage == AppPage::Equalizer && eqSubTab_ == static_cast<int>(EqSubTab::Headphone)) {
-                autoEqStore_.ensureLoaded();
-            }
-            activePage_ = nextPage;
+            navigateToPage(nextPage);
         }
         if (tabDisabled) {
             ImGui::EndDisabled();
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
-                DolbyTooltip(disabledForMissingSink
-                                 ? "需先安装虚拟声卡（如 VB-Cable）后才能使用此功能"
-                                 : "个人听觉校准与 7.1 耳模仅适用于耳机模式，切回「耳机空间音效」后可用",
-                             dpiScale_);
+                DolbyTooltip(disabledForMissingSink ? "需先安装虚拟声卡" : "仅适用于耳机模式", dpiScale_);
             }
         }
         if (i < kTabCount - 1) ImGui::SameLine(0, tabGap);
@@ -187,7 +165,7 @@ void SpatialStageApp::renderOutputModeRibbon() {
     }
     const bool htHov = ImGui::IsItemHovered();
     if (!canHt && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-        DolbyTooltip("未检测到 5.1 / 7.1 多声道音箱或功放\n接入多声道设备后自动解锁（点击可切换输出设备）", dpiScale_);
+        DolbyTooltip("未检测到多声道音箱（点击切换设备）", dpiScale_);
     }
 
     const ImVec2 rightP0(midX, barP0.y);
@@ -402,6 +380,26 @@ void SpatialStageApp::renderStatusFooter() {
     const ImU32 dotCol = !uiSnap_.audioInitialized ? kColCyan
                                                    : (ok ? kColGreen : (st == BridgeState::DeviceLost ? kColAmber : kColRed));
 
+    const float chainHitW = std::max(dp(40.0f), w - rightBlockW - dp(20.0f));
+    const bool missingVirtualSink = uiSnap_.audioInitialized && !uiSnap_.preflight.hasVirtualSink;
+    const bool canClickDiag = uiSnap_.audioInitialized && !missingVirtualSink;
+    bool chainTipHov = false;
+    if (uiSnap_.audioInitialized) {
+        ImGui::SetCursorPos(ImVec2(dp(12), 0));
+        const bool chainClicked = ImGui::InvisibleButton("##chain_tip", ImVec2(chainHitW, h));
+        const bool chainHov = ImGui::IsItemHovered();
+        chainTipHov = ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort);
+        if (chainHov && canClickDiag) {
+            dl->AddRectFilled(ImVec2(p0.x + dp(10.0f), p0.y + dp(8.0f)),
+                              ImVec2(p0.x + dp(12.0f) + chainHitW, p0.y + h - dp(8.0f)),
+                              IM_COL32(255, 255, 255, 11), dp(8.0f));
+            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        }
+        if (chainClicked && canClickDiag) {
+            navigateToPage(AppPage::AppsGlobal);
+        }
+    }
+
     float curX = p0.x + dp(20);
     dl->AddCircleFilled(ImVec2(curX + dp(4.8f), cy), dp(4.8f), dotCol, 12);
     curX += dp(20);
@@ -457,12 +455,12 @@ void SpatialStageApp::renderStatusFooter() {
 
         dl->AddText(ImVec2(curX, cy - footerCache_.ptTs.y * 0.5f), kColTextPrimary, footerCache_.dispPhys.c_str());
 
-        ImGui::SetCursorPos(ImVec2(dp(12), 0));
-        ImGui::InvisibleButton("##chain_tip", ImVec2(w - rightBlockW - dp(20), h));
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-            DolbyTooltipFmt(dpiScale_, "%s  →  %s%s",
+        if (chainTipHov) {
+            const bool showClickHint = canClickDiag && (activePage_ != AppPage::AppsGlobal);
+            DolbyTooltipFmt(dpiScale_, "%s  →  %s%s%s",
                             footerCache_.fullVirt.c_str(), footerCache_.fullPhys.c_str(),
-                            tel.renderRawMode.load(std::memory_order_relaxed) ? " (RAW)" : "");
+                            tel.renderRawMode.load(std::memory_order_relaxed) ? " (RAW)" : "",
+                            showClickHint ? "\n点击查看音频诊断" : "");
         }
     }
 

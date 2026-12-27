@@ -425,9 +425,6 @@ void SpatialStageApp::renderPageWorkshop(float width, float height) {
             wsUi_.toastTimerSec = 2.5f;
         }
         if (!hasMods) ImGui::EndDisabled();
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
-            DolbyTooltip(hasMods ? "恢复当前预设默认滑块数值与声源位置" : "当前已是默认参数与声源位置", dpiScale_);
-        }
         ImGui::PopFont();
 
         // Concise vertically-centered live status pill between Toggle and [重置]
@@ -770,7 +767,7 @@ void SpatialStageApp::renderPageWorkshop(float width, float height) {
             }
         }
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-            DolbyTooltip("收藏当前脚本、滑块数值与声源摆位", dpiScale_);
+            DolbyTooltip("收藏当前脚本与摆位", dpiScale_);
         }
         rx += btnSaveW + bGap;
 
@@ -780,7 +777,7 @@ void SpatialStageApp::renderPageWorkshop(float width, float height) {
                 copyShareCard();
             }
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-                DolbyTooltip("复制音效分享卡（含当前微调参数与拖拽摆位）", dpiScale_);
+                DolbyTooltip("复制分享卡（含当前参数与摆位）", dpiScale_);
             }
             rx += btnShrW + bGap;
         }
@@ -1004,9 +1001,6 @@ void SpatialStageApp::renderPageWorkshop(float width, float height) {
         const std::string s1Disp = TruncateUtf8ToWidth(s1Full, s1TxtMaxW);
         ImGui::SetCursorPos(ImVec2(s1TxtX, curY + (stepHdrH - ImGui::GetTextLineHeight()) * 0.5f));
         ImGui::TextColored(ImVec4(0.92f, 0.95f, 1.0f, 1.0f), "%s", s1Disp.c_str());
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-            DolbyTooltip("写下你想听的空间声场描述，点右侧「复制提示词」发送给任意 AI（如 ChatGPT / DeepSeek / 豆包 / Gemini）", dpiScale_, 400.0f);
-        }
 
         ImGui::SetCursorPos(ImVec2(px + innerW - copyW, curY));
         if (DolbyOutlineButton("复制提示词##ws_copy_prompt", ImVec2(copyW, stepHdrH), dpiScale_,
@@ -1020,7 +1014,7 @@ void SpatialStageApp::renderPageWorkshop(float width, float height) {
             }
         }
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-            DolbyTooltip("自动包装你的想法与引擎规则，复制到剪贴板发给任意 AI", dpiScale_);
+            DolbyTooltip("打包描述与脚本规则，发给任意 AI", dpiScale_);
         }
         ImGui::PopFont();
         curY += stepHdrH + (compact ? dp(6.0f) : dp(8.0f));
@@ -1088,9 +1082,6 @@ void SpatialStageApp::renderPageWorkshop(float width, float height) {
         ImGui::TextColored(wsUi_.codeDirty ? ImVec4(0.98f, 0.80f, 0.34f, 1.0f)
                                            : ImVec4(0.92f, 0.95f, 1.0f, 1.0f),
                            "%s", s2Disp.c_str());
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-            DolbyTooltip("复制 AI 回复的整段内容（可带中文说明），点右侧「粘贴并运行」即刻生效；下方源码也支持直接修改后点「运行」", dpiScale_, 420.0f);
-        }
 
         bool triggerRun = false;
         ImGui::SetCursorPos(ImVec2(px + innerW - rightScriptBtnsW, curY));
@@ -1113,7 +1104,7 @@ void SpatialStageApp::renderPageWorkshop(float width, float height) {
             }
         }
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-            DolbyTooltip("读取剪贴板里的 AI 回复（可带中文说明），自动提取脚本并运行", dpiScale_);
+            DolbyTooltip("自动从剪贴板提取 AI 脚本并运行", dpiScale_);
         }
 
         // ALWAYS-ENABLED [运行] button (never grayed out!)
@@ -1123,7 +1114,7 @@ void SpatialStageApp::renderPageWorkshop(float width, float height) {
             triggerRun = true;
         }
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-            DolbyTooltip("立即编译并运行下方脚本（快捷键 Ctrl+Enter）", dpiScale_);
+            DolbyTooltip("快捷键 Ctrl+Enter", dpiScale_);
         }
         ImGui::PopFont();
         curY += stepHdrH + (compact ? dp(6.0f) : dp(8.0f));

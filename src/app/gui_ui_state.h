@@ -24,10 +24,9 @@ enum class AppPage : int {
     Soundstage = 0, // 空间声场 (5 Peer Scenes: 音乐 / 电影 / 游戏 / 自定义 / 创意工坊)
     Equalizer = 1,  // 均衡 (2 Sub-Tabs: 曲线 / 耳机; Home Theater hides 耳机)
     Hearing = 2,    // 听觉 (Standalone Headphones-only Personal Hearing Calibration + 7.1 Pinna/BRIR)
-    AppsGlobal = 3, // 应用 (Per-App Routing + Game Auto-Presets)
-    Advanced = 4,   // 高级 (DSP fine-tuning + Audio Doctor)
-    Settings = 5,   // 设置 (General, Hotkeys, 3-step Beginner Guide, Version & Update)
-    Count = 6
+    AppsGlobal = 3, // 应用 (Per-App Routing + Game Auto-Presets + Audio Diagnostics)
+    Settings = 4,   // 设置 (General, Hotkeys, 2-step Beginner Guide, Version & Update)
+    Count = 5
 };
 
 enum class EqSubTab : int {
@@ -136,6 +135,7 @@ struct UiFrameFingerprint {
     int activePage = 0;
     int activeScene = 0;
     bool spatialEnabled = false;
+    bool soundstageAdvOpen = false;
 
     bool operator==(const UiFrameFingerprint&) const noexcept = default;
 };

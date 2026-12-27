@@ -1518,11 +1518,13 @@ static void testWave2AtomicConfigAndAudioControlWorker() {
             ofs << "[General]\n"
                 << "dspTuningVersion=15\n"
                 << "personalHearingStrength=0.60\n"
-                << "hpCalUserPreampDb=-4.5\n";
+                << "hpCalUserPreampDb=-4.5\n"
+                << "userTrimDb=-6.0\n";
         }
 
         // Must close ifstream BEFORE atomic MoveFileExW so NTFS never hits ERROR_SHARING_VIOLATION!
         AppConfig migCfg{};
+        migCfg.params.userTrimDb = -4.0f; // Pre-populated non-zero trim must also be scrubbed to 0.0 dB
         const bool loadOk = ConfigStore::loadFromPath(cfgFile.wstring(), migCfg, /*persistMigration=*/true);
 
         std::string rawAfterMig;
@@ -1531,6 +1533,7 @@ static void testWave2AtomicConfigAndAudioControlWorker() {
             rawAfterMig.assign((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
         }
         const bool wroteV16 = (rawAfterMig.find("dspTuningVersion=16") != std::string::npos);
+        const bool noUserTrimWritten = (rawAfterMig.find("userTrimDb=") == std::string::npos);
 
         // Verify both non-write-through (GUI hot path) and write-through (shutdown) + empty-path guard
         const bool saveFastOk = ConfigStore::saveToPath(cfgFile.wstring(), migCfg, /*writeThrough=*/false);
@@ -1544,11 +1547,12 @@ static void testWave2AtomicConfigAndAudioControlWorker() {
         }
         std::filesystem::remove_all(testDir, ec);
 
-        CHECK(loadOk && wroteV16 && saveFastOk && saveSyncOk && rejectEmpty && strayTmpFiles == 0 &&
+        CHECK(loadOk && wroteV16 && noUserTrimWritten && saveFastOk && saveSyncOk && rejectEmpty && strayTmpFiles == 0 &&
               std::abs(migCfg.params.personalHearingStrength - 1.00f) < 0.005f &&
-              std::abs(migCfg.params.hpCalUserPreampDb) < 0.005f,
-              "Atomic ConfigStore migration persist + fast/sync save + 0 stray .tmp files passed (wroteV16=%d, tmp=%d)",
-              wroteV16 ? 1 : 0, strayTmpFiles);
+              std::abs(migCfg.params.hpCalUserPreampDb) < 0.005f &&
+              std::abs(migCfg.params.userTrimDb) < 1e-6f,
+              "Atomic ConfigStore migration persist + userTrimDb scrub + fast/sync save + 0 stray .tmp files passed (wroteV16=%d, noTrim=%d, tmp=%d)",
+              wroteV16 ? 1 : 0, noUserTrimWritten ? 1 : 0, strayTmpFiles);
     }
 
     // 2. Headless IAudioTransport polymorphism & AudioControlWorker decoupling (ZERO ImGui/GUI deps!)

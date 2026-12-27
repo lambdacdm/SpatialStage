@@ -355,6 +355,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
     const bool cliMinSize   = cliSmokeTest && (lpCmdLine && wcsstr(lpCmdLine, L"--min-size") != nullptr);
     const bool cliSmokeOpenPopup = cliSmokeTest && (lpCmdLine && wcsstr(lpCmdLine, L"--smoke-open-hp-popup") != nullptr);
     const bool cliSmokeGreen     = cliSmokeTest && (lpCmdLine && wcsstr(lpCmdLine, L"--smoke-green") != nullptr);
+    const bool cliSmokeStageAdv  = cliSmokeTest && (lpCmdLine && wcsstr(lpCmdLine, L"--smoke-stage-adv") != nullptr);
     if (cliSmokeTest) {
         // Hard process-wide isolation: smoke tests NEVER read/write real user config.ini or HKCU Run!
         spatial::ConfigStore::setSmokeTestMode(true);
@@ -552,6 +553,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
     }
     if (cliSmokeTest && !cliSmokeHp.empty()) app->smokeSelectHeadphoneByQuery(cliSmokeHp);
     if (cliSmokeOpenPopup) app->smokeRequestOpenHpPopup();
+    if (cliSmokeStageAdv) app->smokeOpenSoundstageAdv();
     if (cliSmokeTest && cliSmokeEarWizard >= 0) app->smokeOpenEarWizard(cliSmokeEarWizard);
 
     if (!cliSmokeTest && (cliMinimized || app->startMinimized())) {
@@ -575,7 +577,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
 
     // 3-tier smart frame pacing state:
     //   Tier 1: smooth VSync (input/animations/active radar/workshop/hearing test)
-    //   Tier 2: 100..120 ms polling (text caret blink, focused Advanced telemetry, silent Soundstage onset)
+    //   Tier 2: 100..120 ms polling (text caret blink, focused Apps/Diagnostics telemetry, silent Soundstage onset)
     //   Tier 3: true 0-FPS idle sleep (200 ms MsgWait skipping ImGui/D3D11 completely!)
     int settleFrames = 6;
     bool idleGateActive = false;
@@ -624,8 +626,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
             const bool isFocused = (GetForegroundWindow() == hwnd);
             const ULONGLONG nowMs = GetTickCount64();
             const bool wantCaretPoll = isFocused && io.WantTextInput;
-            const bool wantAdvPoll   = isFocused && (app->activePage() == spatial::AppPage::Advanced);
-            const DWORD periodicRenderMs = wantCaretPoll ? 120u : (wantAdvPoll ? 100u : 0u);
+            const bool wantDiagPoll  = isFocused && (app->activePage() == spatial::AppPage::AppsGlobal);
+            const DWORD periodicRenderMs = wantCaretPoll ? 120u : (wantDiagPoll ? 100u : 0u);
             const bool periodicRenderDue = (periodicRenderMs > 0u) && ((nowMs - lastRenderTickMs) >= periodicRenderMs);
             const spatial::UiFrameFingerprint curFp = app->computeUiFrameFingerprint();
             const bool fpChanged = !lastRenderedValid || !(curFp == lastRenderedFp);
@@ -637,7 +639,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
             if (!needRender) {
                 skippedIdleFrames = true;
                 DWORD waitMs = 200u;
-                if (wantAdvPoll || app->activePage() == spatial::AppPage::Soundstage) waitMs = 100u;
+                if (wantDiagPoll || app->activePage() == spatial::AppPage::Soundstage) waitMs = 100u;
                 else if (wantCaretPoll) waitMs = 120u;
                 MsgWaitForMultipleObjectsEx(0, nullptr, waitMs, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
                 continue;
@@ -825,7 +827,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
                 DWORD waitMs = 200u;
                 if (isFocused && io.WantTextInput) {
                     waitMs = 120u;
-                } else if ((isFocused && app->activePage() == spatial::AppPage::Advanced) ||
+                } else if ((isFocused && app->activePage() == spatial::AppPage::AppsGlobal) ||
                            app->activePage() == spatial::AppPage::Soundstage) {
                     waitMs = 100u;
                 }

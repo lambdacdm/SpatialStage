@@ -73,6 +73,12 @@ public:
     void setEqSubTab(int tab) noexcept { eqSubTab_ = std::clamp(tab, 0, static_cast<int>(EqSubTab::Count) - 1); }
     void smokeSelectHeadphoneByQuery(std::string_view query);
     void smokeRequestOpenHpPopup() noexcept { if (smokeTestMode_) hpUi_.smokeOpenPopupOnce = true; }
+    void smokeOpenSoundstageAdv() noexcept {
+        if (smokeTestMode_) {
+            activePage_ = AppPage::Soundstage;
+            soundstageAdvOpen_ = true;
+        }
+    }
     void smokeForceGreenMode() noexcept;
     void smokeOpenEarWizard(int step) noexcept {
         if (!smokeTestMode_) return;
@@ -129,7 +135,8 @@ private:
 
     // Modular Shell Chrome & Views (gui_shell_chrome.cpp, gui_radar.cpp, gui_soundstage_pages.cpp,
     // gui_eq_*.cpp, gui_ear_page.cpp, gui_hearing_wizard.cpp, gui_workshop_*.cpp,
-    // gui_apps_page.cpp, gui_advanced_page.cpp, gui_settings_page.cpp)
+    // gui_apps_page.cpp, gui_settings_page.cpp)
+    void navigateToPage(AppPage nextPage);
     void renderTopHeader();
     void renderOutputModeRibbon();
     void renderSlimBanners();
@@ -140,7 +147,6 @@ private:
     void renderPageHearing(float width, float height);
     void renderPageAppsGlobal(float width, float height);
     void renderPageWorkshop(float width, float height);
-    void renderPageAdvanced(float width, float height);
     void renderPageSettings(float width, float height);
     void renderStatusFooter();
     void renderDevicePickerModal();
@@ -227,6 +233,7 @@ private:
     bool flavorPreampInputActive_ = false;
     int appsSubTab_ = 0;
     int eqSubTab_ = 0; // 0 = 曲线 (Stage-B Pro-Q), 1 = 耳机 (Stage-A AutoEq)
+    bool soundstageAdvOpen_ = false;
     EngineMode preferred71Engine_ = EngineMode::WideStage71OBR;
 
     // Domain UI states & caches (defined in gui_ui_state.h)

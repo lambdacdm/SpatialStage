@@ -653,7 +653,6 @@ bool ConfigStore::saveToPath(const std::wstring& path, const AppConfig& cfg, boo
     for (int i = 0; i < kNumGraphicEqBands; ++i) {
         f << "geq" << i << "=" << p.graphicGainsDb[i] << "\n";
     }
-    f << "userTrimDb=" << p.userTrimDb << "\n";
     f << "lfeTrimMinus10Db=" << (p.lfeTrimMinus10Db ? 1 : 0) << "\n";
 
     // Global hardware & UX preferences
@@ -872,6 +871,7 @@ bool ConfigStore::loadFromPath(const std::wstring& path, AppConfig& cfg, bool pe
     initDefaultScenes(cfg);
     cfg.activeBlueScene = SceneSlot::Music;
     cfg.activeGreenScene = SceneSlot::Game;
+    cfg.params.userTrimDb = 0.0f; // UI removed; unconditionally scrub legacy global trim to unity 0.0 dB
 
     std::ifstream f{std::filesystem::path(path)};
     if (!f) {
@@ -920,7 +920,7 @@ bool ConfigStore::loadFromPath(const std::wstring& path, AppConfig& cfg, bool pe
             const float pre = asFlt();
             if (std::isfinite(pre)) p.eqUserPreampDb = std::clamp(pre, -12.0f, 12.0f);
         }
-        else if (k == "userTrimDb") p.userTrimDb = std::clamp(asFlt(), -12.0f, 6.0f);
+        else if (k == "userTrimDb") { /* Legacy global trim UI removed (scrubbed to 0.0 dB); ignore cleanly */ }
         else if (k == "lfeTrimMinus10Db") p.lfeTrimMinus10Db = (asInt() != 0);
         else if (k.rfind("geq", 0) == 0 && k.size() == 4) {
             int idx = k[3] - '0';

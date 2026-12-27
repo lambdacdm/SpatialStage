@@ -158,7 +158,6 @@ add_executable(SpatialStage WIN32
     src/app/gui_workshop_page.cpp
     src/app/gui_workshop_dome.cpp
     src/app/gui_apps_page.cpp
-    src/app/gui_advanced_page.cpp
     src/app/gui_settings_page.cpp
     src/app/gui_app.cpp
     src/app/main.cpp

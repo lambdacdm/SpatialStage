@@ -405,7 +405,7 @@ void SpatialStageApp::applyUserEqSlot(int slotIdx) {
     const auto& slot = config_.userEqSlots[static_cast<size_t>(slotIdx)];
     if (!slot.hasData || slot.bandCount <= 0) {
         eqSubTab_ = static_cast<int>(EqSubTab::Curve);
-        activePage_ = AppPage::Equalizer;
+        navigateToPage(AppPage::Equalizer);
         setHpCalToast("调音 " + std::to_string(slotIdx + 1) + " 尚未保存曲线，请在画布调好后点「存为槽位」保存", kColCyan);
         return;
     }

@@ -154,25 +154,23 @@ void SpatialStageApp::renderSoundstageHeadphoneQuickBar(float clusterStartX, flo
     if (DolbyIconButton("##stage_hp_detail", VectorIcon::Sliders, ImVec2(detailW, btnH), dpiScale_, pillState == 1)) {
         autoEqStore_.ensureLoaded();
         eqSubTab_ = static_cast<int>(EqSubTab::Headphone);
-        activePage_ = AppPage::Equalizer;
+        navigateToPage(AppPage::Equalizer);
     }
     if (isHt) ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
         DolbyTooltip(isHt ? "家庭影院模式下已旁路" : "耳机校准设置", dpiScale_);
     }
 
-    // ---- SMART AUTO-FLIP DROPDOWN POPUP (OPENS UPWARD WHEN NEAR BOTTOM; 0.0 px FOOTER CLIP!) ----
-    const float popW = std::clamp(actualPillW, dp(404.0f), dp(460.0f));
+    // ---- SMART AUTO-FLIP DROPDOWN POPUP (MATCHES EXACT PILL WIDTH & LEFT EDGE; 0.0 px FOOTER CLIP!) ----
+    const float popW = std::clamp(actualPillW, dp(320.0f), std::max(dp(320.0f), vpSz.x - dp(24.0f)));
     const float popH = std::min(dp(436.0f), std::max(dp(268.0f), openUpward ? availAbove : availBelow));
-    const float popCenterX = std::clamp(pillScrP0.x + actualPillW * 0.5f,
-                                        popW * 0.5f + dp(12.0f),
-                                        std::max(popW * 0.5f + dp(12.0f), vpSz.x - popW * 0.5f - dp(12.0f)));
+    const float popLeftX = std::clamp(pillScrP0.x, dp(12.0f), std::max(dp(12.0f), vpSz.x - popW - dp(12.0f)));
     if (openUpward) {
         const float popBotY = std::max(dp(12.0f) + popH, pillScrP0.y - dp(6.0f));
-        ImGui::SetNextWindowPos(ImVec2(popCenterX, popBotY), ImGuiCond_Appearing, ImVec2(0.5f, 1.0f));
+        ImGui::SetNextWindowPos(ImVec2(popLeftX, popBotY), ImGuiCond_Always, ImVec2(0.0f, 1.0f));
     } else {
         const float popTopY = std::min(pillScrP1.y + dp(6.0f), std::max(dp(12.0f), vpSz.y - dp(8.0f) - popH));
-        ImGui::SetNextWindowPos(ImVec2(popCenterX, popTopY), ImGuiCond_Appearing, ImVec2(0.5f, 0.0f));
+        ImGui::SetNextWindowPos(ImVec2(popLeftX, popTopY), ImGuiCond_Always, ImVec2(0.0f, 0.0f));
     }
     ImGui::SetNextWindowSize(ImVec2(popW, popH), ImGuiCond_Always);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(dp(12.0f), dp(10.0f)));
@@ -409,7 +407,7 @@ void SpatialStageApp::renderSoundstageHeadphoneQuickBar(float clusterStartX, flo
             hpUi_.resetPageScroll = true;
             ImGui::CloseCurrentPopup();
             eqSubTab_ = static_cast<int>(EqSubTab::Headphone);
-            activePage_ = AppPage::Equalizer;
+            navigateToPage(AppPage::Equalizer);
             if (!hpUi_.cloudSyncedOnce) {
                 autoEqStore_.requestOnlineIndexRefresh();
             }
@@ -418,7 +416,7 @@ void SpatialStageApp::renderSoundstageHeadphoneQuickBar(float clusterStartX, flo
         if (DolbyOutlineButton("详细调节##pop_detail", ImVec2(halfW, footerBtnH), dpiScale_, true)) {
             ImGui::CloseCurrentPopup();
             eqSubTab_ = static_cast<int>(EqSubTab::Headphone);
-            activePage_ = AppPage::Equalizer;
+            navigateToPage(AppPage::Equalizer);
         }
         if (isHt) ImGui::EndDisabled();
         ImGui::PopFont();
@@ -498,9 +496,6 @@ void SpatialStageApp::renderEqualizerHeadphoneSubPage(float width, float height,
         setHpCalToast("已还原为推荐默认优化参数（保留当前耳机）", kColCyan);
     }
     if (knobsAtDefault) ImGui::EndDisabled();
-    if (!knobsAtDefault && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-        DolbyTooltip("还原默认参数", dpiScale_);
-    }
     ImGui::PopFont();
 
     // 2. Live FR Curve Plot (moderately taller while guaranteeing zero-scrollbar cards at 1020x670 & 125% DPI!)

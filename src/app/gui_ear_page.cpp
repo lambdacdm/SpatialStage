@@ -221,9 +221,6 @@ void SpatialStageApp::renderEarCalibrationSubPage(float width, float height, flo
             setEarToast("已还原默认参数", kColCyan);
         }
         if (earAtDefault) ImGui::EndDisabled();
-        if (!earAtDefault && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-            DolbyTooltip("还原默认设置", dpiScale_);
-        }
         ImGui::PopFont();
     }
 
@@ -1032,9 +1029,6 @@ void SpatialStageApp::renderEarCalibrationSubPage(float width, float height, flo
                                ImVec2(rw, rowBtnH), dpiScale_, isDefaultEngine)) {
             applyPinnaSelection(PinnaProfileId::ObrDefault, true, true);
         }
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-            DolbyTooltip("关闭自定义耳模覆盖，使用 Google OBR 原生 3OA 全景声引擎与三套内置听音室", dpiScale_, 380.0f);
-        }
         cy += rowBtnH + rowGapP;
 
         // Row 3: 3-column Built-in Discrete Ear-Model row
@@ -1042,9 +1036,9 @@ void SpatialStageApp::renderEarCalibrationSubPage(float width, float height, flo
         const float col3W = std::floor((rw - gap3 * 2.0f) / 3.0f);
         static constexpr const char* kBuiltin3Lbls[3] = { "MIT KEMAR", "SADIE II", "SONICOM" };
         static constexpr const char* kBuiltin3Tips[3] = {
-            "内置离散耳模 · MIT KEMAR（锐利前后定位 · 仅 7.1 / 2.0）",
-            "内置离散耳模 · York SADIE II（开阔自然 · 仅 7.1 / 2.0）",
-            "内置离散耳模 · SONICOM（现代紧凑耳廓 · 仅 7.1 / 2.0）"
+            "锐利前后定位 · 仅 7.1 / 2.0",
+            "开阔自然 · 仅 7.1 / 2.0",
+            "现代紧凑耳廓 · 仅 7.1 / 2.0"
         };
         for (int i = 0; i < 3; ++i) {
             const int pidInt = i + 1;
@@ -1077,8 +1071,7 @@ void SpatialStageApp::renderEarCalibrationSubPage(float width, float height, flo
                 openPinnaWavFileDialog();
             }
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-                DolbyTooltip("导入标准 3D/离散 .sofa 或 14ch/7ch WAV\n兼容 SONICOM / SADIE II / KEMAR / CIPIC / Mesh2HRTF",
-                             dpiScale_, 410.0f);
+                DolbyTooltip("支持 3D/离散 .sofa 及 14ch/7ch WAV", dpiScale_);
             }
         } else {
             const bool customSel = (curPinna == static_cast<int>(PinnaProfileId::CustomWav));
@@ -1161,18 +1154,12 @@ void SpatialStageApp::renderEarCalibrationSubPage(float width, float height, flo
             if (DolbyOutlineButton("替换##pinna_imp", ImVec2(repW, locH), dpiScale_)) {
                 openPinnaWavFileDialog();
             }
-            if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-                DolbyTooltip("导入新的 .sofa / .wav 替换当前本地耳模", dpiScale_);
-            }
 
             if (!customSel) {
                 rx -= (bGap + useW);
                 ImGui::SetCursorPos(ImVec2(rx, cy));
                 if (DolbyOutlineButton("启用##pinna_use", ImVec2(useW, locH), dpiScale_, true)) {
                     applyPinnaSelection(PinnaProfileId::CustomWav, true, true);
-                }
-                if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-                    DolbyTooltip("切换使用此本地耳模", dpiScale_);
                 }
             }
         }
@@ -1222,11 +1209,11 @@ void SpatialStageApp::renderEarCalibrationSubPage(float width, float height, flo
         if (!decayEnabled) {
             ImGui::EndDisabled();
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
-                DolbyTooltip(nonDefaultActive ? "切至音乐室/混响大厅或开启「早反射外化」后可调"
-                                              : "切换内置离散耳模或导入本地耳模后可调", dpiScale_);
+                DolbyTooltip(nonDefaultActive ? "开启房间或「早反射外化」后可调"
+                                              : "切换耳模后可调", dpiScale_);
             }
         } else if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-            DolbyTooltip("裁剪空间残响尾长（双击重置）", dpiScale_);
+            DolbyTooltip("双击重置", dpiScale_);
         }
         cy += compact ? dp(30.0f) : dp(34.0f);
 
@@ -1247,10 +1234,10 @@ void SpatialStageApp::renderEarCalibrationSubPage(float width, float height, flo
         if (!erApplicable) {
             ImGui::EndDisabled();
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
-                DolbyTooltip(!nonDefaultActive ? "切换干声耳模后可用" : "当前文件已自带房间混响，无需早反射外化", dpiScale_);
+                DolbyTooltip(!nonDefaultActive ? "切换干声耳模后可用" : "当前文件自带房间混响", dpiScale_);
             }
         } else if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-            DolbyTooltip("在「无反射监听」模式下为干声耳模补充轻度早反射", dpiScale_);
+            DolbyTooltip("为干声耳模补充轻度早反射", dpiScale_);
         }
 
         const float erEndX = erTogX + CalcDolbyToggleWidth("开", "关", dpiScale_) + dp(10.0f);

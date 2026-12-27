@@ -30,8 +30,23 @@ void SpatialStageApp::renderPageSettings(float width, float height) {
 
     ImGui::SetCursorPos(ImVec2(padX, topY));
     ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, compactSet ? typo::kPageTitleTight : typo::kPageTitle);
+    const float pageTitleH = ImGui::GetTextLineHeight();
     ImGui::Text("设置");
     ImGui::PopFont();
+
+    // Right-aligned global app-exit action on the Settings header row (keeps all 4 glass cards 0-scrollbar!)
+    {
+        ImGui::PushFont(fonts_.regular, compactSet ? typo::kCaption : typo::kBody);
+        const char* exitLbl = "完全退出并还原所有音频路由";
+        const float exitBtnW = ImGui::CalcTextSize(exitLbl).x + dp(24.0f);
+        const float exitBtnH = dp(compactSet ? 30.0f : 34.0f);
+        ImGui::SetCursorPos(ImVec2(padX + contentW - exitBtnW, topY + (pageTitleH - exitBtnH) * 0.5f));
+        if (DolbyOutlineButton("完全退出并还原所有音频路由##set_exit", ImVec2(exitBtnW, exitBtnH), dpiScale_)) {
+            requestExit();
+            PostMessageW(hwnd_, WM_CLOSE, 0, 0);
+        }
+        ImGui::PopFont();
+    }
 
     const float colY = compactSet ? dp(54.0f) : dp(68.0f);
     const float availH = std::max(dp(340.0f), height - colY - dp(12.0f));
@@ -41,11 +56,18 @@ void SpatialStageApp::renderPageSettings(float width, float height) {
     const float rightW = contentW - leftW - colGap;
     const float cardPadX = dp(compactSet ? 16.0f : 20.0f);
     const float cardPadY = dp(compactSet ? 12.0f : 18.0f);
+    const float cardGapV = dp(compactSet ? 10.0f : 14.0f);
+    const float topRowH = std::max(dp(compactSet ? 242.0f : 316.0f),
+                                   std::floor((availH - cardGapV) * (compactSet ? 0.625f : 0.605f)));
+    const float botRowH = std::max(dp(132.0f), availH - cardGapV - topRowH);
 
-    auto beginGlassCard = [&](const char* id, ImVec2 pos, ImVec2 sz, ImGuiWindowFlags extraFlags = 0) {
+    auto beginGlassCard = [&](const char* id, ImVec2 pos, ImVec2 sz, ImGuiWindowFlags extraFlags = 0,
+                              float customPadY = -1.0f, float customItemSpY = -1.0f) {
         ImGui::SetCursorPos(pos);
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(cardPadX, cardPadY));
-        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(dp(8.0f), dp(compactSet ? 4.0f : 8.0f)));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,
+                            ImVec2(cardPadX, (customPadY >= 0.0f) ? customPadY : cardPadY));
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,
+                            ImVec2(dp(8.0f), (customItemSpY >= 0.0f) ? customItemSpY : dp(compactSet ? 4.0f : 8.0f)));
         ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(20.0f / 255.0f, 26.0f / 255.0f, 42.0f / 255.0f, 0.84f));
         ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(1.0f, 1.0f, 1.0f, 0.15f));
         ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 1.0f);
@@ -58,17 +80,18 @@ void SpatialStageApp::renderPageSettings(float width, float height) {
         ImGui::PopStyleColor(2);
     };
 
-    // ---- LEFT CARD: 常规与快捷键设置 (strictly zero-scrollbar across 1020x670..4K!) ----
-    beginGlassCard("##set_left_card", ImVec2(padX, colY), ImVec2(leftW, availH),
-                   ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    // ---- LEFT TOP CARD: 常规与快捷键 (aligned 1:1 with Right-Top 新手上手指南) ----
+    beginGlassCard("##set_left_card", ImVec2(padX, colY), ImVec2(leftW, topRowH), 0,
+                   dp(compactSet ? 10.0f : 15.0f), dp(compactSet ? 2.5f : 4.5f));
     {
+        const float baseX = ImGui::GetCursorPosX();
         const float topPadL = ImGui::GetCursorPosY();
         const float lw = ImGui::GetContentRegionAvail().x;
         const float cardInnerH = ImGui::GetContentRegionAvail().y;
         ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, compactSet ? typo::kCardTitleCompact : typo::kCardTitle);
         ImGui::Text("常规与快捷键");
         ImGui::PopFont();
-        ImGui::Dummy(ImVec2(0, compactSet ? dp(7) : dp(12)));
+        ImGui::Dummy(ImVec2(0, compactSet ? dp(2) : dp(5)));
 
         ImGui::PushFont(fonts_.regular, compactSet ? typo::kBody : typo::kControl);
         const float togW = CalcDolbyToggleWidth("开", "关", dpiScale_);
@@ -76,15 +99,15 @@ void SpatialStageApp::renderPageSettings(float width, float height) {
             const float rowY = ImGui::GetCursorPosY();
             const float maxLblW = std::max(dp(120.0f), lw - togW - dp(12.0f));
             const std::string disp = TruncateUtf8ToWidth(title, maxLblW);
-            ImGui::SetCursorPosY(rowY + dp(2.0f));
+            ImGui::SetCursorPos(ImVec2(baseX, rowY + dp(2.0f)));
             ImGui::TextColored(ImVec4(0.88f, 0.92f, 0.98f, 1.0f), "%s", disp.c_str());
             if (tip && *tip && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
                 DolbyTooltip(tip, dpiScale_);
             }
             ImGui::SameLine();
-            ImGui::SetCursorPos(ImVec2(cardPadX + lw - togW, rowY));
+            ImGui::SetCursorPos(ImVec2(baseX + lw - togW, rowY));
             const bool hit = DolbyToggle(id, val, "开", "关", dpiScale_);
-            ImGui::Dummy(ImVec2(0, compactSet ? dp(5) : dp(10)));
+            ImGui::Dummy(ImVec2(0, compactSet ? dp(1) : dp(3)));
             return hit;
         };
 
@@ -101,26 +124,28 @@ void SpatialStageApp::renderPageSettings(float width, float height) {
         }
         ImGui::PopFont();
 
-        ImGui::Dummy(ImVec2(0, compactSet ? dp(2) : dp(4)));
+        ImGui::Dummy(ImVec2(0, compactSet ? dp(1) : dp(2)));
         ImGui::Separator();
-        ImGui::Dummy(ImVec2(0, compactSet ? dp(6) : dp(10)));
+        ImGui::Dummy(ImVec2(0, compactSet ? dp(2) : dp(4)));
 
+        ImGui::SetCursorPosX(baseX);
         ImGui::PushFont(fonts_.regular, compactSet ? typo::kBody : typo::kControlStrong);
         ImGui::Text("环绕声虚拟开关快捷键");
         ImGui::SameLine();
         ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, compactSet ? typo::kCaption : typo::kAction);
         const std::string hkNow = TrayAndHotkey::formatHotkeyLabel(config_.hotkeyModifiers, config_.hotkeyVk);
-        ImGui::SetCursorPosX(cardPadX + lw - ImGui::CalcTextSize(hkNow.c_str()).x);
+        ImGui::SetCursorPosX(baseX + lw - ImGui::CalcTextSize(hkNow.c_str()).x);
         ImGui::TextColored(hotkeyConflict_ ? ImVec4(1.0f, 0.45f, 0.45f, 1.0f) : ImVec4(0.15f, 0.85f, 0.96f, 1.0f),
                            "%s", hkNow.c_str());
         ImGui::PopFont();
         ImGui::PopFont();
-        ImGui::Dummy(ImVec2(0, compactSet ? dp(5) : dp(8)));
+        ImGui::Dummy(ImVec2(0, dp(2)));
 
         ImGui::PushFont(fonts_.regular, compactSet ? typo::kCaptionTight : typo::kBody);
         const float hkGap = dp(8.0f);
         const float hkBtnW = std::floor((lw - hkGap * 2.0f) / 3.0f);
-        const float setBtnH = dp(compactSet ? 28.0f : 34.0f);
+        const float setBtnH = dp(compactSet ? 26.0f : 31.0f);
+        ImGui::SetCursorPosX(baseX);
         if (DolbyOutlineButton("Win+Alt+V", ImVec2(hkBtnW, setBtnH), dpiScale_,
                                config_.hotkeyVk == 'V' && (config_.hotkeyModifiers & MOD_WIN))) {
             config_.hotkeyModifiers = MOD_WIN | MOD_ALT;
@@ -137,7 +162,7 @@ void SpatialStageApp::renderPageSettings(float width, float height) {
             changed = true;
         }
         ImGui::SameLine(0, hkGap);
-        if (DolbyOutlineButton("Ctrl+Alt+V", ImVec2(hkBtnW, setBtnH), dpiScale_,
+        if (DolbyOutlineButton("Ctrl+Alt+V", ImVec2(lw - (hkBtnW + hkGap) * 2.0f, setBtnH), dpiScale_,
                                config_.hotkeyVk == 'V' && (config_.hotkeyModifiers & MOD_CONTROL))) {
             config_.hotkeyModifiers = MOD_CONTROL | MOD_ALT;
             config_.hotkeyVk = 'V';
@@ -145,31 +170,101 @@ void SpatialStageApp::renderPageSettings(float width, float height) {
             changed = true;
         }
 
-        ImGui::Dummy(ImVec2(0, compactSet ? dp(8) : dp(12)));
+        const float testBtnY = std::max(ImGui::GetCursorPosY() + dp(compactSet ? 5.0f : 8.0f),
+                                        topPadL + cardInnerH - setBtnH);
+        ImGui::SetCursorPos(ImVec2(baseX, testBtnY));
         if (DolbyOutlineButton("测试桌面提示弹窗##set_test_osd", ImVec2(lw, setBtnH), dpiScale_)) {
             osd_.showToast(L"空间环绕声已启用", L"音乐  |  135° 全景空间声场", true);
-        }
-
-        // Anchor exit button cleanly near bottom of card with crisp divider (zero scrollbar, balanced height!)
-        const float exitBtnH = dp(compactSet ? 32.0f : 38.0f);
-        const float sepPad = dp(compactSet ? 8.0f : 12.0f);
-        const float minSepY = ImGui::GetCursorPosY() + dp(compactSet ? 6.0f : 10.0f);
-        const float bottomExitY = std::max(minSepY + sepPad, topPadL + cardInnerH - exitBtnH);
-        ImGui::SetCursorPosY(bottomExitY - sepPad);
-        ImGui::Separator();
-        ImGui::SetCursorPosY(bottomExitY);
-        if (DolbyOutlineButton("完全退出并还原所有音频路由##set_exit", ImVec2(lw, exitBtnH), dpiScale_)) {
-            requestExit();
-            PostMessageW(hwnd_, WM_CLOSE, 0, 0);
         }
         ImGui::PopFont();
     }
     endGlassCard();
 
+    // ---- LEFT BOTTOM CARD: 音频引擎 (STANDALONE GLASS CAPSULE ALIGNED 1:1 WITH RIGHT-BOTTOM ABOUT CARD!) ----
+    beginGlassCard("##set_engine_card", ImVec2(padX, colY + topRowH + cardGapV), ImVec2(leftW, botRowH), 0,
+                   dp(compactSet ? 10.0f : 15.0f), dp(compactSet ? 2.0f : 5.0f));
+    {
+        const float baseX = ImGui::GetCursorPosX();
+        const float lw = ImGui::GetContentRegionAvail().x;
+        ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, compactSet ? typo::kCardTitleCompact : typo::kCardTitle);
+        ImGui::Text("音频引擎");
+        ImGui::PopFont();
+        ImGui::Dummy(ImVec2(0, compactSet ? dp(3) : dp(8)));
+
+        // 1) 音频桥接延迟档
+        {
+            const auto& tel = audioCtrl_.telemetry();
+            const bool exclNow = (tel.exclusiveActive.load(std::memory_order_relaxed) != 0);
+            const auto fbReason = static_cast<ExclusiveFallbackReason>(
+                tel.exclusiveFallbackReason.load(std::memory_order_relaxed));
+            const float hdrY = ImGui::GetCursorPosY();
+            ImGui::SetCursorPosX(baseX);
+            ImGui::PushFont(fonts_.regular, compactSet ? typo::kCaption : typo::kBody);
+            const float hdrLineH = ImGui::GetTextLineHeight();
+            ImGui::TextColored(ImVec4(0.84f, 0.89f, 0.96f, 1.0f), "音频桥接延迟档");
+            ImGui::PopFont();
+
+            ImGui::PushFont(fonts_.regular, typo::kCaptionTight);
+            const char* bTag = exclNow ? "独占直出中"
+                             : (config_.bridgeLatencyProfile == BridgeLatencyProfile::ExclusiveLowLatency &&
+                                fbReason != ExclusiveFallbackReason::None && fbReason != ExclusiveFallbackReason::NotRequested)
+                                   ? "已安全回落共享"
+                                   : (audioCtrl_.latencyProfile() == BridgeLatencyProfile::LowLatency ? "低延迟运行中" : "标准稳健");
+            const ImVec4 bTagCol = exclNow ? ImVec4(0.20f, 0.86f, 0.58f, 1.0f)
+                                 : (config_.bridgeLatencyProfile == BridgeLatencyProfile::ExclusiveLowLatency && !exclNow)
+                                       ? ImVec4(0.98f, 0.78f, 0.30f, 1.0f)
+                                       : ImVec4(0.38f, 0.85f, 1.0f, 1.0f);
+            ImGui::SetCursorPos(ImVec2(baseX + lw - ImGui::CalcTextSize(bTag).x,
+                                       hdrY + (hdrLineH - ImGui::GetTextLineHeight()) * 0.5f));
+            ImGui::TextColored(bTagCol, "%s", bTag);
+            ImGui::PopFont();
+
+            ImGui::SetCursorPos(ImVec2(baseX, hdrY + hdrLineH + dp(compactSet ? 2.5f : 5.0f)));
+            const bool tightSeg = (lw < dp(330.0f));
+            ImGui::PushFont(fonts_.regular, tightSeg ? typo::kCaptionTight : typo::kCaption);
+            const char* brItemsShort[3] = { "标准", "低延迟", "独占" };
+            const char* brItemsFull[3] = { "标准稳健", "竞技低延迟", "独占低延迟" };
+            int brIdx = static_cast<int>(config_.bridgeLatencyProfile);
+            if (DolbySegmented("##set_bridge_lat", tightSeg ? brItemsShort : brItemsFull, 3, &brIdx,
+                               lw, dp(compactSet ? 27.0f : 34.0f), dpiScale_)) {
+                applyBridgeLatencyProfile(static_cast<BridgeLatencyProfile>(brIdx), /*isManual=*/true, true);
+            }
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+                DolbyTooltip("标准：稳健 · 低延迟：竞技 · 独占：最低延迟", dpiScale_);
+            }
+            ImGui::PopFont();
+        }
+
+        ImGui::Dummy(ImVec2(0, compactSet ? dp(4) : dp(10)));
+
+        // 2) 输入声道模式
+        {
+            const float hdrY = ImGui::GetCursorPosY();
+            ImGui::SetCursorPosX(baseX);
+            ImGui::PushFont(fonts_.regular, compactSet ? typo::kCaption : typo::kBody);
+            const float hdrLineH = ImGui::GetTextLineHeight();
+            ImGui::TextColored(ImVec4(0.84f, 0.89f, 0.96f, 1.0f), "输入声道模式");
+            ImGui::PopFont();
+
+            ImGui::SetCursorPos(ImVec2(baseX, hdrY + hdrLineH + dp(compactSet ? 2.5f : 5.0f)));
+            const bool tightIn = (lw < dp(345.0f));
+            ImGui::PushFont(fonts_.regular, tightIn ? typo::kCaptionTight : typo::kCaption);
+            const char* inItemsShort[3] = { "自动", "强制 2.0", "强制 7.1" };
+            const char* inItemsFull[3] = { "自动识别", "强制立体声", "强制原生 7.1" };
+            int inIdx = static_cast<int>(config_.params.inputOverride);
+            if (DolbySegmented("##set_in_mode", tightIn ? inItemsShort : inItemsFull, 3, &inIdx,
+                               lw, dp(compactSet ? 27.0f : 34.0f), dpiScale_)) {
+                config_.params.inputOverride = static_cast<InputOverride>(inIdx);
+                changed = true;
+            }
+            ImGui::PopFont();
+        }
+    }
+    endGlassCard();
+
     // ---- RIGHT TOP CARD: 新手上手指南（与主界面一致的极简 2 步 + 采样率备注） ----
-    const float cardGapV = dp(compactSet ? 10.0f : 14.0f);
-    const float guideH = std::max(dp(248.0f), std::floor((availH - cardGapV) * (compactSet ? 0.62f : 0.59f)));
-    const float aboutH = std::max(dp(128.0f), availH - cardGapV - guideH);
+    const float guideH = topRowH;
+    const float aboutH = botRowH;
 
     beginGlassCard("##set_guide_card", ImVec2(rightX, colY), ImVec2(rightW, guideH));
     {
