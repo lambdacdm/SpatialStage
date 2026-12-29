@@ -3,6 +3,7 @@
 #include <array>
 #include <vector>
 
+#include "dsp/adjustable_room_3oa.h"
 #include "dsp/custom_sofa_3oa.h"
 #include "dsp/discrete_pinna.h"
 #include "dsp/eq_bank.h"
@@ -34,8 +35,22 @@ public:
     // Call once on the RT audio thread entry to prevent x86 subnormal CPU spikes.
     static void enableAudioThreadFtzDaz() noexcept;
 
-    // UI/Control thread publishes a new parameter snapshot (wait-free).
-    void publishParams(const SpatialParams& params) noexcept { paramsBuf_.write(params); }
+    // UI/Control thread publishes a new parameter snapshot (wait-free, strictly noexcept & 0-alloc!).
+    void publishParams(const SpatialParams& params) noexcept {
+        if (params.outputTarget == OutputTarget::Headphones &&
+            !params.workshopEnabled && params.pinnaProfileId == 0) {
+            adjustableRoom_.requestBuildAsync(params.virtualRoom, params.roomProfile, params.listeningDistanceM);
+        } else {
+            adjustableRoom_.markNativeOrBypassed();
+        }
+        paramsBuf_.write(params);
+    }
+
+    // Early non-blocking shutdown signal for background room-builder worker thread.
+    void beginShutdown() noexcept { adjustableRoom_.beginShutdown(); }
+    // Deterministic synchronization barrier for unit tests & offline bench.
+    void waitForAdjustableRoomIdle() { adjustableRoom_.waitForIdle(); }
+    const AdjustableRoom3OADecoder& adjustableRoom() const noexcept { return adjustableRoom_; }
 
     // Set calibrated static makeup gains (dB) measured by calibrate_modes.exe.
     void setModeCalibrationDb(EngineMode mode, RoomProfile room, float gainDb) noexcept;
@@ -126,6 +141,7 @@ private:
 
     // Pre-allocated engines (switching latency mode / engine / room = 0 heap allocs!)
     Obr3OAPool obrPool_;
+    AdjustableRoom3OADecoder adjustableRoom_;
     WideStage3OAUpmixer upmixers_[3]; // 0=VideoLowLatency, 1=MusicBalanced, 2=MusicHighRes
     LR4Crossover lr4_;
     EqBank eq_;
@@ -198,6 +214,7 @@ private:
     float cachedUnifiedTotalDb_ = 0.0f;
     bool lastUseDiscretePinna_ = false;
     bool lastUseCustom3OA_ = false;
+    bool lastUseAdjustableRoom_ = false;
     bool lastWorkshopActive_ = false;
     RoomProfile lastWorkshopRoom_ = RoomProfile::Ambient;
     int directDrainBlocks_ = 0;

@@ -303,11 +303,6 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
             ++flavorPreampEpoch_;
             pushParamsAndSave(true);
         }
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-            DolbyTooltip(p.eqAutoLoudnessEnabled ? "关闭自动等响，恢复上次手动 Preamp"
-                                                 : "启用 BS.1770 自动等响补偿",
-                         dpiScale_);
-        }
         if (!masterOn) ImGui::PopStyleVar();
         ImGui::PopFont();
     }

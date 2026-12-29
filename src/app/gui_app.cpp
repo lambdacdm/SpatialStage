@@ -223,6 +223,7 @@ void SpatialStageApp::detachShellUi() {
 void SpatialStageApp::shutdown() {
     if (shutdownDone_) return;
     shutdownDone_ = true;
+    engine_.beginShutdown();
     abortHearingTest();
     detachShellUi();
     updateChecker_.shutdown();
@@ -251,6 +252,7 @@ void SpatialStageApp::shutdown() {
 void SpatialStageApp::onSystemShutdown(bool isOsShutdown) {
     if (shutdownDone_) return;
     shutdownDone_ = true;
+    engine_.beginShutdown();
 
     // 1. Pure in-process detach (< 10 us): NEVER call Shell_NotifyIconW(NIM_DELETE) or DestroyWindow(osd_)
     //    inside WM_ENDSESSION (synchronous explorer.exe RPC stalls during Windows shutdown!).
@@ -299,6 +301,27 @@ void SpatialStageApp::applyActiveSceneToParams() noexcept {
         ConfigStore::applyHeadphoneConfig(
             config_, config_.sceneHeadphones[static_cast<size_t>(activeSceneSlot())]);
     }
+    seedLastDistForActiveScene();
+}
+
+void SpatialStageApp::seedLastDistForActiveScene() noexcept {
+    const int plane = uiIsGreenMode_ ? 1 : 0;
+    const size_t slotIdx = static_cast<size_t>(activeSceneSlot());
+    const size_t vrIdx = static_cast<size_t>(std::clamp(static_cast<int>(config_.params.virtualRoom), 0, 1));
+    lastDistByRoom_[plane][slotIdx][vrIdx] = clampListeningDistanceM(config_.params.virtualRoom, config_.params.listeningDistanceM);
+}
+
+void SpatialStageApp::switchVirtualRoom(VirtualRoom nextRoom) noexcept {
+    const VirtualRoom curRoom = config_.params.virtualRoom;
+    if (nextRoom == curRoom) return;
+    const int plane = uiIsGreenMode_ ? 1 : 0;
+    const size_t slotIdx = static_cast<size_t>(activeSceneSlot());
+    const size_t oldIdx = static_cast<size_t>(std::clamp(static_cast<int>(curRoom), 0, 1));
+    const size_t newIdx = static_cast<size_t>(std::clamp(static_cast<int>(nextRoom), 0, 1));
+    lastDistByRoom_[plane][slotIdx][oldIdx] = clampListeningDistanceM(curRoom, config_.params.listeningDistanceM);
+    config_.params.virtualRoom = nextRoom;
+    config_.params.listeningDistanceM = clampListeningDistanceM(nextRoom, lastDistByRoom_[plane][slotIdx][newIdx]);
+    ++capsuleEpoch_;
 }
 
 void SpatialStageApp::syncActiveParamsToCurrentScene() noexcept {
@@ -312,6 +335,8 @@ void SpatialStageApp::syncActiveParamsToCurrentScene() noexcept {
     if (gameOverlayEngaged_ && !lastGameDecision_.sceneOverriddenByUser && !lastGameDecision_.activeGameKey.empty()) {
         GameAcousticProfile cur{};
         cur.roomProfile = static_cast<int>(config_.params.roomProfile);
+        cur.virtualRoom = static_cast<int>(config_.params.virtualRoom);
+        cur.listeningDistanceM = config_.params.listeningDistanceM;
         cur.vocalDirectMix = config_.params.vocalDirectMix;
         cur.levelerStrength = static_cast<int>(config_.params.levelerStrength);
         cur.dspLatencyMode = static_cast<int>(config_.params.latencyMode);
@@ -342,17 +367,37 @@ void SpatialStageApp::syncActiveParamsToCurrentScene() noexcept {
     ConfigStore::captureSceneProfile(activeSceneProfileMut(), config_.params);
 }
 
-void SpatialStageApp::syncPinnaRoomIfNeeded(RoomProfile targetRoom) {
-    if (config_.params.pinnaProfileId != static_cast<int>(PinnaProfileId::ObrDefault) &&
-        earUi_.pinnaMetrics.isDryHrir &&
-        targetRoom != earUi_.lastBuiltPinnaRoom) {
-        rebuildActivePinnaSlot(false, &targetRoom);
+void SpatialStageApp::syncPinnaRoomIfNeeded(RoomProfile targetRoom,
+                                            VirtualRoom* overrideVirtualRoom,
+                                            float* overrideDistM,
+                                            bool isDragging) {
+    if (config_.params.pinnaProfileId == static_cast<int>(PinnaProfileId::ObrDefault) ||
+        !earUi_.pinnaMetrics.isDryHrir) {
+        return;
     }
+    const VirtualRoom targetVr = overrideVirtualRoom ? *overrideVirtualRoom : config_.params.virtualRoom;
+    const float targetDist = clampListeningDistanceM(
+        targetVr, overrideDistM ? *overrideDistM : config_.params.listeningDistanceM);
+    const bool needRebuild = (targetRoom != earUi_.lastBuiltPinnaRoom) ||
+                             (targetVr != earUi_.lastBuiltPinnaVirtualRoom) ||
+                             (std::abs(targetDist - earUi_.lastBuiltPinnaDistanceM) >= 0.05f);
+    if (!needRebuild) return;
+    if (isDragging) {
+        const auto now = std::chrono::steady_clock::now();
+        if (std::chrono::duration_cast<std::chrono::milliseconds>(now - earUi_.lastPinnaRebuildTime).count() < 80) {
+            return;
+        }
+    }
+    VirtualRoom vrCopy = targetVr;
+    float dCopy = targetDist;
+    rebuildActivePinnaSlot(false, &targetRoom, &vrCopy, &dCopy);
 }
 
 void SpatialStageApp::pushParamsAndSave(bool saveToDisk) {
+    seedLastDistForActiveScene();
     syncActiveParamsToCurrentScene();
-    syncPinnaRoomIfNeeded(config_.params.roomProfile);
+    const bool isActivelyDragging = (domeDragAxis_ != DomeDragAxis::None) && ImGui::IsMouseDown(ImGuiMouseButton_Left);
+    syncPinnaRoomIfNeeded(config_.params.roomProfile, nullptr, nullptr, isActivelyDragging && !saveToDisk);
     engine_.publishParams(config_.params);
     if (smokeTestMode_) return; // Hard isolation: smoke tests NEVER dirty or overwrite user config.ini!
     configDirty_ = true;
@@ -381,6 +426,7 @@ void SpatialStageApp::smokeForceGreenMode() noexcept {
     applyActiveSceneToParams();
     syncFlavorUiAfterSceneChange();
     syncHeadphoneUiAfterSceneChange();
+    ++capsuleEpoch_;
     engine_.publishParams(config_.params);
 }
 
@@ -567,6 +613,9 @@ void SpatialStageApp::resetCurrentSceneToDefault() {
                             config_.params.eqMasterBypass;
     activeSceneProfileMut() = ConfigStore::defaultSceneProfile(uiIsGreenMode_, slot);
     if (keepBypass) activeSceneProfileMut().eqMasterBypass = true;
+    const int plane = uiIsGreenMode_ ? 1 : 0;
+    lastDistByRoom_[plane][static_cast<size_t>(slot)][0] = virtualRoomDefaultDistanceM(VirtualRoom::ListeningRoom);
+    lastDistByRoom_[plane][static_cast<size_t>(slot)][1] = virtualRoomDefaultDistanceM(VirtualRoom::CinemaHall);
     preferred71Engine_ = EngineMode::WideStage71OBR;
     if (config_.params.outputTarget != OutputTarget::Headphones) {
         config_.params.lfeTrimMinus10Db = false;
@@ -719,6 +768,8 @@ int64_t SpatialStageApp::appMonotonicMs() const noexcept {
 
 void SpatialStageApp::applyGameAcousticOverlay(const GameAcousticProfile& prof, bool isNativeSurround) noexcept {
     config_.params.roomProfile = static_cast<RoomProfile>(std::clamp(prof.roomProfile, 0, 2));
+    config_.params.virtualRoom = static_cast<VirtualRoom>(std::clamp(prof.virtualRoom, 0, 1));
+    config_.params.listeningDistanceM = clampListeningDistanceM(config_.params.virtualRoom, prof.listeningDistanceM);
     config_.params.vocalDirectMix = std::clamp(prof.vocalDirectMix, 0.0f, 1.0f);
     config_.params.levelerStrength = static_cast<LevelerStrength>(std::clamp(prof.levelerStrength, 0, 3));
     if (isNativeSurround) {
@@ -731,6 +782,7 @@ void SpatialStageApp::applyGameAcousticOverlay(const GameAcousticProfile& prof, 
         config_.params.ambienceAmount = std::clamp(prof.ambienceAmount, 0.0f, 1.5f);
         config_.params.diffuseAmbientSend = std::clamp(prof.diffuseAmbientSend, 0.0f, 1.0f);
     }
+    seedLastDistForActiveScene();
 }
 
 void SpatialStageApp::applyBridgeLatencyProfile(BridgeLatencyProfile profile, bool isManual, bool saveToDisk) {
@@ -1014,7 +1066,9 @@ void SpatialStageApp::tickPeriodic(bool windowVisible) {
         earUi_.customSupports3OA) {
         const auto wsTel = engine_.readWorkshopTelemetryUi();
         if (wsTel.activeRoom != RoomProfile::Direct) {
-            syncPinnaRoomIfNeeded(wsTel.activeRoom);
+            VirtualRoom wsVr = VirtualRoom::ListeningRoom;
+            float wsDist = 1.5f;
+            syncPinnaRoomIfNeeded(wsTel.activeRoom, &wsVr, &wsDist, false);
         }
     }
     tickAutoEqOnlineStatus();
@@ -1078,6 +1132,9 @@ UiFrameFingerprint SpatialStageApp::computeUiFrameFingerprint() const noexcept {
     fp.openEarWizard = earUi_.openWizardRequested || earUi_.wizardOpen;
     fp.activePage = static_cast<int>(activePage_);
     fp.activeScene = static_cast<int>(activeSceneSlot());
+    fp.roomProfile = static_cast<int>(config_.params.roomProfile);
+    fp.virtualRoom = static_cast<int>(config_.params.virtualRoom);
+    fp.listeningDistanceBits = eq_ui::canonFloatBits(config_.params.listeningDistanceM);
     fp.spatialEnabled = config_.params.spatialEnabled;
     fp.soundstageAdvOpen = soundstageAdvOpen_;
     fp.eqMasterBypass = config_.params.eqMasterBypass;

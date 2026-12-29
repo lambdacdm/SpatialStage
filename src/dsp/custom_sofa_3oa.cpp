@@ -445,7 +445,7 @@ double CustomSofa3OADecoder::measure3OABs1770DiffuseEnergy(const std::array<std:
     if (maxLen <= 0) return 1.0;
 
     int nFft = 512;
-    while (nFft < maxLen && nFft < 32768) nFft <<= 1;
+    while (nFft < maxLen && nFft < 131072) nFft <<= 1;
     const int half = nFft / 2;
     const double fs = static_cast<double>(std::clamp(sampleRate, 22050, 192000));
     const double binHz = fs / static_cast<double>(nFft);
@@ -1168,7 +1168,9 @@ CustomSofa3OACompileResult CustomSofa3OADecoder::compileFromParsedSofa(const Par
 // Offline 3OA Spherical-Harmonic Room Builder (Mirror+Rotation ER + Iso-24 Velvet Tail)
 // =============================================================================
 bool CustomSofa3OADecoder::buildAndPublishSlot(RoomProfile room, float decayPct, bool earlyRefOn,
-                                               CustomSofa3OAMetrics* outMetrics) {
+                                               CustomSofa3OAMetrics* outMetrics,
+                                               VirtualRoom virtualRoom,
+                                               float listeningDistanceM) {
     if (!prepared_ || !hasCompiledDry_.load(std::memory_order_acquire)) return false;
     std::lock_guard<std::mutex> lk(buildMu_);
     if (dryShL_[0].empty()) return false;
@@ -1187,9 +1189,16 @@ bool CustomSofa3OADecoder::buildAndPublishSlot(RoomProfile room, float decayPct,
     const int tDirect = std::clamp(dryBaseMetrics_.peakDelaySamples, 0, dryLen - 1);
 
     if (wantRoom) {
+        const bool isCinema = (virtualRoom == VirtualRoom::CinemaHall);
+        const float r0 = virtualRoomDefaultDistanceM(virtualRoom);
+        const float safeDist = clampListeningDistanceM(virtualRoom, listeningDistanceM);
+        const float distMul = safeDist / r0; // Exact 1.0f at (ListeningRoom, 1.5 m) & (CinemaHall, 3.0 m)!
+        const float delayMul = isCinema ? 1.75f : 1.0f;
         const bool isHall = (room == RoomProfile::Reverberant);
         const bool isAmb  = (room == RoomProfile::Ambient);
-        const double tailSec = isHall ? 0.300 : (isAmb ? 0.165 : 0.105);
+        const double tailSec = isCinema
+            ? (isHall ? 0.340 : (isAmb ? 0.300 : 0.140))
+            : (isHall ? 0.300 : (isAmb ? 0.165 : 0.105));
         const int tailLen = std::clamp(static_cast<int>(std::round(fsD * tailSec)), dryLen + 256, maxRoomTaps);
 
         for (int q = 0; q < kNumSH; ++q) {
@@ -1248,12 +1257,12 @@ bool CustomSofa3OADecoder::buildAndPublishSlot(RoomProfile room, float decayPct,
             return mats;
         }();
 
-        const float erScale = isHall ? 1.25f : (isAmb ? 0.92f : 0.65f);
+        const float erScale = (isHall ? 1.25f : (isAmb ? 0.92f : 0.65f)) * distMul;
         std::array<float, kNumSH> lpL{}, lpR{};
         for (int ti = 0; ti < 12; ++ti) {
             const auto& tap = kErTaps[ti];
             const auto& Mt = kErMats[static_cast<size_t>(ti)];
-            const int dSamp = static_cast<int>(std::lround(static_cast<double>(tap.delayMs) * 0.001 * fsD));
+            const int dSamp = static_cast<int>(std::lround(static_cast<double>(tap.delayMs * delayMul) * 0.001 * fsD));
             const float gTap = tap.gain * erScale;
             const float a = tap.lpfAlpha;
             lpL.fill(0.0f);
@@ -1303,10 +1312,10 @@ bool CustomSofa3OADecoder::buildAndPublishSlot(RoomProfile room, float decayPct,
             }
         }
 
-        const int tailStart = static_cast<int>(std::lround(0.024 * fsD));
+        const int tailStart = static_cast<int>(std::lround((isCinema ? 0.032 : 0.024) * fsD));
         const int gridStep = std::max(12, static_cast<int>(std::lround(fsD / 1400.0))); // ~1400 pulses/sec
-        const double baseTau = isHall ? 0.115 : (isAmb ? 0.052 : 0.032);
-        const double baseTailGain = isHall ? 0.095 : (isAmb ? 0.052 : 0.028);
+        const double baseTau = (isHall ? 0.115 : (isAmb ? 0.052 : 0.032)) * (isCinema ? 1.45 : 1.0);
+        const double baseTailGain = (isHall ? 0.095 : (isAmb ? 0.052 : 0.028)) * static_cast<double>(distMul);
         constexpr double kOrderGain[4] = { 1.0, 0.52, 0.24, 0.11 };
         constexpr double kOrderTauMul[4] = { 1.0, 0.85, 0.72, 0.60 };
 

@@ -355,7 +355,7 @@ void SpatialStageApp::renderPageAppsGlobal(float width, float height) {
                 }
                 if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
                     const GameGenreHint gh = game_preset_util::classifyGameGenreHint(g.exeName, g.fullPath);
-                    const char* hintStr = (gh == GameGenreHint::CompetitiveFps) ? "自动识别：竞技 FPS（无反射 + 低延迟）"
+                    const char* hintStr = (gh == GameGenreHint::CompetitiveFps) ? "自动识别：竞技 FPS（直达声 + 低延迟）"
                                         : (gh == GameGenreHint::Immersive3A)    ? "自动识别：3A 沉浸（宽声场 + 低延迟）"
                                         : (gh == GameGenreHint::RhythmOptOut)   ? "自动识别：音游（自动跳过）"
                                                                                 : "自动识别：通用游戏（3A 沉浸 + 低延迟）";

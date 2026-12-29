@@ -78,12 +78,13 @@ bool DolbySegmented(const char* id, const char* const* labels, int count, int* s
 bool DolbyRadioRow(const char* id, const char* primaryText, const char* tagText,
                    bool selected, bool dimmed, ImU32 tagCol, float width, float s);
 
-// Editable numeric capsule with obvious recessed input field ("声场宽度 [ 135 ] °")
-// Supports keyboard typing (Enter/unfocus), mouse wheel, right-click reset, and hover highlight feedback.
+// Editable numeric capsule with obvious recessed input field ("声场宽度 [ 135 ] °" / "听音距离 [ 1.5 ] m")
+// IME-safe decimal editing, Escape cancel, mouse wheel, right-click reset, disabled/dimmed gating & compact sizing.
 bool DolbyNumberCapsule(const char* id, const char* label, const char* unit,
                         float* val, float vMin, float vMax, float defaultVal, float wheelStep,
                         char* buf, size_t bufSize, ImU32 accentCol, float s,
-                        bool* outHoveredOrActive = nullptr, float* outWidth = nullptr);
+                        bool* outHoveredOrActive = nullptr, float* outWidth = nullptr,
+                        int decimals = 0, bool dimmed = false, bool compact = false);
 
 // Clean minimalist outline button (matches Dolby Access "默认" button)
 bool DolbyOutlineButton(const char* label, ImVec2 size, float s, bool highlighted = false,

@@ -77,10 +77,12 @@ public:
     // Convenience standalone wrapper (for unit tests).
     CustomSofa3OACompileResult compileFromSofaMemory(const uint8_t* bytes, size_t size);
 
-    // Build and wait-free publish active room (Direct / Ambient / Reverberant + Decay + EarlyRef)
-    // and Direct split kernel into a free slot of the 4-slot pool.
+    // Build and wait-free publish active room (Direct / Ambient / Reverberant + Decay + EarlyRef
+    // + optional VirtualRoom & listeningDistanceM) and Direct split kernel into a free slot.
     bool buildAndPublishSlot(RoomProfile room, float decayPct, bool earlyRefOn,
-                             CustomSofa3OAMetrics* outMetrics = nullptr);
+                             CustomSofa3OAMetrics* outMetrics = nullptr,
+                             VirtualRoom virtualRoom = VirtualRoom::ListeningRoom,
+                             float listeningDistanceM = 1.5f);
 
     // Clear loaded 3OA profile (call AFTER publishing ObrDefault to avoid RT bounce).
     void clear();

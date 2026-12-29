@@ -145,6 +145,8 @@ bool parseHeadphoneSceneField(HeadphoneSceneConfig& h, const std::string& field,
 void writeSceneProfile(std::ofstream& f, const std::string& pfx, const SceneProfile& s) {
     f << pfx << "engineMode=" << static_cast<int>(s.engineMode) << "\n";
     f << pfx << "roomProfile=" << static_cast<int>(s.roomProfile) << "\n";
+    f << pfx << "virtualRoom=" << static_cast<int>(s.virtualRoom) << "\n";
+    f << pfx << "listeningDistanceM=" << clampListeningDistanceM(s.virtualRoom, s.listeningDistanceM) << "\n";
     f << pfx << "latencyMode=" << static_cast<int>(s.latencyMode) << "\n";
     f << pfx << "stretchMaxDeg=" << s.stretchMaxDeg << "\n";
     f << pfx << "stretchCurve=" << s.stretchCurve << "\n";
@@ -199,6 +201,13 @@ bool parseSceneField(SceneProfile& s, const std::string& field, const std::strin
         return true;
     }
     if (field == "roomProfile") { s.roomProfile = static_cast<RoomProfile>(std::clamp(asInt(), 0, 2)); return true; }
+    if (field == "virtualRoom") { s.virtualRoom = static_cast<VirtualRoom>(std::clamp(asInt(), 0, static_cast<int>(VirtualRoom::Count) - 1)); return true; }
+    if (field == "listeningDistanceM") {
+        // Broad union clamp [0.8, 4.5] here; room-specific clamp runs AFTER full INI parse so key order never truncates CinemaHall!
+        const float raw = static_cast<float>(std::atof(v.c_str()));
+        s.listeningDistanceM = std::isfinite(raw) ? std::clamp(raw, 0.8f, 4.5f) : 1.5f;
+        return true;
+    }
     if (field == "latencyMode") { s.latencyMode = static_cast<LatencyMode>(std::clamp(asInt(), 0, 2)); return true; }
     if (field == "stretchMaxDeg") { s.stretchMaxDeg = std::clamp(asFlt(), 30.0f, 135.0f); return true; }
     if (field == "stretchCurve") { s.stretchCurve = std::clamp(asFlt(), 0.40f, 1.50f); return true; }
@@ -335,6 +344,8 @@ SceneProfile ConfigStore::defaultSceneProfile(bool isGreen, SceneSlot slot) noex
         case SceneSlot::Movie:
             s.engineMode = EngineMode::WideStage3OA;
             s.roomProfile = RoomProfile::Ambient;
+            s.virtualRoom = VirtualRoom::CinemaHall;
+            s.listeningDistanceM = 3.0f;
             s.latencyMode = LatencyMode::VideoLowLatency;
             s.stretchMaxDeg = 90.0f;
             s.stretchCurve = 0.50f;
@@ -501,6 +512,8 @@ void ConfigStore::mirrorLiveHeadphoneToAllScenes(AppConfig& cfg) noexcept {
 void ConfigStore::applySceneProfile(SpatialParams& dst, const SceneProfile& src) noexcept {
     dst.engineMode = src.engineMode;
     dst.roomProfile = src.roomProfile;
+    dst.virtualRoom = src.virtualRoom;
+    dst.listeningDistanceM = clampListeningDistanceM(src.virtualRoom, src.listeningDistanceM);
     dst.latencyMode = src.latencyMode;
     dst.stretchMaxDeg = src.stretchMaxDeg;
     dst.stretchCurve = src.stretchCurve;
@@ -540,6 +553,8 @@ void ConfigStore::applySceneProfile(SpatialParams& dst, const SceneProfile& src)
 void ConfigStore::captureSceneProfile(SceneProfile& dst, const SpatialParams& src) noexcept {
     dst.engineMode = src.engineMode;
     dst.roomProfile = src.roomProfile;
+    dst.virtualRoom = src.virtualRoom;
+    dst.listeningDistanceM = clampListeningDistanceM(src.virtualRoom, src.listeningDistanceM);
     dst.latencyMode = src.latencyMode;
     dst.stretchMaxDeg = src.stretchMaxDeg;
     dst.stretchCurve = src.stretchCurve;
@@ -586,6 +601,8 @@ bool ConfigStore::isSceneAtDefault(bool isGreen, SceneSlot slot, const SceneProf
     }
 
     if (cur.roomProfile != def.roomProfile) return false;
+    if (cur.virtualRoom != def.virtualRoom) return false;
+    if (!nearF(cur.listeningDistanceM, def.listeningDistanceM, 0.02f)) return false;
     if (cur.levelerStrength != def.levelerStrength) return false;
     if (cur.eqEnabled != def.eqEnabled) return false;
     if (cur.eqAutoLoudnessEnabled != def.eqAutoLoudnessEnabled) return false;
@@ -1488,6 +1505,10 @@ bool ConfigStore::loadFromPath(const std::wstring& path, AppConfig& cfg, bool pe
     for (int i = 0; i < static_cast<int>(SceneSlot::Count); ++i) {
         ensureStarterTenBand(cfg.blueScenes[static_cast<size_t>(i)]);
         ensureStarterTenBand(cfg.greenScenes[static_cast<size_t>(i)]);
+        auto& bs = cfg.blueScenes[static_cast<size_t>(i)];
+        auto& gs = cfg.greenScenes[static_cast<size_t>(i)];
+        bs.listeningDistanceM = clampListeningDistanceM(bs.virtualRoom, bs.listeningDistanceM);
+        gs.listeningDistanceM = clampListeningDistanceM(gs.virtualRoom, gs.listeningDistanceM);
     }
 
     // ALWAYS boot into Blue plane (bridge hasn't detected native 5.1/7.1 yet; tickPeriodic switches

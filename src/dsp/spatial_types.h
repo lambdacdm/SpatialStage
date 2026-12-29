@@ -15,11 +15,47 @@ enum class EngineMode : int {
 };
 
 enum class RoomProfile : int {
-    Ambient = 0,     // Default: BS.1116 listening room (with built-in +1.5dB@5.5k / +1.8dB@7.6k)
-    Direct = 1,      // Anechoic KU100 MagLS (256 taps)
-    Reverberant = 2, // Larger room (8192 taps)
+    Ambient = 0,     // Default: natural room reflections (-4.75 dB static-headphone sweetspot)
+    Direct = 1,      // Anechoic KU100 MagLS (zero room reflections, 256 taps)
+    Reverberant = 2, // Full physical room response (0 dB Sabine room)
     Count = 3
 };
+
+enum class VirtualRoom : int {
+    ListeningRoom = 0, // ITU-R BS.1116 Reference Room (5.8 x 5.2 x 4.3 m, r0 = 1.5 m, range 0.8..2.2 m)
+    CinemaHall = 1,    // Dolby Dubbing Stage (14.2 x 10.5 x 7.5 m, r0 = 3.0 m, range 0.8..4.5 m)
+    Count = 2
+};
+
+inline constexpr float virtualRoomDefaultDistanceM(VirtualRoom room) noexcept {
+    return (room == VirtualRoom::CinemaHall) ? 3.0f : 1.5f;
+}
+
+inline constexpr float virtualRoomMinDistanceM(VirtualRoom /*room*/) noexcept {
+    return 0.8f; // Duda-Martens rigid-sphere far-field boundary (rho = r/a ~ 9)
+}
+
+inline constexpr float virtualRoomMaxDistanceM(VirtualRoom room) noexcept {
+    return (room == VirtualRoom::CinemaHall) ? 4.5f : 2.2f;
+}
+
+inline float clampListeningDistanceM(VirtualRoom room, float distM) noexcept {
+    const float lo = virtualRoomMinDistanceM(room);
+    const float hi = virtualRoomMaxDistanceM(room);
+    const float fb = virtualRoomDefaultDistanceM(room);
+    if (!(distM == distM) || distM < -1e6f || distM > 1e6f) return fb;
+    return (distM < lo) ? lo : ((distM > hi) ? hi : distM);
+}
+
+inline int quantizeListeningDistanceCm(VirtualRoom room, float distM) noexcept {
+    const float clamped = clampListeningDistanceM(room, distM);
+    return static_cast<int>(clamped * 100.0f + 0.5f);
+}
+
+inline bool isNativeObrRoomPath(VirtualRoom room, RoomProfile profile, float distM) noexcept {
+    if (profile == RoomProfile::Direct) return true;
+    return (room == VirtualRoom::ListeningRoom) && (quantizeListeningDistanceCm(room, distM) == 150);
+}
 
 enum class LatencyMode : int {
     VideoLowLatency = 0, // Zero-padded symmetric Hann WOLA: L_a=512, hop=64, N_FFT=1024 (9.33 ms @ 48k, 8x OLA)
@@ -110,6 +146,8 @@ struct SpatialParams {
 
     EngineMode engineMode = EngineMode::WideStage3OA;
     RoomProfile roomProfile = RoomProfile::Ambient;
+    VirtualRoom virtualRoom = VirtualRoom::ListeningRoom;
+    float listeningDistanceM = 1.5f;  // [0.8..2.2 m] ListeningRoom (default 1.5 m), [0.8..4.5 m] CinemaHall (default 3.0 m)
     LatencyMode latencyMode = LatencyMode::MusicBalanced;
     InputOverride inputOverride = InputOverride::Auto;
     OutputTarget outputTarget = OutputTarget::Headphones;

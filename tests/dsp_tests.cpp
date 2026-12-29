@@ -6120,6 +6120,428 @@ static void testV16UnifiedEqMasterAndCombinedPreamp() {
     }
 }
 
+static void testV17AdjustableRoomCinemaAndDistance() {
+    std::printf("\n=== Test V1.7: First-Principles Cinema Hall, Listening Distance & Bit-Exact OBR Parity ===\n");
+
+    auto makeStereoStim = [](int blockIdx, int sampleRate, std::array<float, 256>& l, std::array<float, 256>& r) {
+        // Sample-rate-invariant broadband IEC 60268-1 music-shaped stereo stimulus (96 log-spaced components
+        // 55 Hz..14 kHz: 40% frontal mono + 60% decorrelated wide stereo -> zero comb-bin aliasing across 44.1/48/96k!)
+        struct Tone { double freq; float amp; float phM; float phL; float phR; };
+        static const std::array<Tone, 96> kTones = []() {
+            std::array<Tone, 96> arr{};
+            uint32_t st = 0x243F6A88u;
+            auto rng = [&]() -> float {
+                st ^= st << 13; st ^= st >> 17; st ^= st << 5;
+                return static_cast<float>(st & 0xFFFFFFu) * (6.2831853071795864f / 16777216.0f);
+            };
+            const double logLo = std::log(55.0);
+            const double logHi = std::log(14000.0);
+            double normSq = 0.0;
+            for (size_t k = 0; k < 96; ++k) {
+                const double f = std::exp(logLo + (logHi - logLo) * (static_cast<double>(k) / 95.0));
+                const double pIec = 1.0 / ((1.0 + (40.0 / f) * (40.0 / f)) * (1.0 + (f / 2000.0) * (f / 2000.0)));
+                arr[k] = { f, static_cast<float>(std::sqrt(pIec)), rng(), rng(), rng() };
+                normSq += pIec;
+            }
+            const float sc = static_cast<float>(0.18 / std::sqrt(normSq));
+            for (auto& t : arr) t.amp *= sc;
+            return arr;
+        }();
+        const double invSr = 1.0 / static_cast<double>(sampleRate);
+        const double twoPi = 6.28318530717958647692;
+        constexpr float wM = 0.63245553f; // sqrt(0.40)
+        constexpr float wS = 0.77459667f; // sqrt(0.60)
+        for (int i = 0; i < 256; ++i) {
+            const double t = static_cast<double>(blockIdx * 256 + i) * invSr;
+            float sL = 0.0f, sR = 0.0f;
+            for (const auto& tn : kTones) {
+                const float ang = static_cast<float>(twoPi * tn.freq * t);
+                const float m = std::sin(ang + tn.phM);
+                sL += tn.amp * (wM * m + wS * std::sin(ang + tn.phL));
+                sR += tn.amp * (wM * m + wS * std::sin(ang + tn.phR));
+            }
+            l[static_cast<size_t>(i)] = sL;
+            r[static_cast<size_t>(i)] = sR;
+        }
+    };
+
+    // Exact sample-rate-invariant ITU-R BS.1770-4 K-weighting stereo loudness meter (Stage 1 shelf + Stage 2 HPF)
+    struct KWeightMeter {
+        struct Bq {
+            double b0 = 1.0, b1 = 0.0, b2 = 0.0, a1 = 0.0, a2 = 0.0;
+            double z1 = 0.0, z2 = 0.0;
+            float tick(float x) {
+                const double y = b0 * x + z1;
+                z1 = b1 * x - a1 * y + z2;
+                z2 = b2 * x - a2 * y;
+                return static_cast<float>(y);
+            }
+        };
+        Bq s1L, s1R, s2L, s2R;
+        double eSum = 0.0;
+        int count = 0;
+        explicit KWeightMeter(int sr) {
+            const double fs = static_cast<double>(sr);
+            const double pi = 3.14159265358979323846;
+            // Stage 1: +4 dB high-shelf @ 1681.97 Hz
+            const double vH = std::pow(10.0, 3.999843853973347 / 20.0);
+            const double vB = std::pow(vH, 0.4996667741545416);
+            const double k1 = std::tan(pi * 1681.974450955533 / fs);
+            const double q1 = 0.7071752369554196;
+            const double a0_1 = 1.0 + k1 / q1 + k1 * k1;
+            s1L.b0 = (vH + vB * k1 / q1 + k1 * k1) / a0_1;
+            s1L.b1 = 2.0 * (k1 * k1 - vH) / a0_1;
+            s1L.b2 = (vH - vB * k1 / q1 + k1 * k1) / a0_1;
+            s1L.a1 = 2.0 * (k1 * k1 - 1.0) / a0_1;
+            s1L.a2 = (1.0 - k1 / q1 + k1 * k1) / a0_1;
+            s1R = s1L;
+            // Stage 2: 38.14 Hz RLB HPF
+            const double k2 = std::tan(pi * 38.13547087602444 / fs);
+            const double q2 = 0.5003270373238773;
+            const double a0_2 = 1.0 + k2 / q2 + k2 * k2;
+            s2L.b0 = 1.0 / a0_2;
+            s2L.b1 = -2.0 / a0_2;
+            s2L.b2 = 1.0 / a0_2;
+            s2L.a1 = 2.0 * (k2 * k2 - 1.0) / a0_2;
+            s2L.a2 = (1.0 - k2 / q2 + k2 * k2) / a0_2;
+            s2R = s2L;
+        }
+        void push(const float* l, const float* r, int n, bool accumulate) {
+            for (int i = 0; i < n; ++i) {
+                const float kl = s2L.tick(s1L.tick(l[i]));
+                const float kr = s2R.tick(s1R.tick(r[i]));
+                if (accumulate) {
+                    eSum += 0.5 * (double(kl) * kl + double(kr) * kr);
+                    ++count;
+                }
+            }
+        }
+        double lufsRelDb() const { return 10.0 * std::log10(eSum / std::max(1, count) + 1e-18); }
+    };
+
+    // T_DIST_1: Ironclad 0.000e+00 bit-exact parity for default OBR paths
+    {
+        auto engRefP = std::make_unique<SpatialEngine>();
+        auto engTestP = std::make_unique<SpatialEngine>();
+        engRefP->prepare(48000);
+        engTestP->prepare(48000);
+
+        // First exercise CinemaHall on engTestP, then reset & return to default ListeningRoom @ 1.5 m!
+        SpatialParams pCin{};
+        pCin.virtualRoom = VirtualRoom::CinemaHall;
+        pCin.roomProfile = RoomProfile::Reverberant;
+        pCin.listeningDistanceM = 4.5f;
+        engTestP->publishParams(pCin);
+        engTestP->waitForAdjustableRoomIdle();
+        std::array<float, 256> iL{}, iR{}, oL1{}, oR1{}, oL2{}, oR2{};
+        for (int b = 0; b < 8; ++b) {
+            makeStereoStim(b, 48000, iL, iR);
+            engTestP->processStereoBlock(iL.data(), iR.data(), oL2.data(), oR2.data());
+        }
+
+        // Now reset both and compare default Ambient @ 1.5 m, Reverberant @ 1.5 m, and CinemaHall Direct!
+        for (int mode = 0; mode < 3; ++mode) {
+            engRefP->reset();
+            engTestP->reset();
+            SpatialParams pRef{}, pTst{};
+            if (mode == 0) {
+                pRef.roomProfile = RoomProfile::Ambient;
+                pTst.roomProfile = RoomProfile::Ambient;
+                pTst.virtualRoom = VirtualRoom::ListeningRoom;
+                pTst.listeningDistanceM = 1.5f;
+            } else if (mode == 1) {
+                pRef.roomProfile = RoomProfile::Reverberant;
+                pTst.roomProfile = RoomProfile::Reverberant;
+                pTst.virtualRoom = VirtualRoom::ListeningRoom;
+                pTst.listeningDistanceM = 1.5f;
+            } else {
+                pRef.roomProfile = RoomProfile::Direct;
+                pTst.roomProfile = RoomProfile::Direct;
+                pTst.virtualRoom = VirtualRoom::CinemaHall;
+                pTst.listeningDistanceM = 4.2f;
+            }
+            engRefP->publishParams(pRef);
+            engTestP->publishParams(pTst);
+            engTestP->waitForAdjustableRoomIdle();
+
+            float maxDiff = 0.0f;
+            for (int b = 0; b < 32; ++b) {
+                makeStereoStim(b, 48000, iL, iR);
+                engRefP->processStereoBlock(iL.data(), iR.data(), oL1.data(), oR1.data());
+                engTestP->processStereoBlock(iL.data(), iR.data(), oL2.data(), oR2.data());
+                for (int i = 0; i < 256; ++i) {
+                    maxDiff = std::max(maxDiff, std::abs(oL1[static_cast<size_t>(i)] - oL2[static_cast<size_t>(i)]));
+                    maxDiff = std::max(maxDiff, std::abs(oR1[static_cast<size_t>(i)] - oR2[static_cast<size_t>(i)]));
+                }
+            }
+            const char* lbl = (mode == 0) ? "Default ListeningRoom Ambient @ 1.5m"
+                            : (mode == 1) ? "ListeningRoom Reverberant @ 1.5m"
+                                          : "CinemaHall Direct @ 4.2m";
+            CHECK(maxDiff == 0.0f, "T_DIST_1 bit-exact OBR parity (%s): maxDiff=%.3e", lbl, maxDiff);
+        }
+    }
+
+    // T_DIST_2: Mechanical Zero-RT-Allocation Guard across CinemaHall, distance sweeps & profile flips
+    {
+        auto engP = std::make_unique<SpatialEngine>();
+        engP->prepare(48000);
+        SpatialParams p{};
+        p.virtualRoom = VirtualRoom::CinemaHall;
+        p.roomProfile = RoomProfile::Ambient;
+        p.listeningDistanceM = 3.0f;
+        engP->publishParams(p);
+        engP->waitForAdjustableRoomIdle();
+
+        std::array<float, 256> iL{}, iR{}, oL{}, oR{};
+        g_rtAllocCount = 0;
+        g_forbidRtAlloc = true;
+        for (int b = 0; b < 80; ++b) {
+            if (b == 15) { p.listeningDistanceM = 4.5f; engP->publishParams(p); }
+            if (b == 30) { p.roomProfile = RoomProfile::Reverberant; engP->publishParams(p); }
+            if (b == 45) { p.virtualRoom = VirtualRoom::ListeningRoom; p.listeningDistanceM = 2.0f; engP->publishParams(p); }
+            if (b == 60) { p.listeningDistanceM = 1.5f; p.roomProfile = RoomProfile::Ambient; engP->publishParams(p); }
+            makeStereoStim(b, 48000, iL, iR);
+            engP->processStereoBlock(iL.data(), iR.data(), oL.data(), oR.data());
+        }
+        g_forbidRtAlloc = false;
+        const int rtAllocs = g_rtAllocCount;
+        engP->waitForAdjustableRoomIdle();
+        CHECK(rtAllocs == 0, "T_DIST_2 mechanical zero-RT-alloc guard (Cinema + sweeps + switches): allocs=%d", rtAllocs);
+    }
+
+    // T_DIST_3: BS.1770 K-Weighted Equal-Loudness Lock across Rooms x Profiles x Distances (<= 0.45 dB vs OBR Ambient)
+    {
+        auto measureLufsDb = [&](VirtualRoom vr, RoomProfile rp, float distM, EngineMode em = EngineMode::WideStage3OA) -> double {
+            auto engP = std::make_unique<SpatialEngine>();
+            engP->prepare(48000);
+            SpatialParams p{};
+            p.engineMode = em;
+            p.virtualRoom = vr;
+            p.roomProfile = rp;
+            p.listeningDistanceM = distM;
+            engP->publishParams(p);
+            engP->waitForAdjustableRoomIdle();
+            std::array<float, 256> iL{}, iR{}, oL{}, oR{};
+            KWeightMeter kw(48000);
+            // Warm up 120 blocks (0.64 s > Cinema 512 ms tail), then measure 80 steady-state blocks (0.43 s)
+            for (int b = 0; b < 200; ++b) {
+                makeStereoStim(b, 48000, iL, iR);
+                engP->processStereoBlock(iL.data(), iR.data(), oL.data(), oR.data());
+                kw.push(oL.data(), oR.data(), 256, b >= 120);
+            }
+            return kw.lufsRelDb();
+        };
+
+        const double refDb = measureLufsDb(VirtualRoom::ListeningRoom, RoomProfile::Ambient, 1.5f);
+        struct Case { VirtualRoom vr; RoomProfile rp; float d; const char* name; };
+        const Case cases[] = {
+            { VirtualRoom::ListeningRoom, RoomProfile::Ambient,     0.8f, "LR Amb 0.8m" },
+            { VirtualRoom::ListeningRoom, RoomProfile::Ambient,     2.2f, "LR Amb 2.2m" },
+            { VirtualRoom::ListeningRoom, RoomProfile::Reverberant, 1.5f, "LR Rev 1.5m*" },
+            { VirtualRoom::ListeningRoom, RoomProfile::Reverberant, 1.6f, "LR Rev 1.6m" },
+            { VirtualRoom::ListeningRoom, RoomProfile::Reverberant, 2.2f, "LR Rev 2.2m" },
+            { VirtualRoom::CinemaHall,    RoomProfile::Ambient,     0.8f, "Cin Amb 0.8m" },
+            { VirtualRoom::CinemaHall,    RoomProfile::Ambient,     1.5f, "Cin Amb 1.5m" },
+            { VirtualRoom::CinemaHall,    RoomProfile::Ambient,     3.0f, "Cin Amb 3.0m" },
+            { VirtualRoom::CinemaHall,    RoomProfile::Ambient,     4.5f, "Cin Amb 4.5m" },
+            { VirtualRoom::CinemaHall,    RoomProfile::Reverberant, 3.0f, "Cin Rev 3.0m" },
+            { VirtualRoom::CinemaHall,    RoomProfile::Reverberant, 4.5f, "Cin Rev 4.5m" },
+        };
+        double maxErrDb = 0.0;
+        for (const auto& c : cases) {
+            const double delta = measureLufsDb(c.vr, c.rp, c.d) - refDb;
+            maxErrDb = std::max(maxErrDb, std::abs(delta));
+            std::printf("    [BS.1770] %-14s : %+.2f dB vs OBR Ambient 1.5m\n", c.name, delta);
+        }
+        CHECK(maxErrDb <= 0.45, "T_DIST_3 BS.1770 equal-loudness across all rooms/profiles/distances: maxErr=%.2f dB (<= 0.45)", maxErrDb);
+    }
+
+    // T_DIST_4: Monotonic First-Principles Distance Physics & Cinema Hall vs Listening Room Differentiation
+    {
+        auto measureTailRatio = [&](VirtualRoom vr, RoomProfile rp, float distM, int tailStartSamp) -> double {
+            auto engP = std::make_unique<SpatialEngine>();
+            engP->prepare(48000);
+            SpatialParams p{};
+            p.engineMode = EngineMode::VirtualStereo20; // Pure 3OA binaural impulse response (zero STFT smearing)
+            p.virtualRoom = vr;
+            p.roomProfile = rp;
+            p.listeningDistanceM = distM;
+            engP->publishParams(p);
+            engP->waitForAdjustableRoomIdle();
+
+            std::vector<float> outL, outR;
+            outL.reserve(96 * 256);
+            outR.reserve(96 * 256);
+            std::array<float, 256> iL{}, iR{}, oL{}, oR{};
+            for (int b = 0; b < 96; ++b) {
+                iL.fill(0.0f); iR.fill(0.0f);
+                if (b == 2) { iL[0] = 0.5f; iR[0] = 0.5f; }
+                engP->processStereoBlock(iL.data(), iR.data(), oL.data(), oR.data());
+                outL.insert(outL.end(), oL.begin(), oL.end());
+                outR.insert(outR.end(), oR.begin(), oR.end());
+            }
+            // Locate direct peak
+            int pk = 0;
+            float pkVal = 0.0f;
+            for (int i = 0; i < 4096; ++i) {
+                const float v = std::abs(outL[static_cast<size_t>(i)]);
+                if (v > pkVal) { pkVal = v; pk = i; }
+            }
+            double eDir = 0.0, eTail = 0.0;
+            for (int i = std::max(0, pk - 64); i < std::min(static_cast<int>(outL.size()), pk + 256); ++i) {
+                eDir += 0.5 * (double(outL[static_cast<size_t>(i)]) * outL[static_cast<size_t>(i)] +
+                               double(outR[static_cast<size_t>(i)]) * outR[static_cast<size_t>(i)]);
+            }
+            for (int i = pk + tailStartSamp; i < static_cast<int>(outL.size()); ++i) {
+                eTail += 0.5 * (double(outL[static_cast<size_t>(i)]) * outL[static_cast<size_t>(i)] +
+                                double(outR[static_cast<size_t>(i)]) * outR[static_cast<size_t>(i)]);
+            }
+            return 10.0 * std::log10((eTail + 1e-18) / (eDir + 1e-18));
+        };
+
+        const double lr08 = measureTailRatio(VirtualRoom::ListeningRoom, RoomProfile::Ambient, 0.8f, 480);
+        const double lr15 = measureTailRatio(VirtualRoom::ListeningRoom, RoomProfile::Ambient, 1.5f, 480);
+        const double lr22 = measureTailRatio(VirtualRoom::ListeningRoom, RoomProfile::Ambient, 2.2f, 480);
+        CHECK(lr08 < lr15 - 1.5 && lr15 < lr22 - 1.5,
+              "T_DIST_4a ListeningRoom monotonic distance tail/dir: 0.8m=%.2f < 1.5m=%.2f < 2.2m=%.2f dB",
+              lr08, lr15, lr22);
+
+        const double cin08 = measureTailRatio(VirtualRoom::CinemaHall, RoomProfile::Ambient, 0.8f, 960);
+        const double cin30 = measureTailRatio(VirtualRoom::CinemaHall, RoomProfile::Ambient, 3.0f, 960);
+        const double cin45 = measureTailRatio(VirtualRoom::CinemaHall, RoomProfile::Ambient, 4.5f, 960);
+        CHECK(cin08 < cin30 - 3.0 && cin30 < cin45 - 1.5,
+              "T_DIST_4b CinemaHall monotonic distance tail/dir: 0.8m=%.2f < 3.0m=%.2f < 4.5m=%.2f dB",
+              cin08, cin30, cin45);
+
+        const double lrLate40  = measureTailRatio(VirtualRoom::ListeningRoom, RoomProfile::Ambient, 1.5f, 1920);
+        const double cinLate40 = measureTailRatio(VirtualRoom::CinemaHall, RoomProfile::Ambient, 3.0f, 1920);
+        const double cinRev30  = measureTailRatio(VirtualRoom::CinemaHall, RoomProfile::Reverberant, 3.0f, 960);
+        CHECK(cinLate40 > lrLate40 + 4.0 && cinRev30 > cin30 + 3.0,
+              "T_DIST_4c CinemaHall longer late (>40ms) tail & Reverberant > Ambient: LR40=%.2f Cin40=%.2f CinAmb=%.2f CinRev=%.2f dB",
+              lrLate40, cinLate40, cin30, cinRev30);
+    }
+
+    // T_DIST_5: Clickless Live Crossfade + 44.1 kHz -> 96 kHz Re-Prepare Parity (Zero Overflow, Gain Comp Verified!)
+    {
+        auto engP = std::make_unique<SpatialEngine>();
+        engP->prepare(48000);
+        SpatialParams p{};
+        p.virtualRoom = VirtualRoom::CinemaHall;
+        p.roomProfile = RoomProfile::Ambient;
+        p.listeningDistanceM = 3.0f;
+        engP->publishParams(p);
+        engP->waitForAdjustableRoomIdle();
+
+        std::array<float, 256> iL{}, iR{}, oL{}, oR{};
+        float maxStep = 0.0f;
+        float prevL = 0.0f;
+        bool hasNan = false;
+        for (int b = 0; b < 60; ++b) {
+            if (b == 15) { p.listeningDistanceM = 4.5f; engP->publishParams(p); engP->waitForAdjustableRoomIdle(); }
+            if (b == 30) { p.roomProfile = RoomProfile::Reverberant; engP->publishParams(p); engP->waitForAdjustableRoomIdle(); }
+            if (b == 45) { p.listeningDistanceM = 1.8f; engP->publishParams(p); engP->waitForAdjustableRoomIdle(); }
+            for (int i = 0; i < 256; ++i) {
+                const float t = static_cast<float>(b * 256 + i) / 48000.0f;
+                const float s = 0.12f * std::sin(2.0f * kPi * 440.0f * t);
+                iL[static_cast<size_t>(i)] = s;
+                iR[static_cast<size_t>(i)] = s;
+            }
+            engP->processStereoBlock(iL.data(), iR.data(), oL.data(), oR.data());
+            for (int i = 0; i < 256; ++i) {
+                if (!std::isfinite(oL[static_cast<size_t>(i)]) || !std::isfinite(oR[static_cast<size_t>(i)])) hasNan = true;
+                if (b >= 6) maxStep = std::max(maxStep, std::abs(oL[static_cast<size_t>(i)] - prevL));
+                prevL = oL[static_cast<size_t>(i)];
+            }
+        }
+        CHECK(!hasNan && maxStep < 0.08f,
+              "T_DIST_5a Clickless live CinemaHall distance & Amb<->Rev crossfade: hasNan=%d maxStep=%.4f (< 0.08)",
+              hasNan ? 1 : 0, maxStep);
+
+        // Re-prepare SAME SpatialEngine across 44.1 kHz -> 96 kHz (verifies buffer re-sizing + 48000/sr gain comp!)
+        for (int sr : { 44100, 96000 }) {
+            const bool okPrep = engP->prepare(sr);
+            const int warmBlks = std::max(96, static_cast<int>(std::ceil(0.65 * sr / 256.0)));
+            const int measBlks = std::max(64, static_cast<int>(std::ceil(0.40 * sr / 256.0)));
+            const int totBlks = warmBlks + measBlks;
+
+            SpatialParams pBase{};
+            engP->publishParams(pBase);
+            KWeightMeter kwBase(sr), kwCin(sr);
+            for (int b = 0; b < totBlks; ++b) {
+                makeStereoStim(b, sr, iL, iR);
+                engP->processStereoBlock(iL.data(), iR.data(), oL.data(), oR.data());
+                kwBase.push(oL.data(), oR.data(), 256, b >= warmBlks);
+            }
+            engP->reset();
+            SpatialParams pC{};
+            pC.virtualRoom = VirtualRoom::CinemaHall;
+            pC.roomProfile = RoomProfile::Ambient;
+            pC.listeningDistanceM = 3.0f;
+            engP->publishParams(pC);
+            engP->waitForAdjustableRoomIdle();
+            bool srNan = false;
+            for (int b = 0; b < totBlks; ++b) {
+                makeStereoStim(b, sr, iL, iR);
+                engP->processStereoBlock(iL.data(), iR.data(), oL.data(), oR.data());
+                for (int i = 0; i < 256; ++i) {
+                    if (!std::isfinite(oL[static_cast<size_t>(i)]) || !std::isfinite(oR[static_cast<size_t>(i)])) srNan = true;
+                }
+                kwCin.push(oL.data(), oR.data(), 256, b >= warmBlks);
+            }
+            const double deltaDb = kwCin.lufsRelDb() - kwBase.lufsRelDb();
+            CHECK(okPrep && !srNan && std::abs(deltaDb) <= 0.45,
+                  "T_DIST_5b Re-prepare @ %d Hz CinemaHall vs OBR Ambient equal-loudness: delta=%+.2f dB (<= 0.45)",
+                  sr, deltaDb);
+        }
+    }
+
+    // T_DIST_6: Order-Independent Config Persistence & Legacy Backward Compatibility
+    {
+        const std::filesystem::path tmpIni = std::filesystem::temp_directory_path() / "spatialstage_test_dist_order.ini";
+        {
+            std::ofstream f(tmpIni);
+            f << "configVersion=9\n";
+            f << "dspTuningVersion=17\n";
+            // Deliberately write listeningDistanceM=3.5 BEFORE virtualRoom=1 (alphabetical order trap!)
+            f << "b0_listeningDistanceM=3.5\n";
+            f << "b0_virtualRoom=1\n";
+            f << "b0_roomProfile=2\n";
+            // Out-of-range ListeningRoom distance should clamp cleanly to 2.2
+            f << "b1_virtualRoom=0\n";
+            f << "b1_listeningDistanceM=4.1\n";
+        }
+        AppConfig loaded{};
+        const bool okLoad = ConfigStore::loadFromPath(tmpIni.wstring(), loaded, /*persistMigration=*/false);
+        std::error_code ec;
+        std::filesystem::remove(tmpIni, ec);
+        const auto& b0 = loaded.blueScenes[static_cast<size_t>(SceneSlot::Music)];
+        const auto& b1 = loaded.blueScenes[static_cast<size_t>(SceneSlot::Movie)];
+        const auto& b2 = loaded.blueScenes[static_cast<size_t>(SceneSlot::Game)];
+        const auto& g1 = loaded.greenScenes[static_cast<size_t>(SceneSlot::Movie)];
+        const auto defMov = ConfigStore::defaultSceneProfile(false, SceneSlot::Movie);
+        const auto p3A = GameAcousticProfile::immersive3A();
+        CHECK(okLoad &&
+              b0.virtualRoom == VirtualRoom::CinemaHall &&
+              std::abs(b0.listeningDistanceM - 3.5f) < 1e-3f &&
+              b0.roomProfile == RoomProfile::Reverberant &&
+              b1.virtualRoom == VirtualRoom::ListeningRoom &&
+              std::abs(b1.listeningDistanceM - 2.2f) < 1e-3f &&
+              b2.virtualRoom == VirtualRoom::ListeningRoom &&
+              std::abs(b2.listeningDistanceM - 1.5f) < 1e-3f &&
+              defMov.virtualRoom == VirtualRoom::CinemaHall &&
+              std::abs(defMov.listeningDistanceM - 3.0f) < 1e-3f &&
+              g1.virtualRoom == VirtualRoom::CinemaHall &&
+              std::abs(g1.listeningDistanceM - 3.0f) < 1e-3f &&
+              p3A.virtualRoom == 1 &&
+              std::abs(p3A.listeningDistanceM - 3.0f) < 1e-3f,
+              "T_DIST_6 order-independent INI persistence & Movie/3A CinemaHall defaults: b0=(%d,%.2fm) b1=(%d,%.2fm) defMov=(%d,%.2fm) 3A=(%d,%.2fm)",
+              static_cast<int>(b0.virtualRoom), b0.listeningDistanceM,
+              static_cast<int>(b1.virtualRoom), b1.listeningDistanceM,
+              static_cast<int>(defMov.virtualRoom), defMov.listeningDistanceM,
+              p3A.virtualRoom, p3A.listeningDistanceM);
+    }
+}
+
 int main() {
     testShAccuracy();
     testStftLatencyAndCola();
@@ -6150,6 +6572,7 @@ int main() {
     testV14NativeSofaImportAndHardening();
     testV15Phase2Sofa3OAMagLSAndRoom();
     testV16UnifiedEqMasterAndCombinedPreamp();
+    testV17AdjustableRoomCinemaAndDistance();
 
     std::printf("\n============================================\n");
     std::printf("Phase 1+P0+Workshop+AutoEq+SOFA DSP Objective Tests: %s (failures=%d)\n",

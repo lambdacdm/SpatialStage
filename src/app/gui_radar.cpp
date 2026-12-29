@@ -14,7 +14,7 @@ namespace spatial {
 using namespace ui;
 
 // =============================================================================
-// 2.5D INTERACTIVE TRANSLUCENT ACOUSTIC DOME (DUAL-AXIS: WIDTH ARC + AMBIENCE HALO)
+// 2.5D INTERACTIVE TRANSLUCENT ACOUSTIC DOME (DUAL-AXIS: WIDTH ARC + DISTANCE RING)
 // =============================================================================
 bool SpatialStageApp::drawSpatialRadar(float width, float height) {
     const ImVec2 p0 = ImGui::GetCursorScreenPos();
@@ -28,40 +28,50 @@ bool SpatialStageApp::drawSpatialRadar(float width, float height) {
     constexpr float kDeg2Rad = kPi / 180.0f;
     constexpr float kTiltSin = 0.80901699f;  // sin(54 deg) — nearly circular floor (1 : 0.81)
     constexpr float kTiltCos = 0.58778525f;  // cos(54 deg) — clear 3D dome crown arch
-    constexpr float kAmbMinR = 1.00f;
-    constexpr float kAmbMaxR = 1.26f;
+    constexpr float kDistMinR = 1.04f;       // Always clear of R=1.00 width arc & anchored to 180° grip!
+    constexpr float kDistMaxR = 1.26f;
 
     const bool missingVirtualSink = uiSnap_.audioInitialized && !uiSnap_.preflight.hasVirtualSink;
     const bool enabled = config_.params.spatialEnabled && !missingVirtualSink;
     const bool isNative = smokeForceGreen_ || (engine_.meters().activeNativeSurround.load(std::memory_order_relaxed) != 0);
     const bool isHt = (config_.params.outputTarget != OutputTarget::Headphones);
     const bool isStereo20 = !isNative && !isHt && (config_.params.engineMode == EngineMode::VirtualStereo20);
+    const int curPinnaId = std::clamp(config_.params.pinnaProfileId, 0, static_cast<int>(PinnaProfileId::Count) - 1);
+    const bool isWetBrirActive = !isHt && (curPinnaId != static_cast<int>(PinnaProfileId::ObrDefault)) && !earUi_.pinnaMetrics.isDryHrir;
     const bool isCustom3OA = !isNative && !isHt &&
-                             (config_.params.pinnaProfileId == static_cast<int>(PinnaProfileId::CustomWav)) &&
+                             (curPinnaId == static_cast<int>(PinnaProfileId::CustomWav)) &&
                              earUi_.customSupports3OA &&
                              (config_.params.engineMode == EngineMode::WideStage3OA);
     const bool discretePinnaActive = !isHt &&
-                                     (config_.params.pinnaProfileId != static_cast<int>(PinnaProfileId::ObrDefault)) &&
+                                     (curPinnaId != static_cast<int>(PinnaProfileId::ObrDefault)) &&
                                      !isCustom3OA;
     const bool isContinuous3OA = !isNative && !isHt &&
                                  (config_.params.engineMode == EngineMode::WideStage3OA) &&
                                  !discretePinnaActive;
-    const bool isEaryMode = !isNative && !isHt && (config_.params.engineMode == EngineMode::EaryRef);
     const bool is51 = (isNative && audioCtrl_.telemetry().captureChannels.load(std::memory_order_relaxed) == 6) ||
                       (isHt && config_.params.outputTarget == OutputTarget::HomeTheater51);
 
     const SceneSlot curSlot = activeSceneSlot();
-    const bool allowSceneDrag = (curSlot == SceneSlot::Music || curSlot == SceneSlot::Custom);
+    const bool allowSceneDrag = (curSlot != SceneSlot::Workshop);
     const bool canDragWidth = enabled && !isNative && !isStereo20 && allowSceneDrag;
-    const bool canDragAmb = enabled && !isNative && !isStereo20 && !isEaryMode && allowSceneDrag;
+    const bool isDirectRoom = (config_.params.roomProfile == RoomProfile::Direct);
+    const bool showDistRing = enabled && !isHt && !isWetBrirActive;
+    const bool canDragDist = showDistRing && !isDirectRoom;
 
-    // Non-square dome canvas sizing: guaranteed zero clipping for dome apex, 150% halo, 180 deg grip & labels
+    const VirtualRoom curVr = config_.params.virtualRoom;
+    const float distMinM = virtualRoomMinDistanceM(curVr);
+    const float distMaxM = virtualRoomMaxDistanceM(curVr);
+    const float distDefM = virtualRoomDefaultDistanceM(curVr);
+    const float distValM = clampListeningDistanceM(curVr, config_.params.listeningDistanceM);
+    const float distFrac = std::clamp((distValM - distMinM) / std::max(distMaxM - distMinM, 0.1f), 0.0f, 1.0f);
+
+    // Non-square dome canvas sizing: guaranteed zero clipping for dome apex, max distance ring, 180 deg grip & labels
     const float topPad = dp(28.0f);
     const float botPad = dp(24.0f);
     const float sidePad = dp(32.0f);
     const float R = std::max(dp(64.0f),
-        std::min((width - 2.0f * sidePad) / (2.0f * kAmbMaxR),
-                 (height - topPad - botPad) / (1.00f + kAmbMaxR * kTiltSin)));
+        std::min((width - 2.0f * sidePad) / (2.0f * kDistMaxR),
+                 (height - topPad - botPad) / (1.00f + kDistMaxR * kTiltSin)));
     const ImVec2 c(std::round(p0.x + width * 0.5f),
                    std::round(p0.y + topPad + 1.00f * R));
 
@@ -78,13 +88,11 @@ bool SpatialStageApp::drawSpatialRadar(float width, float height) {
     };
 
     const float displayDeg = isNative ? 135.0f : (isStereo20 ? 30.0f : config_.params.stretchMaxDeg);
-    const float ambVal = std::clamp(config_.params.ambienceAmount, 0.0f, 1.5f);
-    const float rAmb = kAmbMinR + (kAmbMaxR - kAmbMinR) * (ambVal / 1.5f);
-    const float ambGripR = std::max(1.045f, rAmb);
+    const float rDist = kDistMinR + (kDistMaxR - kDistMinR) * distFrac;
 
     const ImVec2 hWidthL = projFloor( displayDeg * kDeg2Rad, 1.00f);
     const ImVec2 hWidthR = projFloor(-displayDeg * kDeg2Rad, 1.00f);
-    const ImVec2 hAmbBot = projFloor(kPi, ambGripR);
+    const ImVec2 hDistBot = projFloor(kPi, rDist);
 
     // Inverse plane hit-testing (Voronoi nearest-ring + latched drag axis)
     auto dist2D = [](ImVec2 a, ImVec2 b) -> float {
@@ -100,20 +108,21 @@ bool SpatialStageApp::drawSpatialRadar(float width, float height) {
         if (canDragWidth && (dist2D(mp, hWidthL) <= dp(17.0f) || dist2D(mp, hWidthR) <= dp(17.0f))) {
             return DomeDragAxis::Width;
         }
-        // Priority 2: Dedicated 180° bottom radial Ambience grip ↕
-        if (canDragAmb && dist2D(mp, hAmbBot) <= dp(19.0f)) {
-            return DomeDragAxis::Ambience;
+        // Priority 2: Dedicated 180° bottom radial Distance grip ↕
+        if (showDistRing && dist2D(mp, hDistBot) <= dp(19.0f)) {
+            return canDragDist ? DomeDragAxis::Distance : DomeDragAxis::DistanceDimmed;
         }
-        // Priority 3: Voronoi nearest-ring arbitration between Width arc (1.00) and Ambience halo (rAmb)
+        // Priority 3: Voronoi nearest-ring arbitration between Width arc (1.00) and Distance ring (rDist)
         const float dW = std::abs(rPlane - 1.00f);
-        const float dA = std::abs(rPlane - rAmb);
-        const bool nearWidthArc = canDragWidth && dW < 0.11f && absDeg <= displayDeg + 8.0f && absDeg >= 20.0f;
-        const bool nearAmbRing = canDragAmb && dA < 0.11f && (rAmb > 1.035f || absDeg > displayDeg + 12.0f);
-        if (nearWidthArc && nearAmbRing) {
-            return (dW <= dA) ? DomeDragAxis::Width : DomeDragAxis::Ambience;
+        const float dD = std::abs(rPlane - rDist);
+        const bool nearWidthArc = canDragWidth && dW < 0.10f && absDeg <= displayDeg + 8.0f && absDeg >= 20.0f;
+        const bool nearDistRing = showDistRing && dD < 0.10f && (rDist > 1.05f || absDeg > displayDeg + 12.0f || !canDragWidth);
+        if (nearWidthArc && nearDistRing) {
+            return (dW <= dD) ? DomeDragAxis::Width
+                              : (canDragDist ? DomeDragAxis::Distance : DomeDragAxis::DistanceDimmed);
         }
         if (nearWidthArc) return DomeDragAxis::Width;
-        if (nearAmbRing)  return DomeDragAxis::Ambience;
+        if (nearDistRing) return canDragDist ? DomeDragAxis::Distance : DomeDragAxis::DistanceDimmed;
         return DomeDragAxis::None;
     };
 
@@ -172,26 +181,35 @@ bool SpatialStageApp::drawSpatialRadar(float width, float height) {
 
     bool changed = false;
     DomeDragAxis hoverAxis = (hovered && hoveredSpeakerIdx < 0) ? hitTestAxis(mousePos) : DomeDragAxis::None;
+    const DomeDragAxis prevDragAxis = domeDragAxis_;
 
     if (hoveredSpeakerIdx < 0 && hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
         const SceneProfile defProf = ConfigStore::defaultSceneProfile(uiIsGreenMode_, curSlot);
+        const float defWidthDeg = (curSlot == SceneSlot::Game && config_.params.roomProfile == RoomProfile::Ambient)
+            ? 125.0f : defProf.stretchMaxDeg;
         if (hoverAxis == DomeDragAxis::Width && canDragWidth) {
-            config_.params.stretchMaxDeg = defProf.stretchMaxDeg;
+            config_.params.stretchMaxDeg = defWidthDeg;
             changed = true;
             domeDragAxis_ = DomeDragAxis::None;
-        } else if (hoverAxis == DomeDragAxis::Ambience && canDragAmb) {
-            config_.params.ambienceAmount = defProf.ambienceAmount;
+        } else if (hoverAxis == DomeDragAxis::Distance && canDragDist) {
+            // Double-click resets to CURRENT virtual room's physical reference distance (1.5 m / 3.0 m)!
+            config_.params.listeningDistanceM = distDefM;
             changed = true;
             domeDragAxis_ = DomeDragAxis::None;
         }
     } else if (activated && hoveredSpeakerIdx < 0) {
-        domeDragAxis_ = hitTestAxis(mousePos);
+        const DomeDragAxis hit = hitTestAxis(mousePos);
+        domeDragAxis_ = (hit == DomeDragAxis::DistanceDimmed) ? DomeDragAxis::None : hit;
     }
 
     if (!active ||
         (domeDragAxis_ == DomeDragAxis::Width && !canDragWidth) ||
-        (domeDragAxis_ == DomeDragAxis::Ambience && !canDragAmb)) {
+        (domeDragAxis_ == DomeDragAxis::Distance && !canDragDist)) {
         domeDragAxis_ = DomeDragAxis::None;
+        if (prevDragAxis == DomeDragAxis::Distance && canDragDist) {
+            // Flush final throttled custom dry-pinna slot on drag release
+            syncPinnaRoomIfNeeded(config_.params.roomProfile, nullptr, nullptr, /*isDragging=*/false);
+        }
     } else if (domeDragAxis_ != DomeDragAxis::None && ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
         const float dx = (mousePos.x - c.x) / R;
         const float dy = -(mousePos.y - c.y) / (R * kTiltSin);
@@ -206,13 +224,16 @@ bool SpatialStageApp::drawSpatialRadar(float width, float height) {
                 config_.params.stretchMaxDeg = snapped;
                 changed = true;
             }
-        } else if (domeDragAxis_ == DomeDragAxis::Ambience && canDragAmb) {
-            const float normAmb = std::clamp((rPlane - kAmbMinR) / (kAmbMaxR - kAmbMinR), 0.0f, 1.0f);
-            float pct = std::round(normAmb * 150.0f);
-            if (std::abs(pct - 100.0f) < 2.2f) pct = 100.0f;
-            const float nextAmb = pct * 0.01f;
-            if (std::abs(nextAmb - config_.params.ambienceAmount) > 0.002f) {
-                config_.params.ambienceAmount = nextAmb;
+        } else if (domeDragAxis_ == DomeDragAxis::Distance && canDragDist) {
+            const float normDist = std::clamp((rPlane - kDistMinR) / (kDistMaxR - kDistMinR), 0.0f, 1.0f);
+            float rawM = distMinM + normDist * (distMaxM - distMinM);
+            // Magnetic snap onto physical reference distance r0 (1.5 m / 3.0 m) + exact 0.1 m quantization!
+            if (std::abs(rawM - distDefM) < 0.06f) {
+                rawM = distDefM;
+            }
+            const float nextM = std::clamp(std::round(rawM * 10.0f) / 10.0f, distMinM, distMaxM);
+            if (std::abs(nextM - config_.params.listeningDistanceM) > 0.005f) {
+                config_.params.listeningDistanceM = nextM;
                 changed = true;
             }
         }
@@ -220,10 +241,9 @@ bool SpatialStageApp::drawSpatialRadar(float width, float height) {
 
     const DomeDragAxis focusAxis = (domeDragAxis_ != DomeDragAxis::None) ? domeDragAxis_ : hoverAxis;
     const bool hiWidth = (focusAxis == DomeDragAxis::Width) || hoverReadoutWidth_;
-    const bool hiAmb = (focusAxis == DomeDragAxis::Ambience) || hoverReadoutAmb_;
+    const bool hiDist = (focusAxis == DomeDragAxis::Distance) || (canDragDist && hoverReadoutDist_);
 
-    // Independent per-axis hover dwell timer (decoupled from single-widget ##spatial_dome HoveredIdTimer
-    // and immune to hoverReadoutWidth_/hoverReadoutAmb_ capsule cross-triggering!)
+    // Independent per-axis hover dwell timer (includes DistanceDimmed so 0-FPS idle sleep wakes for Direct tooltip!)
     if (domeDragAxis_ != DomeDragAxis::None || !hovered || hoverAxis == DomeDragAxis::None) {
         domeHoverAxis_ = DomeDragAxis::None;
         domeHoverSec_ = 0.0f;
@@ -237,25 +257,24 @@ bool SpatialStageApp::drawSpatialRadar(float width, float height) {
     if (hovered || domeDragAxis_ != DomeDragAxis::None) {
         if (hoveredSpeakerIdx >= 0 || focusAxis == DomeDragAxis::Width) {
             ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-        } else if (focusAxis == DomeDragAxis::Ambience) {
+        } else if (focusAxis == DomeDragAxis::Distance) {
             ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
         }
     }
 
-    // Helper: feathered annulus quad-strip on floor plane (using exact TexUvWhitePixel)
-    auto drawAmbienceHalf = [&](bool backHalf) {
-        if (!canDragAmb) return;
+    // Helper: feathered listening-distance annulus & dashed outer ring (drawn BELOW 3D speakers so no overlap!)
+    auto drawDistanceRing = [&](bool backHalf) {
+        if (!showDistRing) return;
         const ImVec2 uv = ImGui::GetFontTexUvWhitePixel();
         constexpr int kSteps = 44;
         const float aStart = backHalf ? -kPi * 0.5f : kPi * 0.5f;
         const float aEnd   = backHalf ?  kPi * 0.5f : kPi * 1.5f;
 
-        if (rAmb > 1.005f) {
-            const float boost = hiAmb ? 1.45f : 1.0f;
-            const float amtFrac = std::clamp(ambVal / 1.5f, 0.0f, 1.0f);
-            const ImU32 innerA = static_cast<ImU32>(std::clamp((18.0f + 44.0f * amtFrac) * boost, 0.0f, 120.0f));
-            const ImU32 outerA = static_cast<ImU32>(std::clamp((4.0f + 14.0f * amtFrac) * boost, 0.0f, 45.0f));
-            const ImU32 colIn  = IM_COL32(56, 198, 246, innerA);
+        if (canDragDist && rDist > 1.005f) {
+            const float boost = hiDist ? 1.45f : 1.0f;
+            const ImU32 innerA = static_cast<ImU32>(std::clamp((16.0f + 42.0f * distFrac) * boost, 0.0f, 115.0f));
+            const ImU32 outerA = static_cast<ImU32>(std::clamp((4.0f + 14.0f * distFrac) * boost, 0.0f, 44.0f));
+            const ImU32 colIn  = isNative ? IM_COL32(52, 211, 153, innerA) : IM_COL32(56, 198, 246, innerA);
             const ImU32 colOut = IM_COL32(124, 108, 246, outerA);
 
             dl->PrimReserve(kSteps * 6, (kSteps + 1) * 2);
@@ -263,7 +282,7 @@ bool SpatialStageApp::drawSpatialRadar(float width, float height) {
             for (int i = 0; i <= kSteps; ++i) {
                 const float az = aStart + (aEnd - aStart) * (static_cast<float>(i) / kSteps);
                 dl->PrimWriteVtx(projFloor(az, 1.00f), uv, colIn);
-                dl->PrimWriteVtx(projFloor(az, rAmb),  uv, colOut);
+                dl->PrimWriteVtx(projFloor(az, rDist), uv, colOut);
             }
             for (int i = 0; i < kSteps; ++i) {
                 const ImDrawIdx v0 = static_cast<ImDrawIdx>(base + i * 2);
@@ -275,12 +294,12 @@ bool SpatialStageApp::drawSpatialRadar(float width, float height) {
             }
         }
 
-        // Delicate dashed luminous outer boundary ring
+        // Delicate dashed luminous outer boundary ring (subtly dimmed when Direct room is active)
         constexpr int kDashes = 44;
-        const ImU32 dashCol = hiAmb
-            ? IM_COL32(120, 236, 255, 225)
-            : (rAmb > 1.005f ? IM_COL32(94, 210, 246, 120) : IM_COL32(128, 152, 186, 65));
-        const float dashTh = hiAmb ? dp(1.8f) : dp(1.2f);
+        const ImU32 dashCol = !canDragDist
+            ? IM_COL32(118, 132, 156, (focusAxis == DomeDragAxis::DistanceDimmed) ? 105 : 52)
+            : (hiDist ? IM_COL32(120, 236, 255, 225) : IM_COL32(94, 210, 246, 128));
+        const float dashTh = hiDist ? dp(1.8f) : dp(1.2f);
         for (int d = 0; d < kDashes; ++d) {
             const float a0 = (static_cast<float>(d) / kDashes) * 2.0f * kPi;
             const float a1 = ((static_cast<float>(d) + 0.56f) / kDashes) * 2.0f * kPi;
@@ -291,7 +310,7 @@ bool SpatialStageApp::drawSpatialRadar(float width, float height) {
             if (!backHalf && std::abs(std::sin(mid)) < 0.10f && std::cos(mid) < 0.0f) continue;
             ImVec2 dpts[4];
             for (int j = 0; j < 4; ++j) {
-                dpts[j] = projFloor(a0 + (a1 - a0) * (j / 3.0f), rAmb);
+                dpts[j] = projFloor(a0 + (a1 - a0) * (j / 3.0f), rDist);
             }
             dl->AddPolyline(dpts, 4, dashCol, dashTh, 0);
         }
@@ -377,9 +396,11 @@ bool SpatialStageApp::drawSpatialRadar(float width, float height) {
     };
 
     // =========================================================================
-    // LAYER 1 (FAR): Back-half of outer atmosphere halo ring (behind glass dome)
+    // LAYER 1 (FAR): BOTH halves of outer listening-distance ring drawn BELOW 3D speakers!
+    // (Prevents dashed ring from drawing across 3D monitor cabinets at rSpk = 1.115f!)
     // =========================================================================
-    drawAmbienceHalf(true);
+    drawDistanceRing(true);
+    drawDistanceRing(false);
 
     // =========================================================================
     // LAYER 2: Obsidian floor disc + concentric grids + subtle cross-axes
@@ -640,9 +661,8 @@ bool SpatialStageApp::drawSpatialRadar(float width, float height) {
     }
 
     // =========================================================================
-    // LAYER 8: Front-half of outer atmosphere halo ring (in front of floor)
+    // LAYER 8: (Distance ring already drawn below speakers in LAYER 1 to avoid cabinet occlusion)
     // =========================================================================
-    drawAmbienceHalf(false);
 
     // =========================================================================
     // LAYER 9: Interactive Width Arc (±stretchMaxDeg) + Topmost ◎ & ↕ Handles
@@ -696,54 +716,66 @@ bool SpatialStageApp::drawSpatialRadar(float width, float height) {
             }
         }
 
-        // Dedicated bottom 180° radial grip ↕ for outer Ambience halo ring
-        if (canDragAmb) {
-            const float pillW = dp(hiAmb ? 26.0f : 22.0f);
-            const float pillH = dp(hiAmb ? 14.0f : 12.0f);
-            const ImVec2 gp0(hAmbBot.x - pillW * 0.5f, hAmbBot.y - pillH * 0.5f);
-            const ImVec2 gp1(hAmbBot.x + pillW * 0.5f, hAmbBot.y + pillH * 0.5f);
-            if (hiAmb) {
+        // Dedicated bottom 180° radial grip ↕ for outer Listening Distance ring (clear of ±135° rear speakers!)
+        if (showDistRing) {
+            const float pillW = dp(hiDist ? 26.0f : 22.0f);
+            const float pillH = dp(hiDist ? 14.0f : 12.0f);
+            const ImVec2 gp0(hDistBot.x - pillW * 0.5f, hDistBot.y - pillH * 0.5f);
+            const ImVec2 gp1(hDistBot.x + pillW * 0.5f, hDistBot.y + pillH * 0.5f);
+            if (hiDist) {
                 dl->AddRectFilled(ImVec2(gp0.x - dp(3), gp0.y - dp(3)), ImVec2(gp1.x + dp(3), gp1.y + dp(3)),
                                   IM_COL32(124, 152, 255, 52), pillH);
             }
-            dl->AddRectFilled(gp0, gp1, IM_COL32(16, 23, 38, 245), pillH * 0.5f);
-            dl->AddRect(gp0, gp1, hiAmb ? kColCyanBright : IM_COL32(118, 200, 245, 195), pillH * 0.5f, 0, dp(1.4f));
-            // Subtle up/down radial chevrons inside grip
-            const ImU32 chevCol = hiAmb ? kColCyanBright : IM_COL32(168, 216, 245, 220);
+            dl->AddRectFilled(gp0, gp1, canDragDist ? IM_COL32(16, 23, 38, 245) : IM_COL32(16, 20, 30, 175), pillH * 0.5f);
+            dl->AddRect(gp0, gp1,
+                        !canDragDist ? IM_COL32(110, 124, 148, 110)
+                                     : (hiDist ? kColCyanBright : IM_COL32(118, 200, 245, 195)),
+                        pillH * 0.5f, 0, dp(1.4f));
+            const ImU32 chevCol = !canDragDist ? IM_COL32(126, 140, 166, 125)
+                                               : (hiDist ? kColCyanBright : IM_COL32(168, 216, 245, 220));
             const float cw = dp(3.6f), ch = dp(2.4f);
-            dl->AddLine(ImVec2(hAmbBot.x - cw, hAmbBot.y - dp(1.2f)), ImVec2(hAmbBot.x, hAmbBot.y - dp(1.2f) - ch), chevCol, dp(1.3f));
-            dl->AddLine(ImVec2(hAmbBot.x + cw, hAmbBot.y - dp(1.2f)), ImVec2(hAmbBot.x, hAmbBot.y - dp(1.2f) - ch), chevCol, dp(1.3f));
-            dl->AddLine(ImVec2(hAmbBot.x - cw, hAmbBot.y + dp(1.2f)), ImVec2(hAmbBot.x, hAmbBot.y + dp(1.2f) + ch), chevCol, dp(1.3f));
-            dl->AddLine(ImVec2(hAmbBot.x + cw, hAmbBot.y + dp(1.2f)), ImVec2(hAmbBot.x, hAmbBot.y + dp(1.2f) + ch), chevCol, dp(1.3f));
+            dl->AddLine(ImVec2(hDistBot.x - cw, hDistBot.y - dp(1.2f)), ImVec2(hDistBot.x, hDistBot.y - dp(1.2f) - ch), chevCol, dp(1.3f));
+            dl->AddLine(ImVec2(hDistBot.x + cw, hDistBot.y - dp(1.2f)), ImVec2(hDistBot.x, hDistBot.y - dp(1.2f) - ch), chevCol, dp(1.3f));
+            dl->AddLine(ImVec2(hDistBot.x - cw, hDistBot.y + dp(1.2f)), ImVec2(hDistBot.x, hDistBot.y + dp(1.2f) + ch), chevCol, dp(1.3f));
+            dl->AddLine(ImVec2(hDistBot.x + cw, hDistBot.y + dp(1.2f)), ImVec2(hDistBot.x, hDistBot.y + dp(1.2f) + ch), chevCol, dp(1.3f));
         }
     }
 
     // =========================================================================
-    // LAYER 10: Compass Labels (Guaranteed outside dome apex & 150% halo!)
+    // LAYER 10: Compass Labels (Guaranteed outside dome apex & max distance ring!)
     // =========================================================================
     ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, typo::kAction);
     const ImVec2 sz0 = ImGui::CalcTextSize("0°");
     const ImVec2 szL = ImGui::CalcTextSize("L");
     const ImVec2 szR = ImGui::CalcTextSize("R");
-    const float topRimY = c.y - std::max(1.00f, kAmbMaxR * kTiltSin) * R;
+    const float topRimY = c.y - std::max(1.00f, kDistMaxR * kTiltSin) * R;
     dl->AddText(ImVec2(c.x - sz0.x * 0.5f, topRimY - sz0.y - dp(5.0f)), kColTextSecondary, "0°");
-    dl->AddText(ImVec2(c.x - kAmbMaxR * R - szL.x - dp(8.0f), c.y - szL.y * 0.5f), kColTextSecondary, "L");
-    dl->AddText(ImVec2(c.x + kAmbMaxR * R + dp(8.0f), c.y - szR.y * 0.5f), kColTextSecondary, "R");
+    dl->AddText(ImVec2(c.x - kDistMaxR * R - szL.x - dp(8.0f), c.y - szL.y * 0.5f), kColTextSecondary, "L");
+    dl->AddText(ImVec2(c.x + kDistMaxR * R + dp(8.0f), c.y - szR.y * 0.5f), kColTextSecondary, "R");
     ImGui::PopFont();
 
-    // Tooltips: speaker audition click hint > active drag > handle hover
+    // Tooltips: speaker audition click hint > active drag live readout > instant hover on Width (◎) & Distance (↕) handles
+    const bool overWidthHandle = hovered && hoveredSpeakerIdx < 0 && canDragWidth &&
+        (dist2D(mousePos, hWidthL) <= dp(17.0f) || dist2D(mousePos, hWidthR) <= dp(17.0f));
+    const bool overDistHandle = hovered && hoveredSpeakerIdx < 0 && showDistRing &&
+        (dist2D(mousePos, hDistBot) <= dp(19.0f));
     if (hoveredSpeakerIdx >= 0 && hoveredSpeakerIdx < static_cast<int>(speakers.size())) {
         DolbyTooltipFmt(dpiScale_, "点击试听 %s 方位（0.5 秒定向粉噪）",
                         speakers[static_cast<size_t>(hoveredSpeakerIdx)].chName);
     } else if (domeDragAxis_ == DomeDragAxis::Width && canDragWidth) {
         DolbyTooltipFmt(dpiScale_, "声场宽度  %.0f°", config_.params.stretchMaxDeg);
-    } else if (domeDragAxis_ == DomeDragAxis::Ambience && canDragAmb) {
-        DolbyTooltipFmt(dpiScale_, "空间氛围  %.0f%%", config_.params.ambienceAmount * 100.0f);
-    } else if (domeHoverSec_ >= 0.10f) {
-        if (domeHoverAxis_ == DomeDragAxis::Width && canDragWidth) {
-            DolbyTooltip("声场宽度", dpiScale_);
-        } else if (domeHoverAxis_ == DomeDragAxis::Ambience && canDragAmb) {
-            DolbyTooltip("空间氛围", dpiScale_);
+    } else if (domeDragAxis_ == DomeDragAxis::Distance && canDragDist) {
+        DolbyTooltipFmt(dpiScale_, "听音距离  %.1f m", config_.params.listeningDistanceM);
+    } else if (domeDragAxis_ == DomeDragAxis::None) {
+        if (overWidthHandle) {
+            DolbyTooltip("声场宽度（拖动调节，双击恢复默认）", dpiScale_);
+        } else if (overDistHandle) {
+            if (canDragDist) {
+                DolbyTooltipFmt(dpiScale_, "听音距离  %.1f m（%.1f ~ %.1f m，双击恢复 %.1f m）",
+                                distValM, distMinM, distMaxM, distDefM);
+            } else {
+                DolbyTooltip("听音距离（直达声模式下不生效）", dpiScale_);
+            }
         }
     }
 

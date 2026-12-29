@@ -38,7 +38,8 @@ enum class EqSubTab : int {
 enum class DomeDragAxis : int {
     None = 0,
     Width = 1,
-    Ambience = 2
+    Distance = 2,
+    DistanceDimmed = 3
 };
 
 // Shared ear-calibration accents used by both main Hearing page & Automated Wizard modal
@@ -134,6 +135,9 @@ struct UiFrameFingerprint {
     bool openEarWizard = false;
     int activePage = 0;
     int activeScene = 0;
+    int roomProfile = 0;
+    int virtualRoom = 0;
+    uint32_t listeningDistanceBits = 0;
     bool spatialEnabled = false;
     bool soundstageAdvOpen = false;
     bool eqMasterBypass = false;
@@ -289,6 +293,9 @@ struct EarUiState {
     CustomSofa3OAMetrics custom3OAMetrics{};
     bool customSupports3OA = false;
     RoomProfile lastBuiltPinnaRoom = RoomProfile::Ambient;
+    VirtualRoom lastBuiltPinnaVirtualRoom = VirtualRoom::ListeningRoom;
+    float lastBuiltPinnaDistanceM = 1.5f;
+    std::chrono::steady_clock::time_point lastPinnaRebuildTime{};
     int lastRadarAuditionCh = -1;
     float radarAuditionGlowSec = 0.0f;
 

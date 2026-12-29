@@ -446,13 +446,22 @@ void Discrete71Convolver::synthesizeBuiltIn14ch(PinnaProfileId profile, int samp
 // when RoomProfile != Direct (or user enables externalization toggle!).
 void Discrete71Convolver::applyDryEarlyReflections(std::array<std::vector<float>, 14>& ir14,
                                                    RoomProfile room, bool earlyRefOn,
-                                                   PinnaProfileId profile) const {
+                                                   PinnaProfileId profile,
+                                                   VirtualRoom virtualRoom,
+                                                   float listeningDistanceM) const {
     const bool wantRoom = (room != RoomProfile::Direct) || earlyRefOn;
     if (!wantRoom) return;
 
+    const bool isCinema = (virtualRoom == VirtualRoom::CinemaHall);
+    const float r0 = virtualRoomDefaultDistanceM(virtualRoom);
+    const float safeDist = clampListeningDistanceM(virtualRoom, listeningDistanceM);
+    const float distMul = safeDist / r0; // Exact 1.0f at (ListeningRoom, 1.5 m) & (CinemaHall, 3.0 m)
+    const float delayMul = isCinema ? 1.75f : 1.0f;
+
     const bool isHall = (room == RoomProfile::Reverberant);
     const double fs = static_cast<double>(sampleRate_);
-    const int tailLen = std::min(kMaxIrTaps, static_cast<int>(std::round(fs * (isHall ? 0.240 : 0.110))));
+    const double tailSec = isCinema ? (isHall ? 0.340 : 0.240) : (isHall ? 0.240 : 0.110);
+    const int tailLen = std::min(kMaxIrTaps, static_cast<int>(std::round(fs * tailSec)));
     const int dryLen = static_cast<int>(ir14[0].size());
     if (tailLen <= dryLen) return;
 
@@ -465,12 +474,12 @@ void Discrete71Convolver::applyDryEarlyReflections(std::array<std::vector<float>
         {  7.8f, 0.18f, 1 }, { 10.6f, 0.15f, 5 }, { 13.9f, 0.13f, 6 }, { 17.4f, 0.11f, 3 },
         { 21.1f, 0.09f, 4 }, { 25.3f, 0.08f, 0 }, { 29.0f, 0.07f, 2 }, { 33.4f, 0.06f, 5 }
     };
-    const float roomScale = isHall ? 1.35f : (room == RoomProfile::Ambient ? 1.0f : 0.72f);
+    const float roomScale = (isHall ? 1.35f : (room == RoomProfile::Ambient ? 1.0f : 0.72f)) * distMul;
 
     for (int s = 0; s < kNumSpeakers; ++s) {
         for (int ti = 0; ti < 8; ++ti) {
             const float jitterMs = 0.25f * static_cast<float>(((s * 7 + ti * 3) % 5) - 2);
-            const int dSamp = static_cast<int>(std::round((taps[ti].delayMs + jitterMs) * 0.001 * fs));
+            const int dSamp = static_cast<int>(std::round((taps[ti].delayMs * delayMul + jitterMs) * 0.001 * fs));
             const int srcSpk = (taps[ti].mirrorSpk + s) % kNumSpeakers;
             const float g = taps[ti].gain * roomScale * ((ti & 1) ? -1.0f : 1.0f);
             // Air absorption 1-pole LPF on each early reflection
@@ -486,10 +495,10 @@ void Discrete71Convolver::applyDryEarlyReflections(std::array<std::vector<float>
     }
 
     // 2. Dense velvet diffuse tail (>= 2800 impulses/s, zero tin-can flutter!) with low-freq IACC correlation
-    const int tailStart = static_cast<int>(std::round(fs * 0.022));
-    const double rt60Sec = isHall ? 0.42 : (room == RoomProfile::Ambient ? 0.16 : 0.10);
+    const int tailStart = static_cast<int>(std::round(fs * (isCinema ? 0.030 : 0.022)));
+    const double rt60Sec = (isHall ? 0.42 : (room == RoomProfile::Ambient ? 0.16 : 0.10)) * (isCinema ? 1.45 : 1.0);
     const double decayRate = 6.907755 / (rt60Sec * fs); // -60 dB at RT60
-    const float tailGain = isHall ? 0.075f : (room == RoomProfile::Ambient ? 0.042f : 0.026f);
+    const float tailGain = (isHall ? 0.075f : (room == RoomProfile::Ambient ? 0.042f : 0.026f)) * distMul;
 
     uint32_t rng = 0x13579BDFu ^ (static_cast<uint32_t>(profile) * 0x9E3779B9u);
     auto nextRand = [&]() -> float {
@@ -752,7 +761,9 @@ void Discrete71Convolver::compileSlotFromIr14(KernelSlot& slot,
 
 bool Discrete71Convolver::buildAndPublishSlot(PinnaProfileId profile, RoomProfile room,
                                               float decayPct, bool earlyRefOn,
-                                              PinnaSlotMetrics* outMetrics) {
+                                              PinnaSlotMetrics* outMetrics,
+                                              VirtualRoom virtualRoom,
+                                              float listeningDistanceM) {
     if (!prepared_) return false;
     std::lock_guard<std::mutex> lk(buildMu_);
 
@@ -767,7 +778,7 @@ bool Discrete71Convolver::buildAndPublishSlot(PinnaProfileId profile, RoomProfil
         m.isSofaFile = customIsSofa_;
         m.sourceChannels = customOrigChannels_;
         if (isDry) {
-            applyDryEarlyReflections(ir14, room, earlyRefOn, profile);
+            applyDryEarlyReflections(ir14, room, earlyRefOn, profile, virtualRoom, listeningDistanceM);
         }
     } else {
         const PinnaProfileId synthProf = (profile == PinnaProfileId::CustomWav || profile == PinnaProfileId::ObrDefault)
@@ -777,7 +788,7 @@ bool Discrete71Convolver::buildAndPublishSlot(PinnaProfileId profile, RoomProfil
         m.isCustomFile = false;
         m.isSofaFile = false;
         m.sourceChannels = 14;
-        applyDryEarlyReflections(ir14, room, earlyRefOn, synthProf);
+        applyDryEarlyReflections(ir14, room, earlyRefOn, synthProf, virtualRoom, listeningDistanceM);
     }
 
     applyDecayAndNormalize(ir14, decayPct, isDry, m);

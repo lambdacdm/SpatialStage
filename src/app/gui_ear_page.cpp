@@ -69,14 +69,21 @@ void SpatialStageApp::recomputePersonalHearingFromProfile(bool autoEnable, bool 
     pushParamsAndSave(saveToDisk);
 }
 
-void SpatialStageApp::rebuildActivePinnaSlot(bool publishParams, RoomProfile* overrideRoom) {
+void SpatialStageApp::rebuildActivePinnaSlot(bool publishParams, RoomProfile* overrideRoom,
+                                             VirtualRoom* overrideVirtualRoom,
+                                             float* overrideDistM) {
     const RoomProfile targetRoom = overrideRoom ? *overrideRoom : config_.params.roomProfile;
+    const VirtualRoom targetVr = overrideVirtualRoom ? *overrideVirtualRoom : config_.params.virtualRoom;
+    const float targetDist = clampListeningDistanceM(
+        targetVr, overrideDistM ? *overrideDistM : config_.params.listeningDistanceM);
     const auto pid = static_cast<PinnaProfileId>(
         std::clamp(config_.params.pinnaProfileId, 0, static_cast<int>(PinnaProfileId::Count) - 1));
     if (pid == PinnaProfileId::ObrDefault) {
         earUi_.pinnaMetrics = PinnaSlotMetrics{};
         earUi_.custom3OAMetrics = CustomSofa3OAMetrics{};
         earUi_.lastBuiltPinnaRoom = targetRoom;
+        earUi_.lastBuiltPinnaVirtualRoom = targetVr;
+        earUi_.lastBuiltPinnaDistanceM = targetDist;
         if (publishParams) engine_.publishParams(config_.params);
         return;
     }
@@ -91,16 +98,21 @@ void SpatialStageApp::rebuildActivePinnaSlot(bool publishParams, RoomProfile* ov
     if (engine_.discreteConvolverMut().buildAndPublishSlot(
             pid, targetRoom,
             config_.params.pinnaDecayPct,
-            config_.params.pinnaEarlyRefEnabled, &m)) {
+            config_.params.pinnaEarlyRefEnabled, &m,
+            targetVr, targetDist)) {
         earUi_.pinnaMetrics = m;
         earUi_.lastBuiltPinnaRoom = targetRoom;
+        earUi_.lastBuiltPinnaVirtualRoom = targetVr;
+        earUi_.lastBuiltPinnaDistanceM = targetDist;
+        earUi_.lastPinnaRebuildTime = std::chrono::steady_clock::now();
     }
     if (pid == PinnaProfileId::CustomWav && engine_.customSofa3OA().supports3OA()) {
         CustomSofa3OAMetrics c3m{};
         if (engine_.customSofa3OAMut().buildAndPublishSlot(
                 targetRoom,
                 config_.params.pinnaDecayPct,
-                config_.params.pinnaEarlyRefEnabled, &c3m)) {
+                config_.params.pinnaEarlyRefEnabled, &c3m,
+                targetVr, targetDist)) {
             earUi_.custom3OAMetrics = c3m;
         }
     }

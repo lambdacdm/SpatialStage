@@ -17,6 +17,37 @@ namespace {
 bool g_anyWidgetAnimating = false;
 bool g_tooltipRenderedThisFrame = false;
 
+struct InlineFilterFlags {
+    bool allowSign = true;
+    bool allowKilo = false;
+};
+
+int inlineFloatCharFilterCallback(ImGuiInputTextCallbackData* data) {
+    const auto* fl = static_cast<const InlineFilterFlags*>(data->UserData);
+    ImWchar ch = data->EventChar;
+    if (ch >= 0xFF01 && ch <= 0xFF5E) {
+        ch = static_cast<ImWchar>(ch - 0xFEE0);
+    }
+    if (ch == 0x3002 || ch == 0x3001 || ch == ',') {
+        ch = '.';
+    } else if (ch == 0x2212 || ch == 0x2013 || ch == 0x2014) {
+        ch = '-';
+    }
+    if ((ch >= '0' && ch <= '9') || ch == '.') {
+        data->EventChar = ch;
+        return 0;
+    }
+    if (fl && fl->allowSign && (ch == '-' || ch == '+')) {
+        data->EventChar = ch;
+        return 0;
+    }
+    if (fl && fl->allowKilo && (ch == 'k' || ch == 'K')) {
+        data->EventChar = 'k';
+        return 0;
+    }
+    return 1;
+}
+
 // 2-slot double-buffered active tracker for ImGui InputText wrappers.
 // Handles both A->B and reverse-order B->A same-frame focus transfers without heap allocations
 // or unbounded static maps, and auto-expires if a widget is unmounted or its resetEpoch changes.
@@ -604,16 +635,19 @@ bool DolbyRadioRow(const char* id, const char* primaryText, const char* tagText,
 bool DolbyNumberCapsule(const char* id, const char* label, const char* unit,
                         float* val, float vMin, float vMax, float defaultVal, float wheelStep,
                         char* buf, size_t bufSize, ImU32 accentCol, float s,
-                        bool* outHoveredOrActive, float* outWidth) {
+                        bool* outHoveredOrActive, float* outWidth,
+                        int decimals, bool dimmed, bool compact) {
     ImGui::PushID(id);
+    const bool dis = IsDisabledStyle() || dimmed;
     const ImVec2 lblTs = ImGui::CalcTextSize(label);
     const ImVec2 unitTs = (unit && *unit) ? ImGui::CalcTextSize(unit) : ImVec2(0, 0);
-    const float padX = std::round(13.0f * s);
-    const float boxW = std::round(62.0f * s);
-    const float boxH = std::max(ImGui::GetTextLineHeight() + std::round(6.0f * s), std::round(30.0f * s));
-    const float capH = boxH + std::round(10.0f * s);
-    const float gap1 = std::round(9.0f * s);
-    const float gap2 = (unitTs.x > 0.0f) ? std::round(5.0f * s) : 0.0f;
+    const float padX = std::round((compact ? 9.0f : 13.0f) * s);
+    const float boxW = std::round((compact ? 48.0f : 60.0f) * s);
+    const float boxH = std::max(ImGui::GetTextLineHeight() + std::round((compact ? 4.0f : 6.0f) * s),
+                                std::round((compact ? 25.0f : 30.0f) * s));
+    const float capH = boxH + std::round((compact ? 8.0f : 10.0f) * s);
+    const float gap1 = std::round((compact ? 6.0f : 9.0f) * s);
+    const float gap2 = (unitTs.x > 0.0f) ? std::round((compact ? 4.0f : 5.0f) * s) : 0.0f;
     const float capW = padX + lblTs.x + gap1 + boxW + gap2 + unitTs.x + padX;
     if (outWidth) *outWidth = capW;
 
@@ -628,106 +662,125 @@ bool DolbyNumberCapsule(const char* id, const char* label, const char* unit,
     ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0, 0, 0, 0));
     ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, ImVec4(0, 0, 0, 0));
     ImGui::PushStyleColor(ImGuiCol_FrameBgActive, ImVec4(0, 0, 0, 0));
-    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.96f, 0.98f, 1.0f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_Text, dis ? ImVec4(0.56f, 0.62f, 0.72f, 0.75f) : ImVec4(0.96f, 0.98f, 1.0f, 1.0f));
     ImVec4 selBg = ImGui::ColorConvertU32ToFloat4(accentCol);
     selBg.w = 0.35f;
     ImGui::PushStyleColor(ImGuiCol_TextSelectedBg, selBg);
     const float padV = std::max(1.0f, (boxH - ImGui::GetTextLineHeight()) * 0.5f);
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(std::round(8.0f * s), padV));
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(std::round((compact ? 5.0f : 8.0f) * s), padV));
     ImGui::SetNextItemWidth(boxW);
 
-    const ImGuiInputTextFlags flags = ImGuiInputTextFlags_CharsDecimal |
+    const ImGuiInputTextFlags flags = ImGuiInputTextFlags_CallbackCharFilter |
                                       ImGuiInputTextFlags_AutoSelectAll |
                                       ImGuiInputTextFlags_EnterReturnsTrue;
+    InlineFilterFlags fl{ vMin < 0.0f, false };
 
     // Draw background BEFORE InputText so text & caret appear cleanly on top!
     ImDrawList* dl = ImGui::GetWindowDrawList();
     static InputActiveTracker capActiveTracker;
     const int curFrame = ImGui::GetFrameCount();
-    const bool capHov = ImGui::IsMouseHoveringRect(p0, p1);
+    const bool winHov = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
+    const bool capHov = !dis && winHov && ImGui::IsMouseHoveringRect(p0, p1);
     const ImGuiID inputId = ImGui::GetID("##num_in");
-    const bool wasActive = capActiveTracker.wasActivePrevFrame(inputId, curFrame);
-    const bool boxHov = ImGui::IsMouseHoveringRect(boxP0, boxP1);
+    const bool wasActive = !dis && capActiveTracker.wasActivePrevFrame(inputId, curFrame);
+    const bool boxHov = !dis && winHov && ImGui::IsMouseHoveringRect(boxP0, boxP1);
+
+    const float dimMul = dis ? 0.55f : 1.0f;
+    auto colA = [&](ImU32 c) -> ImU32 {
+        ImU32 out = ApplyStyleAlpha(c);
+        if (dis) {
+            const uint32_t a = static_cast<uint32_t>(std::round(((out >> 24) & 0xFFu) * dimMul));
+            out = (out & 0x00FFFFFFu) | (a << 24);
+        }
+        return out;
+    };
 
     const ImU32 capBg = (wasActive || capHov) ? IM_COL32(22, 34, 52, 225) : kColGlassBg;
     const ImU32 capBd = wasActive ? accentCol
                                   : (capHov ? ((accentCol & 0x00FFFFFFu) | (165u << 24)) : kColHairlineMid);
-    dl->AddRectFilled(p0, p1, capBg, capH * 0.5f);
-    dl->AddRect(p0, p1, capBd, capH * 0.5f, 0, wasActive ? 1.4f : 1.0f);
+    dl->AddRectFilled(p0, p1, colA(capBg), capH * 0.5f);
+    dl->AddRect(p0, p1, colA(capBd), capH * 0.5f, 0, wasActive ? 1.4f : 1.0f);
 
-    // Distinct recessed input box so users IMMEDIATELY recognize it as a keyboard-editable field!
     if (wasActive) {
         dl->AddRectFilled(ImVec2(boxP0.x - std::round(2.0f * s), boxP0.y - std::round(2.0f * s)),
                           ImVec2(boxP1.x + std::round(2.0f * s), boxP1.y + std::round(2.0f * s)),
-                          (accentCol & 0x00FFFFFFu) | (42u << 24), std::round(8.0f * s));
+                          colA((accentCol & 0x00FFFFFFu) | (42u << 24)), std::round(8.0f * s));
     }
-    dl->AddRectFilled(boxP0, boxP1, IM_COL32(7, 11, 20, 240), std::round(6.0f * s));
+    dl->AddRectFilled(boxP0, boxP1, colA(IM_COL32(7, 11, 20, 240)), std::round(6.0f * s));
     const ImU32 boxBd = wasActive ? kColCyanBright
                                   : (boxHov ? ((accentCol & 0x00FFFFFFu) | (215u << 24))
                                             : IM_COL32(132, 160, 198, 135));
-    dl->AddRect(boxP0, boxP1, boxBd, std::round(6.0f * s), 0, wasActive ? 1.6f * s : 1.15f);
-    // Subtle bottom accent underline inside the input slot (classic Fluent editable text-box affordance!)
-    dl->AddLine(ImVec2(boxP0.x + std::round(6.0f * s), boxP1.y - 1.0f),
-                ImVec2(boxP1.x - std::round(6.0f * s), boxP1.y - 1.0f),
-                wasActive ? kColCyanBright : ((accentCol & 0x00FFFFFFu) | (175u << 24)),
+    dl->AddRect(boxP0, boxP1, colA(boxBd), std::round(6.0f * s), 0, wasActive ? 1.6f * s : 1.15f);
+    dl->AddLine(ImVec2(boxP0.x + std::round(5.0f * s), boxP1.y - 1.0f),
+                ImVec2(boxP1.x - std::round(5.0f * s), boxP1.y - 1.0f),
+                colA(wasActive ? kColCyanBright : (dis ? kColTextMuted : ((accentCol & 0x00FFFFFFu) | (175u << 24)))),
                 std::max(1.2f, 1.5f * s));
 
-    dl->AddText(ImVec2(p0.x + padX, cy - lblTs.y * 0.5f), kColTextSecondary, label);
+    dl->AddText(ImVec2(p0.x + padX, cy - lblTs.y * 0.5f), colA(kColTextSecondary), label);
     if (unit && *unit) {
-        dl->AddText(ImVec2(boxP1.x + gap2, cy - unitTs.y * 0.5f), kColTextSecondary, unit);
+        dl->AddText(ImVec2(boxP1.x + gap2, cy - unitTs.y * 0.5f), colA(kColTextSecondary), unit);
     }
 
     if (!wasActive) {
-        std::snprintf(buf, bufSize, "%.0f", *val);
+        FormatInlineFloatText(*val, decimals, /*showPlusSign=*/false, buf, bufSize);
     }
-    const bool enterPressed = ImGui::InputText("##num_in", buf, bufSize, flags);
-    const bool isActive = ImGui::IsItemActive();
+    const bool pushedDis = dimmed && !IsDisabledStyle();
+    if (pushedDis) ImGui::BeginDisabled();
+    const bool enterPressed = ImGui::InputText("##num_in", buf, bufSize, flags, inlineFloatCharFilterCallback, &fl);
+    const bool isActive = !dis && ImGui::IsItemActive();
     capActiveTracker.record(inputId, isActive, curFrame);
-    const bool deactivatedAfterEdit = ImGui::IsItemDeactivatedAfterEdit();
+    const bool escPressed = isActive && ImGui::IsKeyPressed(ImGuiKey_Escape);
+    const bool deactivatedAfterEdit = !dis && ImGui::IsItemDeactivatedAfterEdit();
+    if (pushedDis) ImGui::EndDisabled();
 
     ImGui::PopStyleVar();
     ImGui::PopStyleColor(5);
 
+    const float scale = (decimals <= 0) ? 1.0f : ((decimals == 1) ? 10.0f : 100.0f);
+    const float eps = (decimals <= 0) ? 0.01f : (0.1f / scale);
     bool changed = false;
-    if (enterPressed || deactivatedAfterEdit) {
-        char* endPtr = nullptr;
-        const float parsed = std::strtof(buf, &endPtr);
-        if (endPtr != buf) {
-            const float clamped = std::clamp(std::round(parsed), vMin, vMax);
-            if (std::abs(clamped - *val) > 0.01f) {
-                *val = clamped;
+    if (escPressed) {
+        FormatInlineFloatText(*val, decimals, false, buf, bufSize);
+        ImGui::ClearActiveID();
+    } else if (!dis && (enterPressed || deactivatedAfterEdit)) {
+        float parsed = *val;
+        if (ParseInlineFloatText(buf, vMin, vMax, decimals, /*allowKiloSuffix=*/false, parsed)) {
+            if (std::abs(parsed - *val) > eps) {
+                *val = parsed;
                 changed = true;
             }
         }
-        std::snprintf(buf, bufSize, "%.0f", *val);
+        FormatInlineFloatText(*val, decimals, false, buf, bufSize);
     }
 
     // Advance layout cursor cleanly past full capsule rectangle
     ImGui::SetCursorScreenPos(p0);
     ImGui::Dummy(ImVec2(capW, capH));
 
-    // Wheel fine-tune & right-click reset when hovered (and not actively typing)
-    if (capHov && !isActive) {
+    // Wheel fine-tune & right-click reset ONLY when enabled, window-hovered, and not actively typing!
+    if (capHov && !isActive && !dis) {
         ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
         const float wheel = ImGui::GetIO().MouseWheel;
         if (std::abs(wheel) > 0.01f) {
-            const float next = std::clamp(std::round(*val + (wheel > 0.0f ? wheelStep : -wheelStep)), vMin, vMax);
-            if (std::abs(next - *val) > 0.01f) {
+            const float raw = *val + (wheel > 0.0f ? wheelStep : -wheelStep);
+            const float next = std::clamp(std::round(raw * scale) / scale, vMin, vMax);
+            if (std::abs(next - *val) > eps) {
                 *val = next;
-                std::snprintf(buf, bufSize, "%.0f", *val);
+                FormatInlineFloatText(*val, decimals, false, buf, bufSize);
                 changed = true;
             }
         }
         if (ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
-            if (std::abs(*val - defaultVal) > 0.01f) {
-                *val = defaultVal;
-                std::snprintf(buf, bufSize, "%.0f", *val);
+            const float defQ = std::clamp(std::round(defaultVal * scale) / scale, vMin, vMax);
+            if (std::abs(*val - defQ) > eps) {
+                *val = defQ;
+                FormatInlineFloatText(*val, decimals, false, buf, bufSize);
                 changed = true;
             }
         }
     }
 
-    if (outHoveredOrActive) *outHoveredOrActive = (capHov || isActive);
+    if (outHoveredOrActive) *outHoveredOrActive = !dis && (capHov || isActive);
     ImGui::PopID();
     return changed;
 }
@@ -1105,41 +1158,6 @@ bool DolbyPreampBox(const char* id, float* val, float vMin, float vMax,
     ImGui::PopID();
     return changed;
 }
-
-namespace {
-
-struct InlineFilterFlags {
-    bool allowSign = true;
-    bool allowKilo = false;
-};
-
-int inlineFloatCharFilterCallback(ImGuiInputTextCallbackData* data) {
-    const auto* fl = static_cast<const InlineFilterFlags*>(data->UserData);
-    ImWchar ch = data->EventChar;
-    if (ch >= 0xFF01 && ch <= 0xFF5E) {
-        ch = static_cast<ImWchar>(ch - 0xFEE0);
-    }
-    if (ch == 0x3002 || ch == 0x3001 || ch == ',') {
-        ch = '.';
-    } else if (ch == 0x2212 || ch == 0x2013 || ch == 0x2014) {
-        ch = '-';
-    }
-    if ((ch >= '0' && ch <= '9') || ch == '.') {
-        data->EventChar = ch;
-        return 0;
-    }
-    if (fl && fl->allowSign && (ch == '-' || ch == '+')) {
-        data->EventChar = ch;
-        return 0;
-    }
-    if (fl && fl->allowKilo && (ch == 'k' || ch == 'K')) {
-        data->EventChar = 'k';
-        return 0;
-    }
-    return 1;
-}
-
-}  // namespace
 
 bool ParseInlineFloatText(const char* buf, float vMin, float vMax, int decimals,
                           bool allowKiloSuffix, float& outClamped) noexcept {

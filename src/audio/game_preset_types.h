@@ -54,6 +54,8 @@ enum class GameOsdEvent : int {
 struct GameAcousticProfile {
     // Shared across Blue & Green
     int roomProfile = 1;           // 0 = Ambient, 1 = Direct, 2 = Reverberant
+    int virtualRoom = 0;           // 0 = ListeningRoom, 1 = CinemaHall
+    float listeningDistanceM = 1.5f; // [0.8..2.2] ListeningRoom, [0.8..4.5] CinemaHall
     float vocalDirectMix = 0.0f;   // [0.0, 1.0]
     int levelerStrength = 0;       // 0 = Off, 1 = Light, 2 = Medium, 3 = Strong
 
@@ -71,6 +73,8 @@ struct GameAcousticProfile {
     static GameAcousticProfile competitiveFps() noexcept {
         GameAcousticProfile p{};
         p.roomProfile = 1;            // Direct (anechoic precision)
+        p.virtualRoom = 0;
+        p.listeningDistanceM = 1.5f;
         p.vocalDirectMix = 0.0f;
         p.levelerStrength = 0;
         p.dspLatencyMode = 0;         // VideoLowLatency 9.3ms
@@ -85,7 +89,9 @@ struct GameAcousticProfile {
 
     static GameAcousticProfile immersive3A() noexcept {
         GameAcousticProfile p{};
-        p.roomProfile = 0;            // Ambient (BS.1116 listening room)
+        p.roomProfile = 0;            // Ambient (Dolby Cinema Hall)
+        p.virtualRoom = 1;            // CinemaHall
+        p.listeningDistanceM = 3.0f;  // CinemaHall reference distance
         p.vocalDirectMix = 0.0f;
         p.levelerStrength = 0;
         p.dspLatencyMode = 0;         // VideoLowLatency 9.3ms (tight A/V lip-sync!)
@@ -103,6 +109,10 @@ struct GameAcousticProfile {
             return std::isfinite(v) ? std::clamp(v, lo, hi) : fb;
         };
         roomProfile = std::clamp(roomProfile, 0, 2);
+        virtualRoom = std::clamp(virtualRoom, 0, 1);
+        const float dMax = (virtualRoom == 1) ? 4.5f : 2.2f;
+        const float dDef = (virtualRoom == 1) ? 3.0f : 1.5f;
+        listeningDistanceM = clampF(listeningDistanceM, 0.8f, dMax, dDef);
         vocalDirectMix = clampF(vocalDirectMix, 0.0f, 1.0f, 0.0f);
         levelerStrength = std::clamp(levelerStrength, 0, 3);
         dspLatencyMode = std::clamp(dspLatencyMode, 0, 2);
@@ -114,7 +124,9 @@ struct GameAcousticProfile {
     }
 
     bool equalsForPlane(const GameAcousticProfile& o, bool isNativeSurround) const noexcept {
-        if (roomProfile != o.roomProfile || levelerStrength != o.levelerStrength ||
+        if (roomProfile != o.roomProfile || virtualRoom != o.virtualRoom ||
+            std::abs(listeningDistanceM - o.listeningDistanceM) > 0.005f ||
+            levelerStrength != o.levelerStrength ||
             std::abs(vocalDirectMix - o.vocalDirectMix) > 1e-4f) {
             return false;
         }

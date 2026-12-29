@@ -36,6 +36,8 @@ set(SPATIAL_DSP_SOURCES
     src/dsp/upmixer_widestage_3oa.cpp
     src/dsp/upmixer_widestage_3oa_avx2.cpp
     src/dsp/obr_pool.cpp
+    src/dsp/cinema_room_asset.cpp
+    src/dsp/adjustable_room_3oa.cpp
     src/dsp/eq_bank.cpp
     src/dsp/autoeq_calibrator.cpp
     src/dsp/personal_hearing.cpp

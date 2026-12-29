@@ -40,6 +40,8 @@ enum class PresetId : int {
 struct SceneProfile {
     EngineMode engineMode = EngineMode::WideStage3OA;
     RoomProfile roomProfile = RoomProfile::Ambient;
+    VirtualRoom virtualRoom = VirtualRoom::ListeningRoom;
+    float listeningDistanceM = 1.5f;
     LatencyMode latencyMode = LatencyMode::MusicBalanced;
 
     float stretchMaxDeg = 135.0f;

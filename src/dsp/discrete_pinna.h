@@ -91,11 +91,14 @@ public:
     bool hasCustomWav() const noexcept;
     std::string customWavName() const;
 
-    // UI/Worker thread: build & publish a new kernel slot for (profile, room, decayPct [0.2..1.0], earlyRefOn).
+    // UI/Worker thread: build & publish a new kernel slot for (profile, room, decayPct [0.2..1.0], earlyRefOn,
+    // optional virtualRoom & listeningDistanceM).
     // Thread-safe & wait-free vs RT audio thread; returns published slot metrics.
     bool buildAndPublishSlot(PinnaProfileId profile, RoomProfile room,
                              float decayPct, bool earlyRefOn,
-                             PinnaSlotMetrics* outMetrics = nullptr);
+                             PinnaSlotMetrics* outMetrics = nullptr,
+                             VirtualRoom virtualRoom = VirtualRoom::ListeningRoom,
+                             float listeningDistanceM = 1.5f);
 
     // RT audio thread: process 7 directional speaker blocks (each 256 samples; any nullptr treated as silence)
     // into stereo planar `outL`, `outR`. Strictly ZERO heap allocations, ZERO mutexes!
@@ -123,7 +126,9 @@ private:
                                std::array<std::vector<float>, 14>& out14) const;
     void applyDryEarlyReflections(std::array<std::vector<float>, 14>& ir14,
                                   RoomProfile room, bool earlyRefOn,
-                                  PinnaProfileId profile) const;
+                                  PinnaProfileId profile,
+                                  VirtualRoom virtualRoom = VirtualRoom::ListeningRoom,
+                                  float listeningDistanceM = 1.5f) const;
     void applyDecayAndNormalize(std::array<std::vector<float>, 14>& ir14,
                                 float decayPct, bool isDryHrir,
                                 PinnaSlotMetrics& metrics) const;

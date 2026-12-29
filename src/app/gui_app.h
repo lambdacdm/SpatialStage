@@ -225,8 +225,15 @@ private:
     void syncFlavorUiAfterSceneChange() noexcept;
     void syncHeadphoneUiAfterSceneChange();
     void applyPinnaSelection(PinnaProfileId id, bool rebuildSlot, bool saveToDisk);
-    void rebuildActivePinnaSlot(bool publishParams, RoomProfile* overrideRoom = nullptr);
-    void syncPinnaRoomIfNeeded(RoomProfile targetRoom);
+    void rebuildActivePinnaSlot(bool publishParams, RoomProfile* overrideRoom = nullptr,
+                                VirtualRoom* overrideVirtualRoom = nullptr,
+                                float* overrideDistM = nullptr);
+    void syncPinnaRoomIfNeeded(RoomProfile targetRoom,
+                               VirtualRoom* overrideVirtualRoom = nullptr,
+                               float* overrideDistM = nullptr,
+                               bool isDragging = false);
+    void seedLastDistForActiveScene() noexcept;
+    void switchVirtualRoom(VirtualRoom nextRoom) noexcept;
     bool openPinnaWavFileDialog();
     void setEarToast(const std::string& msg, ImU32 col);
     void recomputePersonalHearingFromProfile(bool autoEnable, bool saveToDisk);
@@ -257,9 +264,17 @@ private:
     DomeDragAxis domeHoverAxis_ = DomeDragAxis::None;
     float domeHoverSec_ = 0.0f;
     bool hoverReadoutWidth_ = false;
+    bool hoverReadoutDist_ = false;
     bool hoverReadoutAmb_ = false;
     char widthInputBuf_[16] = "135";
+    char distInputBuf_[16] = "1.5";
     char ambInputBuf_[16] = "100";
+    // Per-(plane, SceneSlot, VirtualRoom) remembered listening distance so switching ListeningRoom <-> CinemaHall
+    // recalls each room's natural sweetspot (1.5 m / 3.0 m) without cross-scene leaks!
+    float lastDistByRoom_[2][static_cast<size_t>(SceneSlot::Count)][static_cast<size_t>(VirtualRoom::Count)] = {
+        { {1.5f, 3.0f}, {1.5f, 3.0f}, {1.5f, 3.0f}, {1.5f, 3.0f}, {1.5f, 3.0f} },
+        { {1.5f, 3.0f}, {1.5f, 3.0f}, {1.5f, 3.0f}, {1.5f, 3.0f}, {1.5f, 3.0f} }
+    };
     int capsuleEpoch_ = 0;
     char flavorPreampBuf_[16] = "0.0";
     int flavorPreampEpoch_ = 0;
