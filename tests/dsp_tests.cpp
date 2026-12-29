@@ -2779,10 +2779,10 @@ end
         CHECK(muteE < 1e-4, "Orb wheel gainMul=0.0 mutes source cleanly (muteE=%.3e)", muteE);
     }
 
-    // 9. All 49/49 Developer Audition Benchmark + Video Lab Presets (T01-T49) compile, render non-silent finite audio & 0 faults!
+    // 9. All 55/55 Developer Audition Benchmark + Video/Elevation Lab Presets (T01-T55) compile, render non-silent finite audio & 0 faults!
     {
         const auto& devs = getDevBenchmarkWorkshopPresets();
-        CHECK(devs.size() == 49, "Developer Audition catalog contains all 49 presets T01-T49 (got %zu)", devs.size());
+        CHECK(devs.size() == 55, "Developer Audition catalog contains all 55 presets T01-T55 (got %zu)", devs.size());
         int devPassed = 0;
         for (const auto& d : devs) {
             auto cr = eng.compileAndPublishWorkshopScript(d.code);
@@ -2822,7 +2822,7 @@ end
                             d.id, d.title, finite ? 1 : 0, outE, faulted ? 1 : 0);
             }
         }
-        CHECK(devPassed == 49, "All 49/49 Developer Audition presets (T01-T49) compile & render cleanly (passed=%d/49)", devPassed);
+        CHECK(devPassed == 55, "All 55/55 Developer Audition presets (T01-T55) compile & render cleanly (passed=%d/55)", devPassed);
     }
 
     // 10. Full 360-deg click-free rotation regression on 颅内双箱巡航 (now default flagship builtins[0], 120 deg!)
@@ -3287,6 +3287,43 @@ end
         CHECK(g_rtAllocCount == 0 && t47Finite && e47 > 10.0 && maxJump47 < 0.09f && !eng.readWorkshopTelemetryUi().faulted,
               "T47 Doppler 7.4s full orbit click-free: maxJump=%.4f (<0.09), E=%.1f, rtAllocs=%d",
               maxJump47, e47, g_rtAllocCount);
+
+        // 16d. T50 (Vertical Ferris Wheel) & T53 (Vertical Freefall Doppler): zero clicks & zero RT allocs!
+        for (const char* elevId : { "T50", "T53" }) {
+            const auto* dp = findDevPreset(elevId);
+            auto crE = eng.compileAndPublishWorkshopScript(dp ? dp->code : "");
+            CHECK(crE.ok, "%s Elevation Lab preset compiles", elevId);
+            SpatialParams pE{};
+            pE.spatialEnabled = true;
+            pE.workshopEnabled = true;
+            for (size_t k = 0; k < crE.params.size() && k < 8; ++k) pE.workshopParams[k] = crE.params[k].defaultVal;
+            eng.reset();
+            eng.publishParams(pE);
+            float pL = 0.0f, pR = 0.0f, mj = 0.0f;
+            bool fin = true;
+            double eSum = 0.0;
+            g_rtAllocCount = 0;
+            g_forbidRtAlloc = true;
+            for (int b = 0; b < 760; ++b) { // ~4.05s full vertical cycle
+                for (int i = 0; i < 256; ++i) {
+                    const float t = static_cast<float>(b * 256 + i) / 48000.0f;
+                    inL[i] = inR[i] = 0.26f * std::sin(2.0f * kPi * 440.0f * t);
+                }
+                eng.processStereoBlock(inL.data(), inR.data(), outL.data(), outR.data());
+                for (int i = 0; i < 256; ++i) {
+                    if (!std::isfinite(outL[i]) || !std::isfinite(outR[i])) fin = false;
+                    if (b >= 25) {
+                        mj = std::max(mj, std::max(std::abs(outL[i] - pL), std::abs(outR[i] - pR)));
+                        eSum += double(outL[i]) * outL[i] + double(outR[i]) * outR[i];
+                    }
+                    pL = outL[i]; pR = outR[i];
+                }
+            }
+            g_forbidRtAlloc = false;
+            CHECK(g_rtAllocCount == 0 && fin && eSum > 10.0 && mj < 0.09f && !eng.readWorkshopTelemetryUi().faulted,
+                  "%s 4.0s full vertical cycle click-free: maxJump=%.4f (<0.09), E=%.1f, rtAllocs=%d",
+                  elevId, mj, eSum, g_rtAllocCount);
+        }
     }
 }
 

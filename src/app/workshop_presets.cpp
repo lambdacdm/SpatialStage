@@ -51,32 +51,34 @@ static std::wstring sanitizeFileNameW(const std::string& utf8Title) {
 
 const std::vector<WorkshopPresetEntry>& getBuiltinWorkshopPresets() {
     static const std::vector<WorkshopPresetEntry> kPresets = {
-        // 1. Default Flagship: Classic 8D Dual Speaker Orbit (120° sweet spot!)
+        // 1. Default Flagship: Classic 8D Dual Speaker Orbit (60° focused sweet spot, brisk speed!)
         {
             "builtin_8d_cruise",
             "颅内双箱巡航",
             "双箱 8D",
             "SpatialStage 官方",
             "空间轨迹",
-            "两只虚拟监听音箱以 120° 黄金夹角绕头顺时针丝滑旋转，定位鲜明不晕不爆音。",
+            "两只虚拟监听音箱以 60° 黄金夹角绕头顺时针丝滑旋转，定位鲜明带感不晕不爆音。",
             R"SSFX(-- @ssfx: 1.0
 -- @title: 颅内双箱巡航
 -- @author: SpatialStage 官方
 -- @category: 空间轨迹
--- @desc: 两只虚拟监听音箱以 120° 黄金夹角绕头顺时针丝滑旋转，定位鲜明不晕不爆音。
+-- @desc: 两只虚拟监听音箱以 60° 黄金夹角绕头顺时针丝滑旋转，定位鲜明带感不晕不爆音。
 
-param("speed",  "旋转速度 (圈/秒)", 0.15, -0.60, 0.60)
-param("spread", "音箱夹角 (度)",    120,   45,   180)
+param("speed",  "旋转速度 (圈/秒)", 0.32, -0.90, 0.90)
+param("spread", "音箱夹角 (度)",    60,    30,   180)
 param("elev",   "轨道仰角 (度)",    6.0,  -30.0, 55.0)
-param("room",   "空间混响融合",     0.68,  0.0,  1.0)
+param("room",   "空间混响融合",     0.65,  0.0,  1.0)
 
 local phase = 0
 
 function update(t, dt, meter, out)
     phase = (phase - dt * p.speed * 360.0) % 360.0
     local half = p.spread * 0.5
-    out.add("L", phase + half, p.elev, 1.0, { room = p.room })
-    out.add("R", phase - half, p.elev, 1.0, { room = p.room })
+    -- 夹角收窄时自动微调增益，保证 30°~180° 全程等响对齐默认听感
+    local norm = math.lerp(0.76, 0.92, math.clamp((p.spread - 30.0) / 90.0, 0.0, 1.0))
+    out.add("L", phase + half, p.elev, norm, { room = p.room })
+    out.add("R", phase - half, p.elev, norm, { room = p.room })
 end
 )SSFX",
             true,
@@ -97,10 +99,10 @@ end
 -- @category: 空间轨迹
 -- @desc: 主唱稳居正前不晕头，左右伴奏沿头顶 ∞ 字立体星轨丝滑环绕。
 
-param("speed", "星轨速度 (圈/秒)", 0.12, 0.02, 0.50)
+param("speed", "星轨速度 (圈/秒)", 0.26, 0.04, 0.80)
 param("elev",  "头顶仰角 (度)",    34.0, 0.0,  65.0)
 param("width", "环绕跨度 (度)",    110,  45,   150)
-param("vocal", "人声聚焦增益",     1.02, 0.60, 1.40)
+param("vocal", "人声聚焦增益",     0.94, 0.60, 1.40)
 
 local phase = 0
 
@@ -111,10 +113,10 @@ function update(t, dt, meter, out)
     local el  = p.elev * math.sin(rad * 2.0)
 
     out.add("C",     0,       0,            p.vocal)
-    out.add("SideL", az + 32, math.max(-15, el + p.elev * 0.45), 1.00)
-    out.add("SideR", az - 32, math.max(-15, -el + p.elev * 0.45), 1.00)
-    out.add("DiffL",  120,    22,           0.58)
-    out.add("DiffR", -120,    22,           0.58)
+    out.add("SideL", az + 32, math.max(-15, el + p.elev * 0.45), 0.94)
+    out.add("SideR", az - 32, math.max(-15, -el + p.elev * 0.45), 0.94)
+    out.add("DiffL",  120,    22,           0.52)
+    out.add("DiffR", -120,    22,           0.52)
 end
 )SSFX",
             true,
@@ -137,7 +139,7 @@ end
 
 param("base_deg", "基础宽度 (度)",  52,   30,   95)
 param("expand",   "鼓点扩张幅度",   72,   0,    95)
-param("punch",    "脑后重拍冲击",   0.75, 0.0,  1.30)
+param("punch",    "脑后重拍冲击",   0.70, 0.0,  1.30)
 param("lift",     "高潮仰角抬升",   22,   0,    55)
 
 local env = 0
@@ -149,11 +151,11 @@ function update(t, dt, meter, out)
 
     local w  = math.clamp(p.base_deg + env * p.expand, 25, 145)
     local el = env * p.lift
-    local rearG = 0.35 + meter.onset * p.punch
+    local rearG = 0.30 + meter.onset * p.punch
 
-    out.add("C",     0,    0,       1.00)
-    out.add("SideL",  w,   el,      1.02)
-    out.add("SideR", -w,   el,      1.02)
+    out.add("C",     0,    0,       0.92)
+    out.add("SideL",  w,   el,      0.95)
+    out.add("SideR", -w,   el,      0.95)
     out.add("DiffL",  140, 18 + el, rearG)
     out.add("DiffR", -140, 18 + el, rearG)
 end
@@ -178,14 +180,15 @@ end
 
 param("angle", "摆放方位 (度)", -45,  -120, 120)
 param("retro", "复古滤波质感",  0.70,  0.0, 1.0)
-param("room",  "桌面房间距离",  0.85,  0.0, 1.0)
+param("room",  "桌面房间距离",  0.82,  0.0, 1.0)
 
 function update(t, dt, meter, out)
     out.bassBypass(false)
     local hpf = math.lerp(120, 420,  p.retro)
     local lpf = math.lerp(9500, 2900, p.retro)
     local dly = p.room * 4.5
-    out.add("Mono", p.angle, -14, 1.08, {
+    local comp = math.lerp(1.02, 1.38, p.retro)
+    out.add("Mono", p.angle, -14, comp, {
         hpf = hpf,
         lpf = lpf,
         room = p.room,
@@ -197,7 +200,7 @@ end
             L""
         },
 
-        // 5. Cinema Row 8 Off-Left Seat
+        // 5. Cinema Row 8 Off-Left Seat (Fixed 2.0 orthogonal energy parity!)
         {
             "builtin_cinema_row8",
             "影院八排偏左座",
@@ -213,7 +216,7 @@ end
 
 param("seat_off", "偏左坐席视角 (度)", 14,   -30, 30)
 param("row",      "观影排数 (距离)",    8,    3,  16)
-param("hall",     "影厅环绕包围",       0.80, 0.2, 1.3)
+param("hall",     "影厅环绕包围",       0.78, 0.2, 1.3)
 
 function update(t, dt, meter, out)
     out.room("reverberant")
@@ -223,13 +226,11 @@ function update(t, dt, meter, out)
     local dL   = (off >= 0) and 4.0 or (4.0 + dtMs)
     local dR   = (off >= 0) and (4.0 + dtMs) or 4.0
 
-    out.add("C",     -off,        8,  1.00, { room = 0.88, delayMs = 5.0 + dtMs * 0.4 })
-    out.add("L",     span - off,  8,  0.96, { room = 0.90, delayMs = dL })
-    out.add("R",    -span - off,  8,  0.92, { room = 0.90, delayMs = dR })
-    out.add("SideL",  98,         18, 0.68 * p.hall, { room = 1.0, delayMs = 11.0 })
-    out.add("SideR", -102,        18, 0.62 * p.hall, { room = 1.0, delayMs = 13.5 })
-    out.add("DiffL",  142,        24, 0.60 * p.hall, { room = 1.0, delayMs = 19.0 })
-    out.add("DiffR", -142,        24, 0.56 * p.hall, { room = 1.0, delayMs = 21.0 })
+    out.add("C",     -off,        8,  0.92, { room = 0.86, delayMs = 5.0 + dtMs * 0.4 })
+    out.add("SideL", span - off,  8,  0.86, { room = 0.88, delayMs = dL })
+    out.add("SideR",-span - off,  8,  0.82, { room = 0.88, delayMs = dR })
+    out.add("DiffL",  115,        20, 0.68 * p.hall, { room = 1.0, delayMs = 15.0 })
+    out.add("DiffR", -115,        20, 0.64 * p.hall, { room = 1.0, delayMs = 18.0 })
 end
 )SSFX",
             true,
@@ -252,7 +253,7 @@ end
 
 param("high_el", "高频天幕高度 (度)", 58,   15,  82)
 param("low_el",  "低频下潜角度 (度)", -42, -75,   0)
-param("drift",   "天幕星尘微飘速度",  0.07, 0.0, 0.35)
+param("drift",   "天幕星尘飘移速度",  0.22, 0.0, 0.65)
 param("width",   "中频舞台宽度 (度)", 85,   40, 130)
 
 local phase = 0
@@ -261,87 +262,93 @@ function update(t, dt, meter, out)
     out.bassBypass(false)
     phase = (phase + dt * p.drift * 360.0) % 360.0
 
-    out.add("Mono",   0,          p.low_el,  1.12, { lpf = 150, room = 0.55 })
-    out.add("C",      0,          0,         1.00, { hpf = 150, lpf = 3600 })
-    out.add("SideL",  p.width,    4,         1.00, { hpf = 150, lpf = 3600 })
-    out.add("SideR", -p.width,    4,         1.00, { hpf = 150, lpf = 3600 })
-    out.add("L",      phase + 55, p.high_el, 1.12, { hpf = 3600, room = 0.90 })
-    out.add("R",      phase - 55, p.high_el, 1.12, { hpf = 3600, room = 0.90 })
+    out.add("Mono",   0,          p.low_el,  1.02, { lpf = 150, room = 0.55 })
+    out.add("C",      0,          0,         0.92, { hpf = 150, lpf = 3600 })
+    out.add("SideL",  p.width,    4,         0.92, { hpf = 150, lpf = 3600 })
+    out.add("SideR", -p.width,    4,         0.92, { hpf = 150, lpf = 3600 })
+    out.add("L",      phase + 55, p.high_el, 0.96, { hpf = 3600, room = 0.88 })
+    out.add("R",      phase - 55, p.high_el, 0.96, { hpf = 3600, room = 0.88 })
 end
 )SSFX",
             true,
             L""
         },
 
-        // 7. Vocal Spotlight / KTV Karaoke Isolator
+        // 7. Vocal Spotlight / KTV Karaoke Isolator (Zero-delay crisp focus!)
         {
             "builtin_vocal_ktv",
             "人声聚光 / 伴奏模式",
             "人声聚光",
             "SpatialStage 官方",
             "实用听音",
-            "向右推让播客网课人声贴前清亮；向左推一键压低原唱秒变立体声 KTV 伴奏。",
+            "向右推让人声贴前清亮；向左推一键压低原唱秒变立体声 KTV 伴奏。",
             R"SSFX(-- @ssfx: 1.0
 -- @title: 人声聚光 / 伴奏模式
 -- @author: SpatialStage 官方
 -- @category: 实用听音
--- @desc: 向右推让播客网课人声贴前清亮；向左推一键压低原唱秒变立体声 KTV 伴奏。
+-- @desc: 向右推让人声贴前清亮；向左推一键压低原唱秒变立体声 KTV 伴奏。
 
-param("vocal",   "人声音量 (左消/右强)", 1.25, 0.05, 1.65)
-param("bgm",     "伴奏音量",             0.75, 0.15, 1.40)
-param("bgm_sp",  "伴奏外扩退远",         0.80, 0.0,  1.0)
-param("dry_voc", "人声贴耳干爽度",       0.80, 0.0,  1.0)
+param("vocal",   "人声音量 (左消/右强)", 1.05, 0.05, 1.50)
+param("bgm",     "伴奏音量",             0.78, 0.15, 1.40)
+param("bgm_sp",  "伴奏外扩宽度",         0.65, 0.0,  1.0)
+param("dry_voc", "人声贴耳干爽度",       0.78, 0.0,  1.0)
 
 function update(t, dt, meter, out)
     local vocRoom = 1.0 - p.dry_voc
-    local bgmW    = math.lerp(45, 115, p.bgm_sp)
-    local bgmDly  = p.bgm_sp * 10.0
+    local bgmW    = math.lerp(42, 108, p.bgm_sp)
 
     out.add("C",      0,     0,  p.vocal, { room = vocRoom })
-    out.add("SideL",  bgmW,  8,  p.bgm,   { room = 0.75 + 0.25 * p.bgm_sp, delayMs = bgmDly })
-    out.add("SideR", -bgmW,  8,  p.bgm,   { room = 0.75 + 0.25 * p.bgm_sp, delayMs = bgmDly })
-    out.add("DiffL",  135,  18,  p.bgm * 0.72, { room = 1.0, delayMs = bgmDly + 6.0 })
-    out.add("DiffR", -135,  18,  p.bgm * 0.72, { room = 1.0, delayMs = bgmDly + 6.0 })
+    out.add("SideL",  bgmW,  6,  p.bgm,   { room = 0.65 + 0.30 * p.bgm_sp })
+    out.add("SideR", -bgmW,  6,  p.bgm,   { room = 0.65 + 0.30 * p.bgm_sp })
+    out.add("DiffL",  135,  16,  p.bgm * 0.60, { room = 1.0 })
+    out.add("DiffR", -135,  16,  p.bgm * 0.60, { room = 1.0 })
 end
 )SSFX",
             true,
             L""
         },
 
-        // 8. Canyon / Stadium Multi-Tap 3D Echo
+        // 8. Deep Mountain Canyon Echo (320ms..975ms true distant valley cliff reflections!)
         {
             "builtin_canyon_echo",
-            "群山回谷 · 体育场",
+            "群山空谷 · 远山回音",
             "山谷回音",
             "SpatialStage 官方",
             "物理临场",
-            "前方主舞台之外，四周远山与看台依次传来层层柔化递减的四重 3D 空间回声。",
+            "站在百米深谷眺望远山：320~975ms 真实远距崖壁四重非对称回荡，声浪随空气层层变暖变远。",
             R"SSFX(-- @ssfx: 1.0
--- @title: 群山回谷 · 体育场
+-- @title: 群山空谷 · 远山回音
 -- @author: SpatialStage 官方
 -- @category: 物理临场
--- @desc: 前方主舞台之外，四周远山与看台依次传来层层柔化递减的四重 3D 空间回声。
+-- @desc: 站在百米深谷眺望远山：320~975ms 真实远距崖壁四重非对称回荡，声浪随空气层层变暖变远。
 
-param("echo_ms", "回声间隔 (毫秒)", 175,  55,  240)
-param("decay",   "回声衰减浓度",    0.52, 0.10, 0.78)
-param("tone",    "远山柔化滤波",    2800, 1200, 6500)
-param("stage",   "主舞台宽度 (度)", 68,   30,   115)
+param("echo_ms", "首峰回声距离(ms)", 320,  120,  420)
+param("decay",   "远山回荡浓度",     0.62, 0.15, 0.85)
+param("tone",    "空气高频吸收(Hz)", 2400, 900,  5500)
+param("stage",   "前方开阔宽度(度)", 56,   25,   110)
 
 function update(t, dt, meter, out)
     out.room("reverberant")
+    -- 真实山谷四重崖壁（首峰 ~55m -> 远峰 ~168m），柔和衰减让远山 3/4 声清晰可闻
     local g1 = p.decay
-    local g2 = g1 * p.decay
-    local g3 = g2 * p.decay
-    local g4 = g3 * p.decay
+    local g2 = g1 * (0.64 + 0.14 * p.decay)
+    local g3 = g2 * (0.64 + 0.14 * p.decay)
+    local g4 = g3 * (0.66 + 0.14 * p.decay)
+    local norm = 0.90 / math.sqrt(1.0 + 0.42 * (g1 * g1 + g2 * g2 + g3 * g3 + g4 * g4))
+    local hw = p.stage * 0.5
 
-    out.add("C",     0,        5,  0.96, { room = 0.55 })
-    out.add("SideL",  p.stage, 5,  0.94, { room = 0.65 })
-    out.add("SideR", -p.stage, 5,  0.94, { room = 0.65 })
+    out.add("L",  hw, 4, norm, { room = 0.52 })
+    out.add("R", -hw, 4, norm, { room = 0.52 })
 
-    out.add("Mono",   68, 16, g1, { delayMs = p.echo_ms * 1.0, hpf = 180, lpf = p.tone,        room = 1.0 })
-    out.add("Mono",  -78, 22, g2, { delayMs = p.echo_ms * 2.0, hpf = 220, lpf = p.tone * 0.72, room = 1.0 })
-    out.add("Mono",  138, 30, g3, { delayMs = p.echo_ms * 3.0, hpf = 260, lpf = p.tone * 0.52, room = 1.0 })
-    out.add("Mono", -148, 36, g4, { delayMs = p.echo_ms * 4.0, hpf = 300, lpf = p.tone * 0.40, room = 1.0 })
+    local d1 = math.min(990, p.echo_ms * 1.00)
+    local d2 = math.min(990, p.echo_ms * 1.68)
+    local d3 = math.min(990, p.echo_ms * 2.38)
+    local d4 = math.min(990, p.echo_ms * 3.05)
+
+    out.add("Mono",   62, 18, g1 * norm, { delayMs = d1, hpf = 200, lpf = p.tone,        room = 1.0 })
+    out.add("Mono", -108, 26, g2 * norm, { delayMs = d2, hpf = 240, lpf = p.tone * 0.70, room = 1.0 })
+    out.add("Mono",  146, 34, g3 * norm, { delayMs = d3, hpf = 280, lpf = p.tone * 0.50, room = 1.0 })
+    out.add("Mono", -160, 42, g4 * norm, { delayMs = d4, hpf = 320, lpf = p.tone * 0.36, room = 1.0 })
 end
 )SSFX",
             true,
@@ -355,22 +362,23 @@ const std::vector<WorkshopDevPromptEntry>& getDevBenchmarkWorkshopPresets() {
     static const std::vector<WorkshopDevPromptEntry> kDev = {
         // ===== A. 空间运动与沉浸「8D / 轨迹」类 (T01-T05) =====
         {
-            "T01", "A. 空间轨迹", "双音箱顺时针绕头旋转 (120°)",
+            "T01", "A. 空间轨迹", "双音箱顺时针绕头旋转 (60°)",
             "让听歌时声音像是有两个音箱围着我的脑袋顺时针不断转圈",
             R"DEV30(-- @ssfx: 1.0
--- @title: [T01] 双音箱顺时针绕头旋转 (120°)
+-- @title: [T01] 双音箱顺时针绕头旋转 (60°)
 -- @category: 空间轨迹
--- @desc: 两只虚拟监听音箱以 120° 黄金夹角顺时针平滑绕头旋转，定位鲜明不晕头。
-param("speed",  "旋转速度 (圈/秒)", 0.15, -0.60, 0.60)
-param("spread", "双箱夹角 (度)",    120,   45,   180)
+-- @desc: 两只虚拟监听音箱以 60° 黄金夹角顺时针高速丝滑绕头旋转，定位鲜明带感。
+param("speed",  "旋转速度 (圈/秒)", 0.32, -0.90, 0.90)
+param("spread", "双箱夹角 (度)",    60,    30,   180)
 param("elev",   "轨道仰角 (度)",    6,    -30,   55)
-param("room",   "空间混响融合",     0.68,  0.0,  1.0)
+param("room",   "空间混响融合",     0.65,  0.0,  1.0)
 local phase = 0
 function update(t, dt, meter, out)
     phase = (phase - dt * p.speed * 360.0) % 360.0
     local half = p.spread * 0.5
-    out.add("L", phase + half, p.elev, 1.0, { room = p.room })
-    out.add("R", phase - half, p.elev, 1.0, { room = p.room })
+    local norm = math.lerp(0.76, 0.92, math.clamp((p.spread - 30.0) / 90.0, 0.0, 1.0))
+    out.add("L", phase + half, p.elev, norm, { room = p.room })
+    out.add("R", phase - half, p.elev, norm, { room = p.room })
 end
 )DEV30", false
         },
@@ -381,10 +389,10 @@ end
 -- @title: [T02] 主唱定前 · 头顶 8 字伴奏
 -- @category: 空间轨迹
 -- @desc: 主唱稳居正前方不晕头，左右伴奏沿头顶 ∞ 字立体星轨对称环绕。
-param("speed", "星轨速度 (圈/秒)", 0.12, 0.02, 0.50)
+param("speed", "星轨速度 (圈/秒)", 0.26, 0.04, 0.80)
 param("elev",  "头顶仰角 (度)",    36,   10,   70)
 param("width", "水平摆幅 (度)",    112,  45,   155)
-param("vocal", "主唱人声音量",     1.05, 0.60, 1.40)
+param("vocal", "主唱人声音量",     0.94, 0.60, 1.40)
 local phase = 0
 function update(t, dt, meter, out)
     phase = (phase + dt * p.speed * 360.0) % 360.0
@@ -392,22 +400,22 @@ function update(t, dt, meter, out)
     local az  = math.sin(rad) * p.width
     local el  = p.elev * math.sin(rad * 2.0)
     out.add("C",     0,       0,                             p.vocal)
-    out.add("SideL", az + 32, math.clamp(el + p.elev * 0.45, -20, 82), 1.02)
-    out.add("SideR", az - 32, math.clamp(-el + p.elev * 0.45, -20, 82), 1.02)
-    out.add("DiffL",  120,    22,                            0.55)
-    out.add("DiffR", -120,    22,                            0.55)
+    out.add("SideL", az + 32, math.clamp(el + p.elev * 0.45, -20, 82), 0.94)
+    out.add("SideR", az - 32, math.clamp(-el + p.elev * 0.45, -20, 82), 0.94)
+    out.add("DiffL",  120,    22,                            0.52)
+    out.add("DiffR", -120,    22,                            0.52)
 end
 )DEV30", false
         },
         {
-            "T03", "A. 空间轨迹", "面前钟摆左右缓慢摇晃",
-            "声音像钟摆一样在我面前左右缓慢摇晃",
+            "T03", "A. 空间轨迹", "面前钟摆左右摇晃",
+            "声音像钟摆一样在我面前左右摇晃",
             R"DEV30(-- @ssfx: 1.0
--- @title: [T03] 面前钟摆左右缓慢摇晃
+-- @title: [T03] 面前钟摆左右摇晃
 -- @category: 空间轨迹
--- @desc: 声像如复古大摆钟般在左前与右前弧面优雅摆荡，两端微微上扬。
-param("speed", "摆动频率 (次/秒)", 0.14, 0.03, 0.60)
-param("swing", "左右摆幅 (度)",    78,   20,   125)
+-- @desc: 声像如大摆钟般在左前与右前弧面明快摆荡，两端微微上扬。
+param("speed", "摆动频率 (次/秒)", 0.30, 0.05, 0.90)
+param("swing", "左右摆幅 (度)",    82,   20,   125)
 param("arc",   "摆锤弧度仰角",     22,   0,    45)
 param("spread","立体声宽度 (度)",  28,   0,    60)
 local phase = 0
@@ -417,22 +425,22 @@ function update(t, dt, meter, out)
     local az = s * p.swing
     local el = (s * s) * p.arc - p.arc * 0.25
     local hw = p.spread * 0.5
-    out.add("L", az + hw, el, 1.0, { room = 0.72 })
-    out.add("R", az - hw, el, 1.0, { room = 0.72 })
+    out.add("L", az + hw, el, 0.72, { room = 0.70 })
+    out.add("R", az - hw, el, 0.72, { room = 0.70 })
 end
 )DEV30", false
         },
         {
             "T04", "A. 空间轨迹", "萤火虫伴奏漫游 · 人声居中",
-            "让乐器像萤火虫一样在我周围随机缓慢飘移，但人声稳在中间",
+            "让乐器像萤火虫一样在我周围随机飘移，但人声稳在中间",
             R"DEV30(-- @ssfx: 1.0
 -- @title: [T04] 萤火虫伴奏漫游 · 人声居中
 -- @category: 空间轨迹
--- @desc: 主唱稳锁正前，4 路伴奏与泛音化作流萤在 3D 球面无规律轻盈游走。
-param("drift", "流萤飘移速度", 0.14, 0.02, 0.50)
+-- @desc: 主唱稳锁正前，4 路伴奏与泛音化作流萤在 3D 球面轻盈游走。
+param("drift", "流萤飘移速度", 0.28, 0.04, 0.80)
 param("sky",   "头顶飞行高度", 38,   5,    70)
-param("vocal", "人声锁定音量", 1.05, 0.60, 1.45)
-param("room",  "夜空空间感",   0.78, 0.20, 1.0)
+param("vocal", "人声锁定音量", 0.94, 0.60, 1.45)
+param("room",  "夜空空间感",   0.75, 0.20, 1.0)
 local ph = 0
 function update(t, dt, meter, out)
     ph = (ph + dt * p.drift * 2.0 * math.pi) % (12.0 * math.pi)
@@ -447,23 +455,23 @@ function update(t, dt, meter, out)
     local az4 = -135 * math.cos(ph * 0.41 + 0.5)
     local el4 =  p.sky * (0.65 + 0.35 * math.cos(ph * 0.83))
 
-    out.add("SideL", az1, math.clamp(el1, -20, 82), 1.00, { room = p.room })
-    out.add("SideR", az2, math.clamp(el2, -20, 82), 1.00, { room = p.room })
-    out.add("DiffL", az3, math.clamp(el3, -10, 85), 0.72, { room = 1.0 })
-    out.add("DiffR", az4, math.clamp(el4, -10, 85), 0.72, { room = 1.0 })
+    out.add("SideL", az1, math.clamp(el1, -20, 82), 0.94, { room = p.room })
+    out.add("SideR", az2, math.clamp(el2, -20, 82), 0.94, { room = p.room })
+    out.add("DiffL", az3, math.clamp(el3, -10, 85), 0.68, { room = 1.0 })
+    out.add("DiffR", az4, math.clamp(el4, -10, 85), 0.68, { room = 1.0 })
 end
 )DEV30", false
         },
         {
             "T05", "A. 空间轨迹", "前方过顶绕脑后垂直环绕",
-            "声音从正前方慢慢飞到头顶，再绕到脑后回来",
+            "声音从正前方飞到头顶，再绕到脑后回来",
             R"DEV30(-- @ssfx: 1.0
 -- @title: [T05] 前方过顶绕脑后垂直环绕
 -- @category: 空间轨迹
--- @desc: 声音沿纵切面从正前缓缓飞跃头顶、掠过脑后再由下方回归正前循环。
-param("speed", "垂直飞行速度 (圈/秒)", 0.09, -0.40, 0.40)
+-- @desc: 声音沿纵切面从正前高速飞跃头顶、掠过脑后再由下方回归正前循环。
+param("speed", "垂直飞行速度 (圈/秒)", 0.28, -0.80, 0.80)
 param("width", "声场立体宽度 (度)",    28,    8,    65)
-param("room",  "房间空间感",           0.68,  0.0,  1.0)
+param("room",  "房间空间感",           0.65,  0.0,  1.0)
 local phase = 0
 function update(t, dt, meter, out)
     out.bassBypass(false)
@@ -472,8 +480,8 @@ function update(t, dt, meter, out)
     local halfW = p.width * 0.5
     local azL = 90.0 - (90.0 - halfW) * math.cos(rad)
     local el  = (90.0 - halfW) * math.sin(rad)
-    out.add("L",  azL, el, 1.02, { room = p.room })
-    out.add("R", -azL, el, 1.02, { room = p.room })
+    out.add("L",  azL, el, 0.86, { room = p.room })
+    out.add("R", -azL, el, 0.86, { room = p.room })
 end
 )DEV30", false
         },
@@ -493,7 +501,8 @@ function update(t, dt, meter, out)
     out.bassBypass(false)
     local hpf = math.lerp(130, 420, p.retro)
     local lpf = math.lerp(9500, 2900, p.retro)
-    out.add("Mono", p.angle, -14, 1.12, { hpf = hpf, lpf = lpf, room = p.room })
+    local comp = math.lerp(1.02, 1.38, p.retro)
+    out.add("Mono", p.angle, -14, comp, { hpf = hpf, lpf = lpf, room = p.room })
 end
 )DEV30", false
         },
@@ -594,23 +603,25 @@ end
 )DEV30", false
         },
         {
-            "T11", "B. 物理场景", "ASMR 极干耳畔轻唱",
+            "T11", "B. 物理场景", "ASMR 极干耳畔轻唱（清澈去糊版）",
             "模拟歌手贴在我左耳/右耳边轻轻唱歌（ASMR 贴耳感）",
             R"DEV30(-- @ssfx: 1.0
 -- @title: [T11] ASMR 极干耳畔轻唱
 -- @category: 物理场景
--- @desc: 切换消声直达模式，将人声极干贴近左耳或右耳，伴奏轻柔退远至周围。
+-- @desc: 歌手极干零混响贴近耳畔并保留清澈气声齿音，伴奏退远至大厅深处拉满距离反差。
 param("ear_az",  "贴耳方位 (正左/负右)", 86,  -95,  95)
-param("vocal",   "耳畔人声音量",         1.18, 0.5, 1.6)
-param("bgm",     "背景伴奏音量",         0.62, 0.0, 1.2)
-param("bgm_wet", "伴奏温柔退远",         0.65, 0.0, 1.0)
+param("vocal",   "耳畔人声音量",         0.95, 0.5, 1.4)
+param("bgm",     "远处伴奏音量",         0.56, 0.0, 1.1)
+param("bgm_wet", "伴奏大厅退远",         0.85, 0.1, 1.0)
 function update(t, dt, meter, out)
-    out.bassBypass(false)
-    out.room("direct")
-    out.add("C",      p.ear_az,  0,  p.vocal, { room = 0.0 })
-    out.add("SideL",   58,      -6,  p.bgm,   { room = p.bgm_wet, lpf = math.lerp(18000, 7500, p.bgm_wet), delayMs = 4.0 * p.bgm_wet })
-    out.add("SideR",  -58,      -6,  p.bgm,   { room = p.bgm_wet, lpf = math.lerp(18000, 7500, p.bgm_wet), delayMs = 4.0 * p.bgm_wet })
-    out.add("Diff",  -p.ear_az, 12,  p.bgm * 0.45, { room = 0.85, delayMs = 10.0 })
+    out.room("reverberant")
+    out.add("C",    p.ear_az, 2, 0.72 * p.vocal, { room = 0.0, hpf = 85 })
+    out.add("Mono", p.ear_az, 2, 0.34 * p.vocal, { room = 0.0, hpf = 1900 })
+    local bDly = 12.0 + 18.0 * p.bgm_wet
+    local bLpf = math.lerp(14000, 4200, p.bgm_wet)
+    out.add("SideL", -p.ear_az * 0.45 + 22, -4, p.bgm, { room = p.bgm_wet, lpf = bLpf, delayMs = bDly })
+    out.add("SideR", -p.ear_az * 0.45 - 22, -4, p.bgm, { room = p.bgm_wet, lpf = bLpf, delayMs = bDly + 6.0 })
+    out.add("Diff",  -p.ear_az,             14, p.bgm * 0.45, { room = 1.0, lpf = bLpf * 0.85, delayMs = bDly + 16.0 })
 end
 )DEV30", false
         },
@@ -746,22 +757,28 @@ end
 )DEV30", false
         },
         {
-            "T17", "D. 实用听音", "播客 / 网课人声聚光清晰",
+            "T17", "D. 实用听音", "播客 / 网课人声聚光清晰（零延迟净音版）",
             "把播客 / 网课 / 会议里的人声拉到正前方并且更清晰，背景音乐压低放远",
             R"DEV30(-- @ssfx: 1.0
 -- @title: [T17] 播客 / 网课人声聚光清晰
 -- @category: 实用听音
--- @desc: 人声干爽贴前、滤除低频桌震轰鸣，背景配乐自动压低并推远至柔和环境层。
-param("vocal",  "人声聚焦增强",   1.32, 0.8, 1.8)
-param("bgm",    "背景音乐保留",   0.38, 0.0, 1.0)
-param("dry",    "人声干爽度",     0.88, 0.0, 1.0)
-param("lowcut", "去低频轰鸣(Hz)", 115,  40,  260)
+-- @desc: 零延迟纯时域聚光：滤除低频桌震轰鸣，主声干爽清晰贴前，彻底告别 STFT 拆流发糊。
+param("focus",  "正前人声聚光度", 0.72, 0.2, 1.0)
+param("dry",    "干爽清晰度",     0.85, 0.0, 1.0)
+param("lowcut", "去低频轰鸣(Hz)", 110,  40,  260)
+param("air",    "字迹清亮度",     0.35, 0.0, 0.8)
 function update(t, dt, meter, out)
-    out.add("C",      0,    0,  p.vocal, { hpf = p.lowcut, room = 1.0 - p.dry })
-    out.add("SideL",  105,  12, p.bgm,   { room = 0.92, delayMs = 9.0, lpf = 7500 })
-    out.add("SideR", -105,  12, p.bgm,   { room = 0.92, delayMs = 9.0, lpf = 7500 })
-    out.add("DiffL",  145,  22, p.bgm * 0.55, { room = 1.0, delayMs = 15.0, lpf = 5500 })
-    out.add("DiffR", -145,  22, p.bgm * 0.55, { room = 1.0, delayMs = 15.0, lpf = 5500 })
+    out.bassBypass(false)
+    local rm = (1.0 - p.dry) * 0.55
+    local monoG = math.lerp(0.45, 0.96, p.focus)
+    local sideG = math.lerp(0.62, 0.24, p.focus)
+    local norm  = 0.79 / math.sqrt(monoG * monoG + sideG * sideG * 1.4 + p.air * p.air * 0.35)
+    out.add("Mono",   0, 0, monoG * norm, { hpf = p.lowcut, room = rm })
+    out.add("L",     34, 0, sideG * norm, { hpf = p.lowcut + 40, room = rm + 0.18 })
+    out.add("R",    -34, 0, sideG * norm, { hpf = p.lowcut + 40, room = rm + 0.18 })
+    if p.air > 0.02 then
+        out.add("Mono", 0, 6, p.air * 0.58 * norm, { hpf = 2400, room = 0.0 })
+    end
 end
 )DEV30", false
         },
@@ -809,29 +826,34 @@ end
 
         // ===== E. 小扩展解锁玩法类 (T20-T23) =====
         {
-            "T20", "E. 扩展玩法", "群山空谷 / 体育场四重回音",
-            "模拟山谷回音 / 体育场大喇叭 / 浴室唱歌的回声",
+            "T20", "E. 扩展玩法", "群山空谷 · 远山四重回音",
+            "模拟山谷回音 / 远山崖壁空旷回荡",
             R"DEV30(-- @ssfx: 1.0
--- @title: [T20] 群山空谷 · 四重回音
+-- @title: [T20] 群山空谷 · 远山回音
 -- @category: 物理临场
--- @desc: 主声在前方，四周远山与看台依次传来 4 次延时递增、音量递减且逐渐变闷的回声。
-param("echo_ms", "回声间隔 (毫秒)", 185,  55,  240)
-param("decay",   "回声衰减浓度",    0.55, 0.15, 0.78)
-param("tone",    "远山柔化滤波",    3000, 1200, 6500)
-param("stage",   "主舞台宽度 (度)", 62,   25,   110)
+-- @desc: 站在百米深谷眺望远山：320~975ms 真实远距崖壁四重非对称回荡，声浪随空气层层变暖变远。
+param("echo_ms", "首峰回声距离(ms)", 320,  120,  420)
+param("decay",   "远山回荡浓度",     0.62, 0.15, 0.85)
+param("tone",    "空气高频吸收(Hz)", 2400, 900,  5500)
+param("stage",   "前方开阔宽度(度)", 56,   25,   110)
 function update(t, dt, meter, out)
     out.room("reverberant")
     local g1 = p.decay
-    local g2 = g1 * p.decay
-    local g3 = g2 * p.decay
-    local g4 = g3 * p.decay
-    out.add("C",     0,        5,  0.96, { room = 0.55 })
-    out.add("SideL",  p.stage, 5,  0.94, { room = 0.65 })
-    out.add("SideR", -p.stage, 5,  0.94, { room = 0.65 })
-    out.add("Mono",   68, 16, g1, { delayMs = p.echo_ms * 1.0, hpf = 180, lpf = p.tone,        room = 1.0 })
-    out.add("Mono",  -78, 22, g2, { delayMs = p.echo_ms * 2.0, hpf = 220, lpf = p.tone * 0.72, room = 1.0 })
-    out.add("Mono",  138, 30, g3, { delayMs = p.echo_ms * 3.0, hpf = 260, lpf = p.tone * 0.52, room = 1.0 })
-    out.add("Mono", -148, 36, g4, { delayMs = p.echo_ms * 4.0, hpf = 300, lpf = p.tone * 0.40, room = 1.0 })
+    local g2 = g1 * (0.64 + 0.14 * p.decay)
+    local g3 = g2 * (0.64 + 0.14 * p.decay)
+    local g4 = g3 * (0.66 + 0.14 * p.decay)
+    local norm = 0.90 / math.sqrt(1.0 + 0.42 * (g1 * g1 + g2 * g2 + g3 * g3 + g4 * g4))
+    local hw = p.stage * 0.5
+    out.add("L",  hw, 4, norm, { room = 0.52 })
+    out.add("R", -hw, 4, norm, { room = 0.52 })
+    local d1 = math.min(990, p.echo_ms * 1.00)
+    local d2 = math.min(990, p.echo_ms * 1.68)
+    local d3 = math.min(990, p.echo_ms * 2.38)
+    local d4 = math.min(990, p.echo_ms * 3.05)
+    out.add("Mono",   62, 18, g1 * norm, { delayMs = d1, hpf = 200, lpf = p.tone,        room = 1.0 })
+    out.add("Mono", -108, 26, g2 * norm, { delayMs = d2, hpf = 240, lpf = p.tone * 0.70, room = 1.0 })
+    out.add("Mono",  146, 34, g3 * norm, { delayMs = d3, hpf = 280, lpf = p.tone * 0.50, room = 1.0 })
+    out.add("Mono", -160, 42, g4 * norm, { delayMs = d4, hpf = 320, lpf = p.tone * 0.36, room = 1.0 })
 end
 )DEV30", false
         },
@@ -895,10 +917,10 @@ end
             R"DEV30(-- @ssfx: 1.0
 -- @title: [T23] 由远及近动态穿越呼吸
 -- @category: 空间轨迹
--- @desc: 联动漫射湿声、高频空气吸收、响度与声程延迟，让音乐周期性从远方奔涌贴耳再缓缓退远。
-param("speed",  "往返呼吸速度",    0.10, 0.0, 0.40)
-param("manual", "手动距离(0近/1远)", 0.0, 0.0, 1.0)
-param("az",     "来向方位 (度)",    0,   -120, 120)
+-- @desc: 联动漫射湿声、对数高频空气吸收、响度与声程延迟，让音乐快速周期性从远方奔涌贴耳再退远。
+param("speed",  "往返呼吸速度",      0.28, 0.0,  0.75)
+param("manual", "手动距离(0近/1远)", 0.0,  0.0,  1.0)
+param("az",     "来向方位 (度)",     0,   -120, 120)
 local phase = 0
 function update(t, dt, meter, out)
     out.room("reverberant")
@@ -906,14 +928,14 @@ function update(t, dt, meter, out)
     local autoD = 0.5 - 0.5 * math.cos(phase)
     local d = (p.speed > 0.005) and autoD or p.manual
 
-    local gain  = math.lerp(1.22, 0.42, d)
-    local lpf   = math.lerp(19000, 1400, d * d)
-    local room  = math.lerp(0.05, 1.00, d)
-    local dly   = d * 42.0
+    local gain  = math.lerp(1.36, 0.64, d)
+    local lpf   = 19000.0 * ((2600.0 / 19000.0) ^ (d ^ 1.25))
+    local room  = math.lerp(0.06, 0.98, d)
+    local dly   = d * 38.0
     local halfW = math.lerp(52, 8, d)
 
-    out.add("L", p.az + halfW, d * 10, gain, { lpf = lpf, room = room, delayMs = dly })
-    out.add("R", p.az - halfW, d * 10, gain, { lpf = lpf, room = room, delayMs = dly })
+    out.add("L", p.az + halfW, d * 10, gain, { id = 1, lpf = lpf, room = room, delayMs = dly })
+    out.add("R", p.az - halfW, d * 10, gain, { id = 2, lpf = lpf, room = room, delayMs = dly })
 end
 )DEV30", false
         },
@@ -1160,27 +1182,32 @@ end
 )DEV30", false
         },
         {
-            "T33", "G. 脑暴新创意", "楼下开趴震地板",
-            "深夜躺在楼上卧室，楼下派对低音从脚底楼板咚咚顶上来，右侧窗缝飘进几缕清晰歌声",
+            "T33", "G. 脑暴新创意", "楼下开趴震地板（同相超重低音版）",
+            "深夜躺在楼上卧室，楼下派对超重低音从脚底楼板咚咚猛震，右侧窗缝清晰飘进室外歌声",
             R"DEV30(-- @ssfx: 1.0
 -- @title: [T33] 楼下开趴震地板
 -- @category: 脑暴新创意
--- @desc: 脚底 -85° 真实楼板低音震动 + 右侧微开窗缝透进室外清亮歌声，拉「右侧开窗」瞬间笑出声！
-param("window", "右侧开窗透气",  0.38, 0.0, 1.0)
-param("floor",  "楼板隔音厚度",  0.72, 0.2, 1.0)
-param("thump",  "脚底低音震动",  1.28, 0.4, 1.8)
+-- @desc: 修正低频反相抵消：同相 <80Hz 地板猛震 + 85~200Hz 咚咚砸胸鼓点 + 右侧清晰窗缝，重低音比原声高 +5 dB！
+param("window", "右侧开窗透气",   0.48, 0.0, 1.0)
+param("floor",  "楼板隔音厚度",   0.68, 0.2, 1.0)
+param("thump",  "脚底重低音震感", 1.35, 0.5, 1.8)
 function update(t, dt, meter, out)
-    out.bassBypass(false)
+    -- 显式保留 <80Hz 同相低频直通基底，再叠脚底同相 Bass 猛震（彻底消除 1阶LPF 与 LR4 相位抵消！）
+    out.bassBypass(true)
     out.room("ambient")
-    local flLpf = math.lerp(950, 320, p.floor)
-    out.add("Bass",  0,   -84, math.clamp(p.thump * (0.85 + meter.bass * 0.35), 0.0, 2.0), { room = 0.18 })
-    out.add("L",     52,  -48, 0.72, { lpf = flLpf, room = 0.55 })
-    out.add("R",    -52,  -48, 0.72, { lpf = flLpf, room = 0.55 })
-
-    local winG = 0.12 + p.window * 0.96
-    local winLpf = math.lerp(2400, 9800, p.window)
-    out.add("Mono", -74,   14, winG,            { hpf = 560, lpf = winLpf, room = 0.62, delayMs = 22.0 })
-    out.add("DiffL", 104,   8, p.window * 0.34, { hpf = 450, lpf = 2600,   room = 0.85, delayMs = 36.0 })
+    local flLpf = math.lerp(1100, 380, p.floor)
+    -- 1. 脚底同相超重低音 (<80Hz，与 bassBypass 严丝合缝同相叠加 -> 60Hz 狂猛震楼！)
+    out.add("Bass",  0,   -78, math.clamp(p.thump * (0.95 + meter.bass * 0.28), 0.0, 1.8), { room = 0.72 })
+    -- 2. 楼板 85~200Hz 咚咚砸胸鼓点层（加 hpf=85 不侵入 <80Hz，零相位抵消！）
+    out.add("Mono",  0,   -64, math.clamp(p.thump * 0.85, 0.0, 1.6), { hpf = 85, lpf = 210, room = 0.42 })
+    -- 3. 楼板穿透闷厚中低频
+    out.add("L",     48,  -46, 0.62, { hpf = 160, lpf = flLpf, room = 0.55 })
+    out.add("R",    -48,  -46, 0.62, { hpf = 160, lpf = flLpf, room = 0.55 })
+    -- 4. 右侧窗缝清亮歌声（衬托脚底狂猛重低音）
+    local winG   = 0.36 + p.window * 0.72
+    local winLpf = math.lerp(3400, 12000, p.window)
+    out.add("Mono", -72,   14, winG,            { hpf = 340, lpf = winLpf, room = 0.48, delayMs = 16.0 })
+    out.add("L",    104,    8, p.window * 0.28, { hpf = 400, lpf = 3200,   room = 0.82, delayMs = 30.0 })
 end
 )DEV30", false
         },
@@ -1275,8 +1302,8 @@ function update(t, dt, meter, out)
     local spdNorm = math.clamp(math.abs(omega) / 140.0, 0.0, 1.0)
     local el   = spdNorm * 26.0
     local half = p.spread * 0.5
-    out.add("L", theta + half, el, 1.0, { room = 0.42 })
-    out.add("R", theta - half, el, 1.0, { room = 0.42 })
+    out.add("L", theta + half, el, 0.93, { room = 0.42 })
+    out.add("R", theta - half, el, 0.93, { room = 0.42 })
 
     if p.trail > 0.02 and spdNorm > 0.05 then
         local sgn = (omega >= 0.0) and 1.0 or -1.0
@@ -1336,44 +1363,44 @@ end
 )DEV30", false
         },
         {
-            "T38", "G. 脑暴新创意", "声学引力透镜（黑洞掰弯舞台）",
-            "一颗紫色黑洞绕头公转，划过舞台正前方时把笔直的 L/R 音箱像星光般温柔掰弯绕开",
+            "T38", "G. 脑暴新创意", "声学引力透镜（黑洞高速掰弯舞台）",
+            "一颗紫色黑洞高速绕头公转，划过舞台正前方时把笔直的 L/R 音箱迅速掰弯拉开再弹性回拢",
             R"DEV30(-- @ssfx: 1.0
 -- @title: [T38] 声学引力透镜（黑洞）
 -- @category: 脑暴新创意
--- @desc: 紫色黑洞奇点绕头公转（转速拉 0 可手动拖方位），经过前方时温柔掰弯 L/R 音箱并点亮爱因斯坦光环！
-param("speed",  "黑洞公转速度",   0.11, 0.0,   0.35)
-param("pull",   "引力掰弯强度",   1.0,  0.2,   1.6)
-param("ring",   "爱因斯坦光环",   0.52, 0.0,   1.0)
-param("manual", "手动黑洞方位(度)", 0,  -180,  180)
+-- @desc: 紫色黑洞高速公转（转速拉 0 可手动拖方位），经过前方时瞬间将 L/R 音箱大幅掰弯拉开并点亮光环！
+param("speed",  "黑洞公转速度",     0.34, 0.0,   0.85)
+param("pull",   "引力掰弯强度",     1.20, 0.2,   1.6)
+param("ring",   "爱因斯坦光环",     0.48, 0.0,   1.0)
+param("manual", "手动黑洞方位(度)", 0,   -180,  180)
 local bhPh   = 0
 local ringPh = 0
 function update(t, dt, meter, out)
     out.room("ambient")
     bhPh   = (bhPh - dt * p.speed * 360.0) % 360.0
-    ringPh = (ringPh + dt * 110.0) % 360.0
+    ringPh = (ringPh + dt * 220.0) % 360.0
     local bhAz = (p.speed > 0.005) and ((bhPh > 180) and (bhPh - 360) or bhPh) or p.manual
 
-    -- 当黑洞靠近正前方 (|bhAz| < 75°) 时，斥力场把笔直的 L/R 音箱向两侧温柔掰弯
-    local dist = math.abs(bhAz) / 52.0
+    -- 当黑洞高速掠过前方时，斥力场把笔直的 L/R 音箱向两侧猛烈掰弯再迅速弹回
+    local dist = math.abs(bhAz) / 68.0
     local warp = math.exp(-dist * dist) * p.pull
-    local azL  = math.clamp(34.0 + warp * 56.0, 28, 128)
-    local azR  = -math.clamp(34.0 + warp * 56.0, 28, 128)
-    local elW  = warp * 14.0
+    local azL  = math.clamp(30.0 + warp * 68.0, 26, 136)
+    local azR  = -math.clamp(30.0 + warp * 68.0, 26, 136)
+    local elW  = warp * 18.0
 
-    out.add("L", azL,  elW, 1.0, { room = 0.35 })
-    out.add("R", azR, -elW * 0.5, 1.0, { room = 0.35 })
+    out.add("L", azL,  elW,       0.88, { id = 1, room = 0.34 })
+    out.add("R", azR, -elW * 0.5, 0.88, { id = 2, room = 0.34 })
 
     -- 紫色黑洞奇点本体
-    out.add("Diff", bhAz, 10, 0.45 * (0.5 + 0.5 * warp), { lpf = 880, room = 0.88, delayMs = 82.0 })
+    out.add("Diff", bhAz, 10, 0.40 * (0.5 + 0.5 * warp), { id = 3, lpf = 880, room = 0.88, delayMs = 82.0 })
 
-    -- 围绕黑洞旋转的青/紫爱因斯坦光环
+    -- 围绕黑洞高速旋转的青/紫爱因斯坦光环
     if p.ring > 0.02 then
         local rRad = math.rad(ringPh)
-        local rg = 0.28 * p.ring * (0.45 + 0.65 * warp)
-        out.add("L",     bhAz + 24 * math.cos(rRad), 10 + 22 * math.sin(rRad), rg, { hpf = 1800, room = 0.65, delayMs = 62.0 })
-        out.add("R",     bhAz - 24 * math.cos(rRad), 10 - 22 * math.sin(rRad), rg, { hpf = 1800, room = 0.65, delayMs = 96.0 })
-        out.add("DiffL", bhAz + 28 * math.sin(rRad), 14 - 24 * math.cos(rRad), rg * 0.85, { hpf = 2200, room = 0.85, delayMs = 128.0 })
+        local rg = 0.25 * p.ring * (0.45 + 0.65 * warp)
+        out.add("L",     bhAz + 24 * math.cos(rRad), 10 + 22 * math.sin(rRad), rg,        { id = 4, hpf = 1800, room = 0.65, delayMs = 62.0 })
+        out.add("R",     bhAz - 24 * math.cos(rRad), 10 - 22 * math.sin(rRad), rg,        { id = 5, hpf = 1800, room = 0.65, delayMs = 96.0 })
+        out.add("DiffL", bhAz + 28 * math.sin(rRad), 14 - 24 * math.cos(rRad), rg * 0.85, { id = 6, hpf = 2200, room = 0.85, delayMs = 128.0 })
     end
 end
 )DEV30", false
@@ -1433,15 +1460,16 @@ param("upward", "向上盘旋(0下/1上)", 1, 0,    1)
 param("bright", "混凝土墙体明暗", 0.65, 0.2,  1.0)
 function update(t, dt, meter, out)
     out.room("reverberant")
-    out.add("L",  22, -6, 0.98, { room = 0.16 })
-    out.add("R", -22, -6, 0.98, { room = 0.16 })
+    local norm = 0.76 / math.sqrt(1.0 + 0.65 * p.echo * p.echo)
+    out.add("L",  22, -6, norm, { room = 0.16 })
+    out.add("R", -22, -6, norm, { room = 0.16 })
 
     local sgn = (p.upward > 0.5) and 1.0 or -1.0
     local topLpf = math.lerp(4200, 9200, p.bright)
     for k = 1, 7 do
         local az  = (k * 68.0 * sgn) % 360.0
         local el  = sgn * (12.0 + k * 10.2)
-        local g   = p.echo * (0.82 ^ k) * (1.0 + meter.onset * 0.18)
+        local g   = p.echo * (0.82 ^ k) * (1.0 + meter.onset * 0.18) * norm
         local lpf = math.max(1300, topLpf * (0.83 ^ k))
         local src = (k % 2 == 0) and "Diff" or "Mono"
         out.add(src, az, math.clamp(el, -82, 84), math.clamp(g, 0.0, 1.5), {
@@ -1454,24 +1482,26 @@ end
 )DEV30", false
         },
         {
-            "T41", "G. 脑暴新创意", "以为手机外放（3 秒社死整蛊）",
-            "把耳机递给朋友听，2 秒内逼真得像蓝牙断了、手机正在桌前公放，99% 的人会慌忙扯下耳机",
+            "T41", "G. 脑暴新创意", "以为手机外放（默认正前左右平衡）",
+            "把耳机递给朋友听，像蓝牙断了手机正在桌前正中公放（默认左右完全平衡，可自由拖方位）",
             R"DEV30(-- @ssfx: 1.0
--- @title: [T41] 以为手机外放（3 秒整蛊）
+-- @title: [T41] 以为手机外放（桌前公放）
 -- @category: 脑暴新创意
--- @desc: 逼真还原桌前手机扬声器外放窄频与桌面近距反射——戴耳机听 2 秒像蓝牙断连正在公放！
-param("az",   "手机桌面方位 (度)", -18, -90, 90)
-param("el",   "低头桌面仰角 (度)", -28, -55, 10)
-param("thin", "手机喇叭单薄度",    0.72, 0.2, 1.0)
-param("desk", "桌面反射真实感",    0.55, 0.0, 1.0)
+-- @desc: 默认正前 0° 左右完全平衡的桌前手机公放窄频与对称桌面近距反射（推方位滑块可挪至桌角）。
+param("az",   "手机桌面方位 (0居中)", 0,   -90, 90)
+param("el",   "低头桌面仰角 (度)",   -28,  -55, 10)
+param("thin", "手机喇叭单薄度",       0.78, 0.2, 1.0)
+param("desk", "桌面反射真实感",       0.60, 0.0, 1.0)
 function update(t, dt, meter, out)
     out.bassBypass(false)
     out.room("ambient")
-    local hpf = math.lerp(240, 480, p.thin)
-    local lpf = math.lerp(8200, 4600, p.thin)
-    out.add("Mono", p.az,       p.el,      1.12, { hpf = hpf, lpf = lpf, room = 0.28 })
-    out.add("Mono", p.az,       p.el - 18, 0.26 * p.desk, { hpf = hpf + 120, lpf = 3200, room = 0.45, delayMs = 6.5 })
-    out.add("Diff", -p.az * 1.4, -10,      0.20 * p.desk, { hpf = 350, lpf = 2400, room = 0.85, delayMs = 16.0 })
+    local hpf = math.lerp(300, 720, p.thin)
+    local lpf = math.lerp(7600, 4200, p.thin)
+    out.add("Mono", p.az,       p.el,      1.32, { id = 1, hpf = hpf, lpf = lpf, room = 0.24 })
+    out.add("Mono", p.az,       p.el - 18, 0.30 * p.desk, { id = 2, hpf = hpf + 160, lpf = 3400, room = 0.42, delayMs = 2.0 })
+    -- 对称桌面左右泛反射，保证 az=0 时 100% 左右平衡
+    out.add("L",    p.az + 42, -12,        0.16 * p.desk, { id = 3, hpf = 450, lpf = 2600, room = 0.82, delayMs = 12.0 })
+    out.add("R",    p.az - 42, -12,        0.16 * p.desk, { id = 4, hpf = 450, lpf = 2600, room = 0.82, delayMs = 12.0 })
 end
 )DEV30", false
         },
@@ -1481,7 +1511,7 @@ end
             R"DEV30(-- @ssfx: 1.0
 -- @title: [T42] 校园操场高音喇叭
 -- @category: 脑暴新创意
--- @desc: 两根错位 38ms 的操场高杆号角喇叭 + 教学楼墙面 190/340ms 回声，放任何歌瞬间笑出声！
+-- @desc: 两根错位 38ms 的操场高杆号角喇叭 + 教学楼墙面 190/340ms 回声，响度对齐日常听歌！
 param("el",     "喇叭铁杆高度 (度)", 42,   15,  72)
 param("offset", "双杆错位延时(ms)",  38,   0,   95)
 param("bldg",   "教学楼回声浓度",    0.58, 0.0, 1.0)
@@ -1489,12 +1519,13 @@ param("horn",   "号角复古质感",      0.75, 0.2, 1.0)
 function update(t, dt, meter, out)
     out.bassBypass(false)
     out.room("reverberant")
-    local hpf = math.lerp(280, 520, p.horn)
-    local lpf = math.lerp(5600, 3400, p.horn)
-    out.add("Mono", -42,  p.el,     1.04, { hpf = hpf, lpf = lpf, room = 0.72, delayMs = 0.0 })
-    out.add("Mono",  58,  p.el - 6, 0.82, { hpf = hpf, lpf = lpf, room = 0.80, delayMs = p.offset })
-    out.add("DiffL",-135, 18,       0.42 * p.bldg, { hpf = 360, lpf = 1900, room = 1.0, delayMs = 190.0 })
-    out.add("DiffR", 145, 20,       0.32 * p.bldg, { hpf = 360, lpf = 1350, room = 1.0, delayMs = 340.0 })
+    local hpf  = math.lerp(280, 520, p.horn)
+    local lpf  = math.lerp(5600, 3400, p.horn)
+    local comp = math.lerp(1.12, 1.48, p.horn)
+    out.add("Mono", -42,  p.el,     0.98 * comp, { hpf = hpf, lpf = lpf, room = 0.72, delayMs = 0.0 })
+    out.add("Mono",  58,  p.el - 6, 0.78 * comp, { hpf = hpf, lpf = lpf, room = 0.80, delayMs = p.offset })
+    out.add("DiffL",-135, 18,       0.46 * p.bldg * comp, { hpf = 360, lpf = 1900, room = 1.0, delayMs = 190.0 })
+    out.add("DiffR", 145, 20,       0.36 * p.bldg * comp, { hpf = 360, lpf = 1350, room = 1.0, delayMs = 340.0 })
 end
 )DEV30", false
         },
@@ -1529,31 +1560,40 @@ end
 )DEV30", false
         },
         {
-            "T44", "G. 脑暴新创意", "7.1 原生全景旋转影院（玩法 B 零延迟）",
-            "保留 7.1 电影/游戏原本的 8 路独立声道分离度，让整间 7.1 影院一起绕头旋转，还能锁定纯净中置对白不动",
+            "T44", "G. 脑暴新创意", "7.1 原生全景旋转影院（清澈等响版）",
+            "保留 7.1 电影/游戏原本的 8 路独立声道分离度，整间影院高速绕头旋转（可锁中置对白），2.0 下零梳状滤波清澈等响",
             R"DEV30(-- @ssfx: 1.0
 -- @title: [T44] 7.1 原生全景旋转影院
 -- @category: 脑暴新创意
--- @desc: 原生 5.1/7.1 下零延迟直取 8 路独立声道整体绕头公转（支持锁定纯净中置对白）；2.0 下自动优雅回落！
-param("speed",   "整房旋转速度 (圈/秒)", 0.10, -0.40, 0.40)
+-- @desc: 原生 5.1/7.1 零延迟直取 8 路独立声道整体绕头公转；2.0 立体声采用无重复延迟正交环绕，清澈不糊！
+param("speed",   "整房旋转速度 (圈/秒)", 0.26, -0.75, 0.75)
 param("lock_fc", "锁定纯净中置对白正前", 1,     0,    1)
 param("elev",    "环绕高度仰角 (度)",    8,    -20,   45)
-param("room",    "影院混响融合",         0.75,  0.0,  1.0)
+param("room",    "影院混响融合",         0.52,  0.0,  1.0)
 local phase = 0
 function update(t, dt, meter, out)
     phase = (phase - dt * p.speed * 360.0) % 360.0
     local fcAz = (p.lock_fc > 0.5) and 0.0 or phase
-    local fcRm = (p.lock_fc > 0.5) and (p.room * 0.45) or p.room
-    out.add("FC",  fcAz,         0,      1.0, { room = fcRm })
-    out.add("FL",  phase + 30,   p.elev, 1.0, { room = p.room })
-    out.add("FR",  phase - 30,   p.elev, 1.0, { room = p.room })
-    out.add("SL",  phase + 90,   p.elev, 1.0, { room = p.room })
-    out.add("SR",  phase - 90,   p.elev, 1.0, { room = p.room })
-    if meter.channels ~= 6 then
-        out.add("RL", phase + 135, p.elev, 1.0, { room = p.room })
-        out.add("RR", phase - 135, p.elev, 1.0, { room = p.room })
+    local fcRm = (p.lock_fc > 0.5) and (p.room * 0.32) or p.room
+    if meter.channels >= 6 then
+        out.add("FC",  fcAz,         0,      1.0, { room = fcRm })
+        out.add("FL",  phase + 30,   p.elev, 1.0, { room = p.room })
+        out.add("FR",  phase - 30,   p.elev, 1.0, { room = p.room })
+        out.add("SL",  phase + 90,   p.elev, 1.0, { room = p.room })
+        out.add("SR",  phase - 90,   p.elev, 1.0, { room = p.room })
+        if meter.channels ~= 6 then
+            out.add("RL", phase + 135, p.elev, 1.0, { room = p.room })
+            out.add("RR", phase - 135, p.elev, 1.0, { room = p.room })
+        end
+        out.add("LFE", 0, -30, 1.0, { lpf = 120, room = 0.15 })
+    else
+        -- 2.0 立体声模式：去掉旧版 Side 重复 5ms 延迟导致的梳状发糊，保持严格正交分路清澈通透！
+        out.add("C",     fcAz,        0,      0.92, { room = fcRm })
+        out.add("SideL", phase + 58,  p.elev, 0.94, { room = p.room * 0.80 })
+        out.add("SideR", phase - 58,  p.elev, 0.94, { room = p.room * 0.80 })
+        out.add("DiffL", phase + 135, p.elev, 0.84, { room = math.min(1.0, p.room + 0.30) })
+        out.add("DiffR", phase - 135, p.elev, 0.84, { room = math.min(1.0, p.room + 0.30) })
     end
-    out.add("LFE", 0, -30, 1.0, { lpf = 120, room = 0.15 })
 end
 )DEV30", false
         },
@@ -1562,12 +1602,12 @@ end
         // H. 视频灵感实验室（源自 B 站路径追踪 & HRTF 多场景双视频声学实测）
         // =====================================================================
         {
-            "T45", "H. 视频灵感实验室", "声学建筑与材质沙盒（路径追踪灵感）",
-            "按物理声速 343m/s 实时模拟房间尺寸、墙面材质（羊毛吸音/木屋/石窟/紫水晶高频反射）与退至墙外门缝衍射",
+            "T45", "H. 视频灵感实验室", "声学建筑与材质沙盒（等响校准版）",
+            "按物理声速 343m/s 实时模拟房间尺寸、墙面材质（羊毛吸音/木屋/石窟/紫水晶高频反射）与退至墙外门缝衍射，全程等响校准",
             R"DEV30(-- @ssfx: 1.0
 -- @title: [T45] 声学建筑与材质沙盒
 -- @category: 视频灵感实验室
--- @desc: 源自路径追踪演示：实时调节房间尺寸(3~40m)、墙面材质(0羊毛吸音→1木屋→2石窟→3紫水晶亮反射)与走出门外隔墙衍射！
+-- @desc: 实时调节房间尺寸(3~40m)、墙面材质(0羊毛吸音→1木屋→2石窟→3紫水晶亮反射)与走出门外隔墙衍射，全程对齐默认响度！
 param("size",     "房间尺寸 (米)",        12.0,  3.0,  40.0)
 param("material", "材质 0毛/1木/2石/3晶",  2.0,  0.0,   3.0)
 param("occlude",  "退至墙外 / 门缝衍射",   0.0,  0.0,   1.0)
@@ -1596,7 +1636,6 @@ function update(t, dt, meter, out)
         rWet  = math.lerp(0.72, 0.94,  u)
     end
 
-    -- 声速 343 m/s 几何声程延时 + 大空间早期反射衰减、后期尾音拉长
     local dSide  = (p.size * 0.62) / 343.0 * 1000.0
     local dCeil  = (p.size * 0.52) / 343.0 * 1000.0
     local dFloor = (p.size * 0.28) / 343.0 * 1000.0
@@ -1609,44 +1648,46 @@ function update(t, dt, meter, out)
 
     local occ     = math.clamp(p.occlude, 0.0, 1.0)
     local inside  = 1.0 - 0.72 * occ
-    local g1      = rGain * distAtten * inside
-    local g2      = g1 * math.min(0.85, rGain * 1.25)
+    local g1Raw   = rGain * distAtten * inside
+    local g2Raw   = g1Raw * math.min(0.85, rGain * 1.25)
 
-    -- 1-2: 前方直达声（退至墙外时高频指数滚降并减弱）
-    local dirGain = p.direct * math.lerp(1.0, 0.22, occ)
-    local dirLpf  = 20000.0 * ((320.0 / 20000.0) ^ occ)
+    -- 能量守恒等响归一：羊毛/木屋/石窟/紫水晶全程稳定对齐默认音乐响度 (~-0.5 dB)
+    local reflPow = 1.0 + g1Raw * g1Raw * 0.36 + g2Raw * g2Raw * 0.22
+    local norm    = 0.93 / math.sqrt(reflPow)
+    local g1      = g1Raw * norm
+    local g2      = g2Raw * norm
+
+    local dirGain = p.direct * math.lerp(1.0, 0.24, occ) * norm
+    local dirLpf  = 19200.0 * ((320.0 / 19200.0) ^ occ)
     local dirRoom = math.lerp(effWet * 0.65, 0.16, occ)
     out.add("L",  28, 0, dirGain, { id = 1, room = dirRoom, lpf = dirLpf })
     out.add("R", -28, 0, dirGain, { id = 2, room = dirRoom, lpf = dirLpf })
 
-    -- 3-6: 四面墙与天地一次镜面反射（材质吸音与高频反射直接作用于此）
     out.add("L",     88,   4, g1,        { id = 3, room = effWet, hpf = rHpf, lpf = rLpf, delayMs = dSide })
     out.add("R",    -88,   4, g1,        { id = 4, room = effWet, hpf = rHpf, lpf = rLpf, delayMs = dSide * 1.07 })
     out.add("Mono",   0,  70, g1 * 0.68, { id = 5, room = effWet, hpf = rHpf, lpf = rLpf, delayMs = dCeil })
     out.add("Mono",   0, -55, g1 * 0.52, { id = 6, room = effWet * 0.75, hpf = rHpf, lpf = math.min(rLpf, 4800), delayMs = dFloor })
 
-    -- 7-8: 脑后双侧二次交叉反射（二次吸音平方衰减 + 更柔和的高频）
     out.add("R",  142, 14, g2, { id = 7, room = math.min(1.0, effWet + 0.10), hpf = rHpf, lpf = math.max(900, rLpf * 0.68), delayMs = dRearL })
     out.add("L", -142, 14, g2, { id = 8, room = math.min(1.0, effWet + 0.10), hpf = rHpf, lpf = math.max(900, rLpf * 0.68), delayMs = dRearR })
 
-    -- 9-11: 走出门外时，左侧门缝衍射渗音 + 穿墙低频震动
     if occ > 0.01 then
         local doorLpf = math.lerp(4200, 2400, occ)
-        out.add("L",     68,   0, 0.56 * occ, { id = 9,  room = 0.86, hpf = 180, lpf = doorLpf, delayMs = dSide * 0.65 + 14.0 })
-        out.add("R",     54,   0, 0.48 * occ, { id = 10, room = 0.86, hpf = 180, lpf = doorLpf, delayMs = dSide * 0.65 + 21.0 })
-        out.add("Bass",   0, -16, 0.62 * occ, { id = 11, room = 0.18 })
+        out.add("L",     68,   0, 0.64 * occ, { id = 9,  room = 0.86, hpf = 180, lpf = doorLpf, delayMs = dSide * 0.65 + 14.0 })
+        out.add("R",     54,   0, 0.56 * occ, { id = 10, room = 0.86, hpf = 180, lpf = doorLpf, delayMs = dSide * 0.65 + 21.0 })
+        out.add("Bass",   0, -16, 0.72 * occ, { id = 11, room = 0.18 })
     end
 end
 )DEV30", false
         },
         {
-            "T46", "H. 视频灵感实验室", "强头影 · 呼吸变速 8D（HRTF 实测调校）",
-            "复刻高口碑 HRTF 8D 秘诀：超低频死锁正中、窄声束吃满 ±90° 头影与 ITD、对侧颅外混响光环 + 随副歌能量呼吸变速",
+            "T46", "H. 视频灵感实验室", "强头影 · 呼吸变速 8D（高速等响版）",
+            "超低频死锁正中、窄声束高速扫过 ±90° 吃满头影与 ITD、对侧颅外混响光环 + 随副歌能量呼吸加速",
             R"DEV30(-- @ssfx: 1.0
 -- @title: [T46] 强头影 · 呼吸变速 8D
 -- @category: 视频灵感实验室
--- @desc: 逆向高口碑 HRTF 8D 调校：超低音死锁居中不晕头，紧凑声束完整扫过 ±90° 吃满头影与时间差，副歌自然呼吸加速！
-param("speed",  "基础巡航速度 (圈/秒)", 0.07, -0.35, 0.35)
+-- @desc: 超低音死锁居中不晕头，紧凑声束高速扫过 ±90° 吃满单耳头影与时间差，副歌自然呼吸再加速！
+param("speed",  "基础巡航速度 (圈/秒)", 0.24, -0.75, 0.75)
 param("spread", "声束聚焦夹角 (度)",    36.0,  10.0, 110.0)
 param("breath", "副歌/鼓点呼吸加速",    0.65,   0.0,   1.5)
 param("halo",   "颅外空间包络感",       0.75,   0.0,   1.2)
@@ -1659,44 +1700,42 @@ function update(t, dt, meter, out)
     out.bassBypass(true)
 
     local targetEnv = math.clamp(meter.rms * 1.25 + meter.onset * 0.45, 0.0, 1.2)
-    local alpha = 1.0 - math.exp(-dt / 0.35)
+    local alpha = 1.0 - math.exp(-dt / 0.30)
     env = env + alpha * (targetEnv - env)
 
     local effSpeed = p.speed * (1.0 + p.breath * env)
     phase = (phase - dt * effSpeed * 360.0) % 360.0
 
-    -- 脑后方向轻柔耳廓高频柔化，增强前后分辨力
     local rad = math.rad(phase)
     local backAmt = math.clamp((-math.cos(rad) + 0.15) / 1.15, 0.0, 1.0)
-    local beamLpf = math.lerp(20000.0, 10800.0, backAmt)
+    local beamLpf = math.lerp(19200.0, 10800.0, backAmt)
     local beamEl  = math.lerp(8.0, -4.0, backAmt)
     local half    = p.spread * 0.5
     local mainRm  = math.clamp(0.14 + 0.22 * p.halo, 0.0, 0.55)
+    local haloG   = 0.28 * p.halo
+    local norm    = 0.87 / math.sqrt(1.0 + haloG * haloG)
 
-    -- 紧凑干爽主声束（吃满单耳头影 ILD 与 ITD）
-    out.add("L", phase + half, beamEl, 1.0, { id = 1, room = mainRm, lpf = beamLpf })
-    out.add("R", phase - half, beamEl, 1.0, { id = 2, room = mainRm, lpf = beamLpf })
+    out.add("L", phase + half, beamEl, norm, { id = 1, room = mainRm, lpf = beamLpf })
+    out.add("R", phase - half, beamEl, norm, { id = 2, room = mainRm, lpf = beamLpf })
 
-    -- 对侧去相关延时混响光环（托出颅外空间感，不缩回脑内）
-    local haloG = 0.30 * p.halo
     if haloG > 0.01 then
-        out.add("R", phase + 142, 16, haloG, { id = 3, room = 1.0, hpf = 240, lpf = 4600, delayMs = 23.0 })
-        out.add("L", phase - 142, 16, haloG, { id = 4, room = 1.0, hpf = 240, lpf = 4600, delayMs = 31.0 })
+        out.add("R", phase + 142, 16, haloG * norm, { id = 3, room = 1.0, hpf = 240, lpf = 4600, delayMs = 23.0 })
+        out.add("L", phase - 142, 16, haloG * norm, { id = 4, room = 1.0, hpf = 240, lpf = 4600, delayMs = 31.0 })
     end
 end
 )DEV30", false
         },
         {
-            "T47", "H. 视频灵感实验室", "物理多普勒 · 低空呼啸掠过",
-            "利用逐采样分数延时线按真实 3D 距离动态调制声程，让整片声场像赛车或战机般呼啸掠过眼前并产生真实多普勒变调",
+            "T47", "H. 视频灵感实验室", "物理多普勒 · 近圆椭圆飞掠",
+            "柔和近圆椭圆轨道（离心率约 0.42）：前方近距高速呼啸掠过触发真多普勒变调，后方自然舒缓转弯绝不拖沓！",
             R"DEV30(-- @ssfx: 1.0
--- @title: [T47] 物理多普勒 · 低空呼啸掠过
+-- @title: [T47] 物理多普勒 · 椭圆飞掠
 -- @category: 视频灵感实验室
--- @desc: 按真实 3D 椭圆飞行距离连续调制分数延时，掠过鼻尖或头顶瞬间触发真物理多普勒音高下滑与空气远近衰减！
-param("speed",   "掠过频率 (圈/秒)",       0.14, 0.04, 0.35)
+-- @desc: 柔和近圆椭圆轨道(离心率 0.42)：前方高速俯冲掠过触发真多普勒音高下滑，后方舒缓绕回绝不拖沓！
+param("speed",   "公转频率 (圈/秒)",       0.26, 0.08, 0.65)
 param("doppler", "多普勒变调强度",         1.00, 0.00, 2.00)
 param("height",  "掠过高度 (0赛道 1战机)", 0.35, 0.00, 1.00)
-param("width",   "声像紧凑度 (度)",        32.0, 12.0, 90.0)
+param("width",   "声像紧凑度 (度)",        30.0, 12.0, 90.0)
 
 local th = 0
 
@@ -1704,27 +1743,25 @@ function update(t, dt, meter, out)
     out.room("hall")
     out.bassBypass(true)
 
+    -- 柔和近圆椭圆 (a=14.4m, b=13.1m, c=6.0m, 离心率 e=0.42, 最近 8.4m / 最远 20.4m -> 仅 2.4x 节奏差!)
     th = (th + dt * p.speed * 2.0 * math.pi) % (2.0 * math.pi)
-
-    -- 闭合偏心椭圆轨迹：th=0 贴脸/头顶 2.2m 呼啸而过，th=pi 退远至 22m
-    local xw = 12.0 * math.sin(th)
-    local yw = -9.9 + 12.1 * math.cos(th)
-    local zw = p.height * (1.2 + 5.5 * (0.5 + 0.5 * math.cos(th)))
+    local xw = 13.1 * math.sin(th)
+    local yw = -6.0 + 14.4 * math.cos(th)
+    local zw = p.height * (2.5 + 11.5 * (0.5 + 0.5 * math.cos(th)))
 
     local horiz = math.sqrt(xw * xw + yw * yw)
     local dist  = math.sqrt(horiz * horiz + zw * zw)
     local az    = math.deg(math.atan(-xw, yw))
     local el    = math.deg(math.atan(zw, math.max(horiz, 0.01)))
 
-    -- 真物理声速传播延时：连续光滑变化 -> 自动产生多普勒音高下滑
+    -- 真物理声程传播延时 (24ms <-> 60ms 平滑连续变化 -> 干脆利落的多普勒呼啸!)
     local delayMs = 3.0 + (dist / 343.0) * 1000.0 * p.doppler
-    local prox    = math.clamp(2.4 / math.max(dist, 2.0), 0.0, 1.0)
-    local gain    = math.lerp(0.50, 1.18, prox ^ 0.55)
-    local lpf     = 3800.0 * ((20000.0 / 3800.0) ^ (prox ^ 0.60))
-    local roomMix = math.lerp(0.95, 0.10, prox ^ 0.70)
+    local prox    = math.clamp((21.0 - dist) / 12.6, 0.0, 1.0)
+    local gain    = math.lerp(0.64, 0.98, prox ^ 0.65)
+    local lpf     = 5200.0 * ((19200.0 / 5200.0) ^ (prox ^ 0.65))
+    local roomMix = math.lerp(0.84, 0.14, prox ^ 0.70)
 
-    -- 透视立体声张角：贴近眼前自然展宽，飞远后收缩成一点
-    local half = p.width * 0.5 * (0.45 + 0.55 * prox)
+    local half = p.width * 0.5 * (0.52 + 0.48 * prox)
     out.add("L", az + half, el, gain, { id = 1, room = roomMix, lpf = lpf, delayMs = delayMs })
     out.add("R", az - half, el, gain, { id = 2, room = roomMix, lpf = lpf, delayMs = delayMs })
 end
@@ -1732,15 +1769,15 @@ end
         },
         {
             "T48", "H. 视频灵感实验室", "虚拟理发店 · 贴耳低语与远端乐队",
-            "复刻经典虚拟理发店的极致距离反差：主唱极干零混响贴在椅背耳畔踱步，伴奏乐队推远至右前方厅堂并带延时混响",
+            "复刻经典虚拟理发店的极致距离反差：主唱极干清澈沿椅背在左右耳畔明快踱步，伴奏乐队推远至右前大厅",
             R"DEV30(-- @ssfx: 1.0
 -- @title: [T48] 虚拟理发店 · 贴耳低语与远端乐队
 -- @category: 视频灵感实验室
--- @desc: 极致近干 vs 远湿距离反差：极干人声沿椅背在左右耳畔缓慢踱步，伴奏乐队推远至右前大厅，瞬间脱出颅外！
-param("walk_spd",  "绕椅踱步速度 (0固定)", 0.08,   0.0,  0.30)
+-- @desc: 极干清澈人声沿椅背在左右耳畔明快踱步（带零延迟气声补清），伴奏乐队推远至右前大厅！
+param("walk_spd",  "绕椅踱步速度 (0固定)", 0.18,   0.0,  0.55)
 param("ear_pos",   "固定方位 (+左/-右)",   88.0, -135.0, 135.0)
 param("band_dist", "远处乐队退远程度",     0.72,   0.1,  1.00)
-param("vocal",     "贴耳人声干度增益",     1.12,   0.6,  1.50)
+param("vocal",     "贴耳人声干度增益",     0.96,   0.5,  1.40)
 
 local walkPhase = 0
 
@@ -1749,35 +1786,33 @@ function update(t, dt, meter, out)
     local vocalAz
     if p.walk_spd > 0.005 then
         walkPhase = (walkPhase + dt * p.walk_spd * 2.0 * math.pi) % (2.0 * math.pi)
-        -- 沿脑后椅背在左耳(+92°)与右耳(-92°)间优雅来回踱步
         vocalAz = 180.0 - 88.0 * math.sin(walkPhase)
     else
         vocalAz = p.ear_pos
     end
 
-    -- 100% 极干零混响贴耳近场人声
-    out.add("C", vocalAz, 4.0, p.vocal, { id = 1, room = 0.0, hpf = 90 })
+    out.add("C",    vocalAz, 4.0, 0.72 * p.vocal, { id = 1, room = 0.0, hpf = 85 })
+    out.add("Mono", vocalAz, 4.0, 0.34 * p.vocal, { id = 6, room = 0.0, hpf = 2000 })
 
-    -- 远处隔开几米的大厅乐队伴奏（高混响、远距离延时、柔和空气低通）
     local d         = math.clamp(p.band_dist, 0.1, 1.0)
-    local bandLpf   = 14000.0 * ((2200.0 / 14000.0) ^ d)
-    local bandGain  = math.lerp(0.95, 0.52, d)
-    local bandDelay = math.lerp(8.0, 34.0, d)
+    local bandLpf   = 14000.0 * ((2400.0 / 14000.0) ^ d)
+    local bandGain  = math.lerp(0.86, 0.50, d)
+    local bandDelay = math.lerp(10.0, 32.0, d)
     out.add("SideL", -26, -2, bandGain, { id = 2, room = 0.94, lpf = bandLpf, delayMs = bandDelay })
     out.add("SideR", -52, -2, bandGain, { id = 3, room = 0.94, lpf = bandLpf, delayMs = bandDelay + 7.0 })
-    out.add("DiffL",  118, 16, 0.36 * d, { id = 4, room = 1.0, hpf = 240, lpf = bandLpf * 0.85, delayMs = bandDelay + 24.0 })
-    out.add("DiffR", -125, 16, 0.42 * d, { id = 5, room = 1.0, hpf = 240, lpf = bandLpf * 0.85, delayMs = bandDelay + 31.0 })
+    out.add("DiffL",  118, 16, 0.34 * d, { id = 4, room = 1.0, hpf = 240, lpf = bandLpf * 0.85, delayMs = bandDelay + 24.0 })
+    out.add("DiffR", -125, 16, 0.38 * d, { id = 5, room = 1.0, hpf = 240, lpf = bandLpf * 0.85, delayMs = bandDelay + 31.0 })
 end
 )DEV30", false
         },
         {
             "T49", "H. 视频灵感实验室", "8 方位声学罗盘巡检（方位自测）",
-            "复刻 8 方位点名演示：让音乐依次在正前/右前/正右/右后/正后/左后/正左/左前清晰驻留，可手动定格并对比消声与大厅外化感",
+            "复刻 8 方位点名演示：让音乐依次在正前/右前/正右/右后/正后/左后/正左/左前干脆驻留，可手动定格并对比消声与大厅",
             R"DEV30(-- @ssfx: 1.0
 -- @title: [T49] 8 方位声学罗盘巡检
 -- @category: 视频灵感实验室
--- @desc: 顺时针依次驻留 8 大标准环绕方位（正前→右前→正右→右后→正后→左后→正左→左前），随时用任意歌曲自测耳机 3D 定位！
-param("step_sec",  "每方位驻留 (秒)",     2.0,  0.6,  6.0)
+-- @desc: 顺时针干脆驻留 8 大标准环绕方位（正前→右前→正右→右后→正后→左后→正左→左前），用任意歌曲自测 3D 定位！
+param("step_sec",  "每方位驻留 (秒)",     0.75, 0.25, 4.0)
 param("manual",    "手动定格 (0自动 1-8)", 0.0,  0.0,  8.0)
 param("room_mix",  "空间混响 (0消声 1厅)", 0.45, 0.0,  1.0)
 param("lock_bass", "超低音居中锁定",       1.0,  0.0,  1.0)
@@ -1795,17 +1830,286 @@ function update(t, dt, meter, out)
         targetAz = -idx * 45.0
     else
         timer = timer + dt
-        local idx = math.floor(timer / math.max(p.step_sec, 0.2)) % 8
+        local idx = math.floor(timer / math.max(p.step_sec, 0.15)) % 8
         targetAz = -idx * 45.0
     end
 
-    -- 最短弧长丝滑切换至目标方位（0 咔嗒声、不反向甩头）
     local diff = ((targetAz - curAz + 180.0) % 360.0) - 180.0
-    local alpha = 1.0 - math.exp(-dt / 0.055)
+    local alpha = 1.0 - math.exp(-dt / 0.030)
     curAz = curAz + diff * alpha
 
-    out.add("L", curAz + 14.0, 4.0, 1.0, { id = 1, room = p.room_mix })
-    out.add("R", curAz - 14.0, 4.0, 1.0, { id = 2, room = p.room_mix })
+    out.add("L", curAz + 14.0, 4.0, 0.87, { id = 1, room = p.room_mix })
+    out.add("R", curAz - 14.0, 4.0, 0.87, { id = 2, room = p.room_mix })
+end
+)DEV30", false
+        },
+
+        // =====================================================================
+        // I. 垂直高度实验室（利用耳廓高频扫频 + 左右冠状面过顶 + 物理重力，最大化高度感）
+        // =====================================================================
+        {
+            "T50", "I. 垂直高度实验室", "垂直摩天轮 / 彩虹过顶摆（零前后混淆）",
+            "把双箱旋转竖过来 90° 放到「左耳↔头顶↔右耳↔脚底」冠状面，彻底消除前后混淆，高度感极度鲜明",
+            R"DEV30(-- @ssfx: 1.0
+-- @title: [T50] 垂直摩天轮 / 彩虹过顶摆
+-- @category: 垂直高度实验室
+-- @desc: 沿「左耳→头顶正上方→右耳→脚底」垂直冠状面飞旋，可一键切「360° 摩天轮」或「过顶彩虹钟摆」，零前后混淆！
+param("speed",  "运行速度 (圈/秒)",     0.28, -0.80, 0.80)
+param("mode",   "模式 (0摩天轮 1彩虹摆)", 0,     0,    1)
+param("spread", "双箱夹角 (度)",        60.0,  20.0, 140.0)
+param("room",   "空间混响融合",         0.52,  0.0,  1.0)
+
+local phase = 0
+
+local function coronalToSph(deg)
+    local r = math.rad(deg)
+    local xw = -math.cos(r)
+    local zw =  math.sin(r)
+    local yw =  0.22
+    local h  = math.sqrt(xw * xw + yw * yw)
+    return math.deg(math.atan(-xw, yw)), math.deg(math.atan(zw, h))
+end
+
+function update(t, dt, meter, out)
+    out.room("ambient")
+    out.bassBypass(true)
+
+    local aL, aR
+    local half = p.spread * 0.5
+    if p.mode > 0.5 then
+        phase = (phase + dt * p.speed * 2.0 * math.pi) % (2.0 * math.pi)
+        local center = 90.0 + 86.0 * math.sin(phase)
+        aL = center - half * 0.65
+        aR = center + half * 0.65
+    else
+        phase = (phase + dt * p.speed * 360.0) % 360.0
+        aL = phase - half
+        aR = phase + half
+    end
+
+    local azL, elL = coronalToSph(aL)
+    local azR, elR = coronalToSph(aR)
+    local norm = math.lerp(0.78, 0.92, math.clamp((p.spread - 20.0) / 100.0, 0.0, 1.0))
+    if p.mode > 0.5 then norm = norm * 0.89 end
+
+    -- 过顶保持极亮空气感，落到脚底略微变暖，强化大脑上下高度锚定
+    local lpfL = math.lerp(11500.0, 19200.0, math.clamp((elL + 80.0) / 160.0, 0.0, 1.0))
+    local lpfR = math.lerp(11500.0, 19200.0, math.clamp((elR + 80.0) / 160.0, 0.0, 1.0))
+
+    out.add("L", azL, elL, norm, { id = 1, room = p.room, lpf = lpfL })
+    out.add("R", azR, elR, norm, { id = 2, room = p.room, lpf = lpfR })
+end
+)DEV30", false
+        },
+        {
+            "T51", "I. 垂直高度实验室", "天顶落瀑 · 重力星雨（头顶倾泻）",
+            "前方保留平视主舞台作参照，6 股高频泛音雨滴按重力加速度从正头顶 +84° 不断向四周坠落至脚底",
+            R"DEV30(-- @ssfx: 1.0
+-- @title: [T51] 天顶落瀑 · 重力星雨
+-- @category: 垂直高度实验室
+-- @desc: 平视主舞台作稳定高度参照，6 股晶莹高频星雨按真实重力加速度从头顶 +84° 源源不断倾泻坠向脚底！
+param("speed",  "星雨下落速度",    0.38, 0.10, 1.10)
+param("rain",   "落瀑水幕浓度",    0.72, 0.15, 1.25)
+param("bright", "星雨起频 (Hz)",   2400, 1000, 4800)
+param("room",   "空灵空间感",      0.85, 0.10, 1.00)
+
+local fallPh = 0
+local dropAz = { 0, 60, 120, 180, -120, -60 }
+
+function update(t, dt, meter, out)
+    out.room("reverberant")
+    fallPh = (fallPh + dt * p.speed) % 1.0
+
+    local norm = 0.88 / math.sqrt(1.0 + 0.36 * p.rain * p.rain)
+    -- 1-2: 平视参照主舞台（极干清晰，衬托头顶落瀑高度差）
+    out.add("L",  26, -4, norm, { id = 1, room = 0.24 })
+    out.add("R", -26, -4, norm, { id = 2, room = 0.24 })
+
+    -- 3-8: 6 股交错下落的纯高频重力雨滴（精确踩中 2.4k~16kHz 耳廓高度敏感区）
+    for k = 1, 6 do
+        local u    = (fallPh + (k - 1) / 6.0) % 1.0
+        local grav = u * u
+        local el   = math.lerp(84.0, -68.0, grav)
+        local env  = math.sin(math.pi * u)
+        local src  = (k % 2 == 1) and "L" or "R"
+        local g    = 0.56 * p.rain * env * norm
+        local lpf  = math.lerp(17500.0, 5200.0, grav)
+        out.add(src, dropAz[k], el, g, {
+            id = 2 + k, hpf = p.bright, lpf = lpf,
+            room = p.room, delayMs = 52.0 + k * 38.0
+        })
+    end
+end
+)DEV30", false
+        },
+        {
+            "T52", "I. 垂直高度实验室", "节拍垂直喷泉 · 烟花升空",
+            "每当重鼓或强拍落下，4 颗高频声光球受推力垂直发射冲上头顶 +85° 天顶，再按物理重力优雅回落耳边",
+            R"DEV30(-- @ssfx: 1.0
+-- @title: [T52] 节拍垂直喷泉 · 烟花升空
+-- @category: 垂直高度实验室
+-- @desc: 音频联动重力喷泉：每一下重拍把高频星火垂直发射冲向 +86° 头顶，到顶点后再随重力缓缓坠落！
+param("power", "喷泉发射高度", 1.10, 0.40, 1.80)
+param("grav",  "重力回落快慢", 1.00, 0.35, 2.20)
+param("spark", "头顶烟花亮度", 0.78, 0.15, 1.30)
+param("spin",  "喷泉慢转速度", 0.14, 0.00, 0.50)
+
+local jetH  = { 0, 0, 0, 0 }
+local jetV  = { 0, 0, 0, 0 }
+local nextJ = 1
+local cd    = 0
+local spinP = 0
+
+function update(t, dt, meter, out)
+    out.room("reverberant")
+    spinP = (spinP - dt * p.spin * 360.0) % 360.0
+    cd = math.max(0.0, cd - dt)
+
+    local hit = meter.onset * 0.75 + meter.bass * 0.35 + meter.high * 0.25
+    if hit > 0.34 and cd <= 0.0 then
+        jetV[nextJ] = (145.0 + hit * 95.0) * p.power
+        nextJ = (nextJ % 4) + 1
+        cd = 0.13
+    end
+
+    local norm = 0.74 / math.sqrt(1.0 + 0.32 * p.spark * p.spark)
+    out.add("L",  30, -8, norm, { id = 1, room = 0.28 })
+    out.add("R", -30, -8, norm, { id = 2, room = 0.28 })
+
+    local baseAz = { 42, -42, 132, -132 }
+    for k = 1, 4 do
+        jetV[k] = jetV[k] - 250.0 * p.grav * dt
+        jetH[k] = jetH[k] + jetV[k] * dt
+        if jetH[k] < 0.0 then
+            jetH[k] = 0.0
+            jetV[k] = 0.0
+        elseif jetH[k] > 105.0 then
+            jetH[k] = 105.0
+            jetV[k] = math.min(jetV[k], 0.0)
+        end
+
+        local hNorm = math.clamp(jetH[k] / 90.0 + meter.high * 0.18, 0.0, 1.0)
+        local el    = math.lerp(-18.0, 86.0, hNorm)
+        local g     = (0.20 + 0.56 * hNorm) * p.spark * norm
+        local src   = (k % 2 == 1) and "L" or "R"
+        out.add(src, spinP + baseAz[k], el, g, {
+            id = 2 + k, hpf = 1600, lpf = math.lerp(6500.0, 18500.0, hNorm),
+            room = math.lerp(0.45, 0.95, hNorm), delayMs = 30.0 + k * 24.0
+        })
+    end
+end
+)DEV30", false
+        },
+        {
+            "T53", "I. 垂直高度实验室", "垂直升降梯 · 自由落体多普勒",
+            "把多普勒竖起来！声场始终在正前竖井内从头顶 +72° 贴脸高速俯冲穿过耳边坠至脚底 -72°（可切向上升空）",
+            R"DEV30(-- @ssfx: 1.0
+-- @title: [T53] 垂直升降梯 · 自由落体多普勒
+-- @category: 垂直高度实验室
+-- @desc: 始终位于正前竖井（零前后混淆）：声场从头顶 +72° 贴脸俯冲至脚底 -72° 触发真垂直多普勒变调，可一键切火箭升空！
+param("speed",   "升降频率 (圈/秒)",       0.26, 0.08, 0.65)
+param("doppler", "垂直多普勒变调",         1.00, 0.00, 2.00)
+param("upward",  "贴脸方向 (0俯冲 1升空)", 0,    0,    1)
+param("width",   "声像宽度 (度)",          36.0, 14.0, 85.0)
+
+local ph = 0
+
+function update(t, dt, meter, out)
+    out.room("hall")
+    out.bassBypass(true)
+
+    local dir = (p.upward > 0.5) and -1.0 or 1.0
+    ph = (ph + dir * dt * p.speed * 2.0 * math.pi) % (2.0 * math.pi)
+
+    -- 正前 Y-Z 纵切竖井椭圆：始终在前方 (yw>0 杜绝前后混淆)，ph=pi 贴脸 2.2m 极速穿过，ph=0 在 9.8m 处柔和回返
+    local yw   = 6.0 + 3.8 * math.cos(ph)
+    local zw   = 11.2 * math.sin(ph)
+    local dist = math.sqrt(yw * yw + zw * zw)
+    local el   = math.deg(math.atan(zw, math.max(yw, 0.1)))
+
+    local delayMs = 3.0 + (dist / 343.0) * 1000.0 * p.doppler
+    local prox    = math.clamp((13.0 - dist) / 10.8, 0.0, 1.0)
+    local gain    = math.lerp(0.84, 1.34, prox ^ 0.65)
+    local lpf     = 4800.0 * ((19200.0 / 4800.0) ^ (prox ^ 0.65))
+    local roomMix = math.lerp(0.86, 0.12, prox ^ 0.72)
+
+    local half = p.width * 0.5 * (0.55 + 0.45 * prox)
+    out.add("L",  half, el, gain, { id = 1, room = roomMix, lpf = lpf, delayMs = delayMs })
+    out.add("R", -half, el, gain, { id = 2, room = roomMix, lpf = lpf, delayMs = delayMs })
+end
+)DEV30", false
+        },
+        {
+            "T54", "I. 垂直高度实验室", "阁楼天窗乐队（楼上版 T33）",
+            "T33 楼下开趴的楼上镜像：乐队在正头顶二楼天花板上方演奏，拉动「推开天窗」滑块清亮歌声瞬间从斜上方倾泻下来",
+            R"DEV30(-- @ssfx: 1.0
+-- @title: [T54] 阁楼天窗乐队（楼上版）
+-- @category: 垂直高度实验室
+-- @desc: T33 的楼上镜像：头顶 +76° 天花板传来温暖阁楼乐声，推开「斜上方天窗」清亮歌声瞬间如阳光倾泻而下！
+param("skylight", "推开斜上方天窗", 0.55, 0.0, 1.0)
+param("ceiling",  "天花板隔音厚度", 0.62, 0.1, 1.0)
+param("sky_az",   "天窗方位 (度)",  24.0, -90.0, 90.0)
+param("room",     "房间回响感",     0.58, 0.1, 1.0)
+
+function update(t, dt, meter, out)
+    out.bassBypass(false)
+    out.room("ambient")
+
+    local ceilLpf = math.lerp(2200, 680, p.ceiling)
+    local open    = math.clamp(p.skylight, 0.0, 1.0)
+    local norm    = 0.94 / math.sqrt(1.0 + 0.62 * open * open)
+
+    -- 1-3: 正头顶天花板穿透层 (+68° ~ +84° 高空压顶感)
+    out.add("L",     40, 68, 0.78 * norm, { id = 1, lpf = ceilLpf, room = p.room })
+    out.add("R",    -40, 68, 0.78 * norm, { id = 2, lpf = ceilLpf, room = p.room })
+    out.add("Mono",   0, 84, 0.58 * norm, { id = 3, lpf = 260,     room = 0.45 })
+
+    -- 4-5: 斜上方天窗清亮倾泻层 (+54° 高位直达清亮高频)
+    local skyG   = (0.18 + 0.92 * open) * norm
+    local skyLpf = math.lerp(3000, 16500, open)
+    out.add("L", p.sky_az + 14, 54, skyG, { id = 4, hpf = 280, lpf = skyLpf, room = p.room * 0.72, delayMs = 9.0 })
+    out.add("R", p.sky_az - 14, 54, skyG, { id = 5, hpf = 280, lpf = skyLpf, room = p.room * 0.72, delayMs = 11.0 })
+
+    -- 6: 脚底微弱地板反射（拉出“声源在高空、反射在地面”的强垂直纵深）
+    out.add("Mono", -p.sky_az, -46, 0.28 * open * norm, { id = 6, hpf = 420, lpf = 3200, room = 0.88, delayMs = 26.0 })
+end
+)DEV30", false
+        },
+        {
+            "T55", "I. 垂直高度实验室", "3D 球面螺旋丝带（水平+垂直双轴）",
+            "水平高速绕头的同时，仰角在脚底 -58° 与头顶 +80° 之间大幅上下编织，并配一条反向高频光带拉满上下立体对比",
+            R"DEV30(-- @ssfx: 1.0
+-- @title: [T55] 3D 球面螺旋丝带
+-- @category: 垂直高度实验室
+-- @desc: 水平 60° 双箱高速绕头的同时在 -58° 脚底与 +80° 头顶间大幅螺旋起伏，对侧反向高频光带实时拉满上下立体感！
+param("az_spd", "水平旋转速度", 0.30, -0.80, 0.80)
+param("el_spd", "上下起伏速度", 0.22,  0.04, 0.65)
+param("ribbon", "反向高频光带", 0.55,  0.00, 1.00)
+param("room",   "空间混响融合", 0.60,  0.00, 1.00)
+
+local azPh = 0
+local elPh = 0
+
+function update(t, dt, meter, out)
+    out.room("ambient")
+    out.bassBypass(true)
+
+    azPh = (azPh - dt * p.az_spd * 360.0) % 360.0
+    elPh = (elPh + dt * p.el_spd * 2.0 * math.pi) % (2.0 * math.pi)
+
+    local s   = math.sin(elPh)
+    local el  = 11.0 + 69.0 * s        -- -58° (脚底) <-> +80° (头顶)
+    local inv = 11.0 - 69.0 * s        -- 反向高度对照光带！
+    local norm = 0.84 / math.sqrt(1.0 + 0.28 * p.ribbon * p.ribbon)
+
+    out.add("L", azPh + 30.0, el, norm, { id = 1, room = p.room })
+    out.add("R", azPh - 30.0, el, norm, { id = 2, room = p.room })
+
+    if p.ribbon > 0.02 then
+        local rg = 0.44 * p.ribbon * norm
+        out.add("R", azPh + 150.0, inv, rg, { id = 3, hpf = 1800, lpf = 14000, room = 0.88, delayMs = 46.0 })
+        out.add("L", azPh - 150.0, inv, rg, { id = 4, hpf = 1800, lpf = 14000, room = 0.88, delayMs = 58.0 })
+    end
 end
 )DEV30", false
         }
@@ -1854,26 +2158,34 @@ std::string buildWorkshopAiPrompt(std::string_view userIdea) {
    - out.bassBypass(bool): 默认 true(保留<80Hz直通防旋转晕头)；做收音机/电话/隔墙/单耳/低音定位移动时必设为 false
    - out.room(mode): 可选切换声学空间 "ambient"(默认听音室) | "direct"(消声室贴耳) | "reverberant"(混响大厅/影院)
 
-【铁律与能力边界】
-- 防调速跳变：周期旋转/摆动必须在顶层定义 `local phase = 0`，在 update 中用 `phase = (phase - dt * p.speed * 360) % 360` 积分（顺时针为减，严禁用 `t * p.speed`！）；随机飘移请用多频率 sin/cos 叠加，严禁每帧赋 math.random() 造成爆音。
+【铁律、响度对齐与能力边界】
+- 响度对齐（防止切预设音量骤增/骤降）：
+  1. 以 `L@0.95 + R@0.95` 或 `Mono@0.95` 为 `0 dB` 标准基准；若叠加多路回声/墙壁反射，务必按能量守恒乘以 `norm = 0.90 / math.sqrt(1 + sum(g_refl^2))`，避免越叠越响。
+  2. 严禁 2.0 重复叠加：`meter.channels <= 2` 时，`L/R`（及 `FL/FR`）已含完整信号，严禁与 `C/SideL/SideR/Diff` 同开 `1.0`（会双倍叠音暴涨 +4~6 dB）；写 7.1 脚本请用 `if meter.channels >= 6 then ... else ... end` 分支兼容。
+  3. 窄带滤波补偿：重度低通/带通（收音机/隔墙/高音喇叭/震地板）会掉 3~5 dB 响度，可把保留频段增益适当补到 `1.15 ~ 1.45` 对齐日常听感。
+- 音质与动感建议：
+  1. 做「近耳极干 vs 远处混响」反差时，请用 `out.room("reverberant")` 并给近声 `room=0.0`、远声 `room=0.9`（注意 `out.room("direct")` 会强制全局 `room=0`！）；独奏人声避免把 `Side/Diff` 延迟 3~15ms 导致梳状发糊，可给贴耳声叠加少量高频 `Mono` (`hpf=2000, room=0`) 保持气声清晰。
+  2. 旋转/摆动默认速度建议 `0.22 ~ 0.35 圈/秒`（过慢听感不明显），必须在顶层 `local phase = 0` 用 `dt` 积分（严禁用 `t * p.speed`！）；随机飘移用多频率 sin/cos 叠加，严禁每帧 `math.random()`。
 - 诚实边界：引擎基于实时数学拆流与 3D 球面双耳渲染，不支持具体乐器(吉他/钢琴)AI分轨、变速变调(Slowed/Nightcore)、变声电音、头部追踪传感器、歌词语义识别或独立合成白噪音/纯音。若超出边界，必须在 @desc 和末尾诚实说明限制，并提供最接近的空间近似脚本。
 
 【参考范例】
 ```lua
 -- @title: 双音箱顺时针环绕
--- @desc: 人声可选锁定正前，伴奏围着头部顺时针平滑旋转，调速无跳变。
-param("speed", "旋转速度 (圈/秒)", 0.15, 0.0, 1.0)
+-- @desc: 人声可选锁定正前，伴奏围着头部顺时针高速平滑旋转，响度对齐、调速无跳变。
+param("speed", "旋转速度 (圈/秒)", 0.30, 0.0, 1.0)
 param("lock_c", "主唱固定正前", 1, 0, 1)
 local phase = 0
 function update(t, dt, meter, out)
     phase = (phase - dt * p.speed * 360) % 360
     if p.lock_c > 0.5 then
-        out.add("C", 0, 0, 1.0)
-        out.add("SideL", phase + 60, 10, 1.0)
-        out.add("SideR", phase - 60, 10, 1.0)
+        out.add("C", 0, 0, 0.94)
+        out.add("SideL", phase + 60, 10, 0.94)
+        out.add("SideR", phase - 60, 10, 0.94)
+        out.add("DiffL", 120, 20, 0.50)
+        out.add("DiffR", -120, 20, 0.50)
     else
-        out.add("L", phase + 90, 0, 1.0)
-        out.add("R", phase - 90, 0, 1.0)
+        out.add("L", phase + 60, 0, 0.95)
+        out.add("R", phase - 60, 0, 0.95)
     end
 end
 ```

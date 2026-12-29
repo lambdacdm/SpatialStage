@@ -399,11 +399,6 @@ void SpatialStageApp::renderPageWorkshop(float width, float height) {
         if (DolbyToggle("##ws_global_spatial_toggle", &spOn, togOnLbl, togOffLbl, dpiScale_)) {
             toggleSpatialEnabled(true);
         }
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-            const std::string hkTip = "全局空间环绕声总开关（快捷键 " +
-                TrayAndHotkey::formatHotkeyLabel(config_.hotkeyModifiers, config_.hotkeyVk) + "）";
-            DolbyTooltip(hkTip.c_str(), dpiScale_);
-        }
         ImGui::PopFont();
 
         ImGui::PushFont(fonts_.regular, typo::kAction);
@@ -725,9 +720,6 @@ void SpatialStageApp::renderPageWorkshop(float width, float height) {
         }
         ImGui::PopStyleColor(2);
         ImGui::PopStyleVar(5);
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort) && !wsUi_.activeDesc.empty()) {
-            DolbyTooltip(wsUi_.activeDesc.c_str(), dpiScale_, 420.0f);
-        }
         ImGui::PopFont();
 
         // Vertically centered "精选音效" label
@@ -766,18 +758,12 @@ void SpatialStageApp::renderPageWorkshop(float width, float height) {
                 wsUi_.toastTimerSec = 3.2f;
             }
         }
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-            DolbyTooltip("收藏当前脚本与摆位", dpiScale_);
-        }
         rx += btnSaveW + bGap;
 
         if (showShareInline) {
             ImGui::SetCursorPos(ImVec2(rx, curY));
             if (DolbyOutlineButton("分享##ws_share", ImVec2(btnShrW, topBtnH), dpiScale_)) {
                 copyShareCard();
-            }
-            if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-                DolbyTooltip("复制分享卡（含当前参数与摆位）", dpiScale_);
             }
             rx += btnShrW + bGap;
         }
@@ -878,9 +864,6 @@ void SpatialStageApp::renderPageWorkshop(float width, float height) {
 
                 if (hov) {
                     ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-                    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-                        DolbyTooltip(bp.desc.c_str(), dpiScale_, 380.0f);
-                    }
                 }
                 if (clicked) {
                     loadWorkshopPresetByIndex(q, /*autoEnable=*/true);
@@ -941,9 +924,6 @@ void SpatialStageApp::renderPageWorkshop(float width, float height) {
                     if (ImGui::Selectable(lbl.c_str(), sel)) {
                         loadWorkshopDevPresetByIndex(i, /*autoEnable=*/true);
                     }
-                    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-                        DolbyTooltip(d.userPrompt, dpiScale_, 420.0f);
-                    }
                 }
                 ImGui::EndCombo();
             }
@@ -966,7 +946,6 @@ void SpatialStageApp::renderPageWorkshop(float width, float height) {
                 const int prev = (wsUi_.activeDevPresetIdx <= 0) ? (nDevs - 1) : (wsUi_.activeDevPresetIdx - 1);
                 loadWorkshopDevPresetByIndex(prev, /*autoEnable=*/true);
             }
-            if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) DolbyTooltip("试听上一条提示词", dpiScale_);
 
             ImGui::SetCursorPos(ImVec2(stepX + stepBtnW + devGap, curY));
             if (DolbyOutlineButton(">##ws_dev_next", ImVec2(stepBtnW, devFrameH), dpiScale_)) {
@@ -974,7 +953,6 @@ void SpatialStageApp::renderPageWorkshop(float width, float height) {
                                      ? 0 : (wsUi_.activeDevPresetIdx + 1);
                 loadWorkshopDevPresetByIndex(next, /*autoEnable=*/true);
             }
-            if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) DolbyTooltip("试听下一条提示词", dpiScale_);
 
             ImGui::PopFont();
             curY += devFrameH + (compact ? dp(7.0f) : dp(9.0f));
@@ -1012,9 +990,6 @@ void SpatialStageApp::renderPageWorkshop(float width, float height) {
                 wsUi_.toastCol      = kColCyanBright;
                 wsUi_.toastTimerSec = 5.0f;
             }
-        }
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-            DolbyTooltip("打包描述与脚本规则，发给任意 AI", dpiScale_);
         }
         ImGui::PopFont();
         curY += stepHdrH + (compact ? dp(6.0f) : dp(8.0f));
@@ -1103,18 +1078,12 @@ void SpatialStageApp::renderPageWorkshop(float width, float height) {
                 wsUi_.toastTimerSec = 3.6f;
             }
         }
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-            DolbyTooltip("自动从剪贴板提取 AI 脚本并运行", dpiScale_);
-        }
 
         // ALWAYS-ENABLED [运行] button (never grayed out!)
         ImGui::SetCursorPos(ImVec2(px + innerW - runW, curY));
         if (DolbyOutlineButton("运行##ws_run_now", ImVec2(runW, stepHdrH), dpiScale_,
                                wsUi_.codeDirty || !wsUi_.lastCompileOk)) {
             triggerRun = true;
-        }
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-            DolbyTooltip("快捷键 Ctrl+Enter", dpiScale_);
         }
         ImGui::PopFont();
         curY += stepHdrH + (compact ? dp(6.0f) : dp(8.0f));

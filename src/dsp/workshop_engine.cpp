@@ -814,11 +814,15 @@ bool WorkshopEngine::renderBankToSH(DspBank& bank,
                     float lp, hp;
                     vc.hpf.tick(x, gHpf, lp, hp);
                     x = hp;
+                } else {
+                    vc.hpf.s = 0.0f;
                 }
                 if (useLpf) {
                     float lp, hp;
                     vc.lpf.tick(x, gLpf, lp, hp);
                     x = lp;
+                } else {
+                    vc.lpf.s = x;
                 }
                 if (applyXfade) x *= xfadeEnv[i];
                 voiceBuf[i] = x;
@@ -836,11 +840,15 @@ bool WorkshopEngine::renderBankToSH(DspBank& bank,
                     float lp, hp;
                     vc.hpf.tick(x, gHpf, lp, hp);
                     x = hp;
+                } else {
+                    vc.hpf.s = 0.0f;
                 }
                 if (useLpf) {
                     float lp, hp;
                     vc.lpf.tick(x, gLpf, lp, hp);
                     x = lp;
+                } else {
+                    vc.lpf.s = x;
                 }
                 if (applyXfade) x *= xfadeEnv[i];
                 voiceBuf[i] = x;
