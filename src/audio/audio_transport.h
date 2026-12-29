@@ -61,6 +61,8 @@ public:
     virtual bool start(const std::wstring& virtualSinkId,
                        const std::wstring& physicalOutputId,
                        OutputTarget outputTarget = OutputTarget::Headphones) = 0;
+    // Non-blocking wake signal so audio threads begin releasing Shared/Exclusive streams immediately.
+    virtual void signalStop() noexcept = 0;
     virtual void stop() = 0;
     virtual void requestReconnect() = 0;
     virtual void pauseForUnplug() = 0;

@@ -10,9 +10,11 @@
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <cstring>
 #include <cwctype>
 #include <filesystem>
 #include <fstream>
+#include <sstream>
 
 #include "audio/audio_device.h"
 #include "audio/policy_config_seh.h"
@@ -23,6 +25,8 @@ using Microsoft::WRL::ComPtr;
 namespace spatial {
 
 namespace {
+
+constexpr const wchar_t* kDefaultEndpointRegPath = L"Software\\Microsoft\\Multimedia\\Audio\\DefaultEndpoint";
 
 std::atomic<bool> s_policyFaulted{false};
 
@@ -53,36 +57,218 @@ std::wstring toLowerW(std::wstring s) {
     return s;
 }
 
-}  // namespace
+bool writeTextFileAtomicWriteThrough(const std::wstring& path, const std::string& content) {
+    if (path.empty()) return false;
+    const std::wstring tmpPath = path + L".tmp";
+    HANDLE hFile = CreateFileW(tmpPath.c_str(), GENERIC_WRITE, 0, nullptr,
+                               CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hFile == INVALID_HANDLE_VALUE) return false;
 
-AppRouter::~AppRouter() {
-    shutdown();
-}
-
-std::string AppRouter::policyDegradedReason() const {
-    std::lock_guard<std::mutex> lk(mu_);
-    return policyDegradedReason_;
-}
-
-std::wstring AppRouter::formatSwdRenderId(const std::wstring& mmDeviceId) {
-    if (mmDeviceId.empty()) return {};
-    if (mmDeviceId.rfind(L"\\\\?\\SWD#MMDEVAPI#", 0) == 0) return mmDeviceId;
-    return L"\\\\?\\SWD#MMDEVAPI#" + mmDeviceId + L"#{e6327cad-dcec-4949-ae8a-991e976a79d2}";
-}
-
-std::wstring AppRouter::extractEndpointGuid(const std::wstring& mmDeviceId) {
-    // MMDevice ID looks like "{0.0.0.00000000}.{xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx}"
-    const size_t lastOpen = mmDeviceId.rfind(L'{');
-    const size_t lastClose = mmDeviceId.rfind(L'}');
-    if (lastOpen != std::wstring::npos && lastClose != std::wstring::npos && lastClose > lastOpen) {
-        return toLowerW(mmDeviceId.substr(lastOpen, lastClose - lastOpen + 1));
+    bool writeOk = true;
+    const char* ptr = content.data();
+    size_t remaining = content.size();
+    while (remaining > 0) {
+        const DWORD chunk = static_cast<DWORD>(std::min<size_t>(remaining, 1u << 20));
+        DWORD written = 0;
+        if (!WriteFile(hFile, ptr, chunk, &written, nullptr) || written == 0) {
+            writeOk = false;
+            break;
+        }
+        ptr += written;
+        remaining -= written;
     }
-    return toLowerW(mmDeviceId);
+    if (writeOk) {
+        FlushFileBuffers(hFile);
+    }
+    CloseHandle(hFile);
+    if (!writeOk) {
+        DeleteFileW(tmpPath.c_str());
+        return false;
+    }
+    if (!MoveFileExW(tmpPath.c_str(), path.c_str(),
+                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        DeleteFileW(tmpPath.c_str());
+        return false;
+    }
+    return true;
+}
+
+std::string jsonEscapeUtf8(const std::string& s) {
+    std::string out;
+    out.reserve(s.size() + 8);
+    for (unsigned char c : s) {
+        switch (c) {
+            case '\"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            default:
+                if (c >= 0x20) out.push_back(static_cast<char>(c));
+                break;
+        }
+    }
+    return out;
+}
+
+std::string jsonUnescapeField(const std::string& line, const char* key) {
+    const std::string needle = std::string("\"") + key + "\": \"";
+    const size_t pos = line.find(needle);
+    if (pos == std::string::npos) return {};
+    size_t i = pos + needle.size();
+    std::string out;
+    while (i < line.size()) {
+        const char c = line[i++];
+        if (c == '\\' && i < line.size()) {
+            const char esc = line[i++];
+            if (esc == '\"' || esc == '\\') out.push_back(esc);
+            else if (esc == 'n') out.push_back('\n');
+            else if (esc == 'r') out.push_back('\r');
+            else if (esc == 't') out.push_back('\t');
+            else out.push_back(esc);
+        } else if (c == '\"') {
+            break;
+        } else {
+            out.push_back(c);
+        }
+    }
+    return out;
+}
+
+bool queryRegDefaultString(HKEY hSub, std::wstring& out) {
+    out.clear();
+    DWORD type = 0;
+    DWORD dataLen = 0;
+    const LSTATUS st0 = RegQueryValueExW(hSub, nullptr, nullptr, &type, nullptr, &dataLen);
+    if (st0 != ERROR_SUCCESS || dataLen == 0) return false;
+    if (type != REG_SZ && type != REG_EXPAND_SZ) return false;
+
+    std::vector<wchar_t> buf((dataLen / sizeof(wchar_t)) + 2, L'\0');
+    DWORD actual = static_cast<DWORD>(buf.size() * sizeof(wchar_t));
+    if (RegQueryValueExW(hSub, nullptr, nullptr, &type,
+                         reinterpret_cast<BYTE*>(buf.data()), &actual) != ERROR_SUCCESS) {
+        return false;
+    }
+    const size_t nChars = wcsnlen(buf.data(), buf.size());
+    out.assign(buf.data(), nChars);
+    return !out.empty();
+}
+
+bool registryValueContainsAnyGuid(DWORD type,
+                                  const BYTE* data,
+                                  DWORD dataLen,
+                                  const std::vector<std::wstring>& sinkGuidsLower) {
+    if (!data || dataLen < sizeof(wchar_t) || sinkGuidsLower.empty()) return false;
+    if (type != REG_SZ && type != REG_EXPAND_SZ && type != REG_MULTI_SZ && type != REG_BINARY) {
+        return false;
+    }
+    const size_t nChars = dataLen / sizeof(wchar_t);
+    if (nChars == 0) return false;
+
+    std::wstring low;
+    low.resize(nChars);
+    const auto* wptr = reinterpret_cast<const wchar_t*>(data);
+    for (size_t i = 0; i < nChars; ++i) {
+        const wchar_t ch = wptr[i];
+        low[i] = (ch == L'\0') ? L' ' : static_cast<wchar_t>(std::towlower(ch));
+    }
+    for (const auto& g : sinkGuidsLower) {
+        if (!g.empty() && low.find(g) != std::wstring::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// ERROR_MORE_DATA-safe enumeration of all non-default values in `hSub`, deleting any value whose
+// payload matches `sinkGuidsLower` along with its `_p` timestamp companion.
+int scrubSubkeyValuesMatchingGuids(HKEY hSub, const std::vector<std::wstring>& sinkGuidsLower) {
+    DWORD maxNameChars = 256;
+    DWORD maxDataBytes = 2048;
+    if (RegQueryInfoKeyW(hSub, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+                         nullptr, &maxNameChars, &maxDataBytes, nullptr, nullptr) == ERROR_SUCCESS) {
+        maxNameChars = std::max<DWORD>(maxNameChars + 2, 256);
+        maxDataBytes = std::max<DWORD>(maxDataBytes + 4, 2048);
+    }
+
+    std::vector<wchar_t> valName(maxNameChars);
+    std::vector<BYTE> data(maxDataBytes);
+    std::vector<std::wstring> valuesToDelete;
+
+    for (DWORD vi = 0; ; ) {
+        DWORD valLen = static_cast<DWORD>(valName.size());
+        DWORD dataLen = static_cast<DWORD>(data.size());
+        DWORD type = 0;
+        const LSTATUS st = RegEnumValueW(hSub, vi, valName.data(), &valLen, nullptr,
+                                         &type, data.data(), &dataLen);
+        if (st == ERROR_NO_MORE_ITEMS) {
+            break;
+        }
+        if (st == ERROR_MORE_DATA) {
+            if (valName.size() < 32768) valName.resize(std::max<size_t>(valName.size() * 2, valLen + 2));
+            if (data.size() < (1u << 20)) data.resize(std::max<size_t>(data.size() * 2, dataLen + 4));
+            else ++vi; // Defensive cap against pathological huge blobs
+            continue;
+        }
+        ++vi;
+        if (st != ERROR_SUCCESS) continue;
+        if (valLen == 0) continue; // NEVER delete the (Default) app identity value!
+
+        if (registryValueContainsAnyGuid(type, data.data(), dataLen, sinkGuidsLower)) {
+            valuesToDelete.emplace_back(valName.data(), valLen);
+        }
+    }
+
+    int cleaned = 0;
+    for (const auto& vn : valuesToDelete) {
+        if (RegDeleteValueW(hSub, vn.c_str()) == ERROR_SUCCESS) {
+            ++cleaned;
+        }
+        const std::wstring pName = vn + L"_p";
+        RegDeleteValueW(hSub, pName.c_str());
+    }
+    return cleaned;
+}
+
+std::wstring extractExeFromDefaultVal(const std::wstring& defVal) {
+    if (defVal.empty()) return {};
+    const size_t slash = defVal.find_last_of(L"\\/");
+    if (slash != std::wstring::npos && slash + 1 < defVal.size()) {
+        const std::wstring tail = defVal.substr(slash + 1);
+        const std::wstring low = toLowerW(tail);
+        if (low.size() > 4 && low.rfind(L".exe") == low.size() - 4) {
+            return tail;
+        }
+    }
+    const std::wstring low = toLowerW(defVal);
+    if (low.size() > 4 && low.rfind(L".exe") == low.size() - 4) {
+        return defVal;
+    }
+    return {};
+}
+
+bool getPersistedEndpointRoleWithFactory(IAudioPolicyConfigFactoryVtbl* factory,
+                                         uint32_t pid,
+                                         ERole role,
+                                         std::wstring& outSwdId) {
+    outSwdId.clear();
+    if (!factory || s_policyFaulted.load(std::memory_order_acquire)) return false;
+
+    wchar_t buf[512] = {};
+    const PolicySehResult r = sehGetPersistedEndpoint(factory, pid, eRender, role, buf, 512);
+    if (r.faulted) {
+        s_policyFaulted.store(true, std::memory_order_release);
+        return false;
+    }
+    if (FAILED(r.hr)) return false;
+    if (buf[0] != L'\0') outSwdId.assign(buf);
+    return true;
 }
 
 bool setPersistedEndpointWithFactory(IAudioPolicyConfigFactoryVtbl* factory,
                                      uint32_t pid,
-                                     const std::wstring* swdRenderIdOrNull) {
+                                     const std::wstring* swdRenderIdOrNull,
+                                     const std::vector<std::wstring>* knownSinkGuidsForCommsClear = nullptr) {
     if (!factory || s_policyFaulted.load(std::memory_order_acquire)) return false;
 
     HSTRING hDev = nullptr;
@@ -103,24 +289,90 @@ bool setPersistedEndpointWithFactory(IAudioPolicyConfigFactoryVtbl* factory,
         s_policyFaulted.store(true, std::memory_order_release);
         return false;
     }
-    return SUCCEEDED(r1.hr) && SUCCEEDED(r2.hr);
+
+    if (swdRenderIdOrNull && !swdRenderIdOrNull->empty()) {
+        // Atomic rollback on partial write so a half-routed PID never leaks untracked!
+        if (SUCCEEDED(r1.hr) && FAILED(r2.hr)) {
+            sehSetPersistedEndpoint(factory, pid, eRender, eConsole, nullptr);
+            return false;
+        }
+        if (FAILED(r1.hr) && SUCCEEDED(r2.hr)) {
+            sehSetPersistedEndpoint(factory, pid, eRender, eMultimedia, nullptr);
+            return false;
+        }
+        return SUCCEEDED(r1.hr) && SUCCEEDED(r2.hr);
+    }
+
+    // When clearing (nullptr), also clear eCommunications ONLY if it points to one of our virtual sinks
+    // (never touching a user's physical headset communications assignment!).
+    if (knownSinkGuidsForCommsClear && !knownSinkGuidsForCommsClear->empty()) {
+        std::wstring commCur;
+        if (getPersistedEndpointRoleWithFactory(factory, pid, eCommunications, commCur) && !commCur.empty()) {
+            const std::wstring low = toLowerW(commCur);
+            for (const auto& g : *knownSinkGuidsForCommsClear) {
+                if (!g.empty() && low.find(g) != std::wstring::npos) {
+                    const PolicySehResult r3 = sehSetPersistedEndpoint(factory, pid, eRender, eCommunications, nullptr);
+                    if (r3.faulted) s_policyFaulted.store(true, std::memory_order_release);
+                    break;
+                }
+            }
+        }
+    }
+    return SUCCEEDED(r1.hr) || SUCCEEDED(r2.hr);
 }
 
 bool getPersistedEndpointWithFactory(IAudioPolicyConfigFactoryVtbl* factory,
                                      uint32_t pid,
                                      std::wstring& outSwdId) {
-    outSwdId.clear();
-    if (!factory || s_policyFaulted.load(std::memory_order_acquire)) return false;
-
-    wchar_t buf[512] = {};
-    const PolicySehResult r = sehGetPersistedEndpoint(factory, pid, eRender, eMultimedia, buf, 512);
-    if (r.faulted) {
-        s_policyFaulted.store(true, std::memory_order_release);
-        return false;
+    if (getPersistedEndpointRoleWithFactory(factory, pid, eMultimedia, outSwdId) && !outSwdId.empty()) {
+        return true;
     }
-    if (FAILED(r.hr)) return false;
-    if (buf[0] != L'\0') outSwdId.assign(buf);
-    return true;
+    return getPersistedEndpointRoleWithFactory(factory, pid, eConsole, outSwdId);
+}
+
+bool isPidPersistedToAnyGuid(IAudioPolicyConfigFactoryVtbl* factory,
+                             uint32_t pid,
+                             const std::vector<std::wstring>& sinkGuidsLower) {
+    if (!factory || sinkGuidsLower.empty()) return false;
+    const ERole roles[3] = { eMultimedia, eConsole, eCommunications };
+    std::wstring cur;
+    for (ERole role : roles) {
+        if (getPersistedEndpointRoleWithFactory(factory, pid, role, cur) && !cur.empty()) {
+            const std::wstring low = toLowerW(cur);
+            for (const auto& g : sinkGuidsLower) {
+                if (!g.empty() && low.find(g) != std::wstring::npos) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+}  // namespace
+
+AppRouter::~AppRouter() {
+    shutdown(true);
+}
+
+std::string AppRouter::policyDegradedReason() const {
+    std::lock_guard<std::mutex> lk(mu_);
+    return policyDegradedReason_;
+}
+
+std::wstring AppRouter::formatSwdRenderId(const std::wstring& mmDeviceId) {
+    if (mmDeviceId.empty()) return {};
+    if (mmDeviceId.rfind(L"\\\\?\\SWD#MMDEVAPI#", 0) == 0) return mmDeviceId;
+    return L"\\\\?\\SWD#MMDEVAPI#" + mmDeviceId + L"#{e6327cad-dcec-4949-ae8a-991e976a79d2}";
+}
+
+std::wstring AppRouter::extractEndpointGuid(const std::wstring& mmDeviceId) {
+    const size_t lastOpen = mmDeviceId.rfind(L'{');
+    const size_t lastClose = mmDeviceId.rfind(L'}');
+    if (lastOpen != std::wstring::npos && lastClose != std::wstring::npos && lastClose > lastOpen) {
+        return toLowerW(mmDeviceId.substr(lastOpen, lastClose - lastOpen + 1));
+    }
+    return toLowerW(mmDeviceId);
 }
 
 bool AppRouter::setPersistedEndpointRaw(uint32_t pid, const std::wstring* swdRenderIdOrNull) {
@@ -138,7 +390,9 @@ bool AppRouter::getPersistedEndpointRaw(uint32_t pid, std::wstring& outSwdId) {
     return getPersistedEndpointWithFactory(factory.Get(), pid, outSwdId);
 }
 
-int AppRouter::recoverOrphanedRegistryRoutes(const std::vector<std::wstring>& knownVirtualSinkIds) {
+int AppRouter::recoverOrphanedRegistryRoutes(const std::vector<std::wstring>& knownVirtualSinkIds,
+                                             std::vector<std::wstring>* outMatchedExes,
+                                             const wchar_t* regBasePathOverride) {
     if (knownVirtualSinkIds.empty()) return 0;
 
     std::vector<std::wstring> sinkGuids;
@@ -148,13 +402,11 @@ int AppRouter::recoverOrphanedRegistryRoutes(const std::vector<std::wstring>& kn
     }
     if (sinkGuids.empty()) return 0;
 
-    int cleaned = 0;
-    // Windows stores per-app volume mixer overrides under:
-    //   HKCU\Software\Microsoft\Multimedia\Audio\DefaultEndpoint\<appKey>
-    // We ONLY delete individual values/subkeys referencing our own virtual sink GUIDs!
-    constexpr const wchar_t* kBasePath = L"Software\\Microsoft\\Multimedia\\Audio\\DefaultEndpoint";
+    const wchar_t* basePath = (regBasePathOverride && *regBasePathOverride)
+                                  ? regBasePathOverride
+                                  : kDefaultEndpointRegPath;
     HKEY hRoot = nullptr;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, kBasePath, 0, KEY_READ | KEY_WRITE, &hRoot) != ERROR_SUCCESS) {
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, basePath, 0, KEY_READ | KEY_WRITE, &hRoot) != ERROR_SUCCESS) {
         return 0;
     }
 
@@ -168,38 +420,22 @@ int AppRouter::recoverOrphanedRegistryRoutes(const std::vector<std::wstring>& kn
         subkeys.emplace_back(nameBuf, nameLen);
     }
 
+    int cleaned = 0;
     for (const auto& sub : subkeys) {
         HKEY hSub = nullptr;
         if (RegOpenKeyExW(hRoot, sub.c_str(), 0, KEY_READ | KEY_WRITE, &hSub) != ERROR_SUCCESS) {
             continue;
         }
-        std::vector<std::wstring> valuesToDelete;
-        wchar_t valName[256];
-        BYTE data[1024];
-        for (DWORD vi = 0; ; ++vi) {
-            DWORD valLen = 256;
-            DWORD dataLen = sizeof(data);
-            DWORD type = 0;
-            if (RegEnumValueW(hSub, vi, valName, &valLen, nullptr, &type, data, &dataLen) != ERROR_SUCCESS) {
-                break;
-            }
-            if (type == REG_SZ || type == REG_EXPAND_SZ) {
-                std::wstring valStr(reinterpret_cast<const wchar_t*>(data), dataLen / sizeof(wchar_t));
-                const std::wstring low = toLowerW(valStr);
-                for (const auto& g : sinkGuids) {
-                    if (low.find(g) != std::wstring::npos) {
-                        valuesToDelete.emplace_back(valName, valLen);
-                        break;
-                    }
+        const int removed = scrubSubkeyValuesMatchingGuids(hSub, sinkGuids);
+        if (removed > 0) {
+            cleaned += removed;
+            if (outMatchedExes) {
+                std::wstring defVal;
+                if (queryRegDefaultString(hSub, defVal)) {
+                    const std::wstring exe = extractExeFromDefaultVal(defVal);
+                    if (!exe.empty()) outMatchedExes->push_back(exe);
                 }
             }
-        }
-        for (const auto& vn : valuesToDelete) {
-            if (RegDeleteValueW(hSub, vn.c_str()) == ERROR_SUCCESS) {
-                ++cleaned;
-            }
-            const std::wstring pName = vn + L"_p";
-            RegDeleteValueW(hSub, pName.c_str());
         }
         RegCloseKey(hSub);
     }
@@ -233,8 +469,10 @@ std::vector<uint32_t> AppRouter::findLivePidsByExeName(const std::wstring& exeNa
 }
 
 int AppRouter::scrubRegistryRoutesForExe(const std::wstring& exeName,
-                                         const std::vector<std::wstring>& virtualSinkIds) {
-    if (exeName.empty() || virtualSinkIds.empty()) return 0;
+                                         const std::vector<std::wstring>& virtualSinkIds,
+                                         const std::wstring& appIdentity,
+                                         const wchar_t* regBasePathOverride) {
+    if ((exeName.empty() && appIdentity.empty()) || virtualSinkIds.empty()) return 0;
 
     std::vector<std::wstring> sinkGuids;
     for (const auto& id : virtualSinkIds) {
@@ -243,8 +481,9 @@ int AppRouter::scrubRegistryRoutesForExe(const std::wstring& exeName,
     }
     if (sinkGuids.empty()) return 0;
 
+    const std::wstring identityLower = toLowerW(appIdentity);
     const std::wstring targetLower = toLowerW(exeName);
-    const std::wstring slashSuffix = L"\\" + targetLower;
+    const std::wstring slashSuffix = targetLower.empty() ? L"" : (L"\\" + targetLower);
     std::wstring stemLower = targetLower;
     if (stemLower.size() > 4 && stemLower.rfind(L".exe") == stemLower.size() - 4) {
         stemLower.resize(stemLower.size() - 4);
@@ -253,26 +492,32 @@ int AppRouter::scrubRegistryRoutesForExe(const std::wstring& exeName,
     auto matchesAppKey = [&](const std::wstring& defVal) -> bool {
         const std::wstring low = toLowerW(defVal);
         if (low.empty()) return false;
-        if (low == targetLower) return true;
-        if (low.size() >= slashSuffix.size() &&
-            low.compare(low.size() - slashSuffix.size(), slashSuffix.size(), slashSuffix) == 0) {
-            return true;
-        }
-        // UWP AUMID matching (e.g. Microsoft.ZuneMusic_... for Microsoft.Media.Player.exe)
-        if (low.find(L'!') != std::wstring::npos) {
-            if (!stemLower.empty() && low.find(stemLower) != std::wstring::npos) return true;
-            if (targetLower == L"microsoft.media.player.exe" &&
-                low.find(L"microsoft.zunemusic") != std::wstring::npos) {
+        // 1. Exact captured AUMID or NT native image path (\Device\HarddiskVolumeX\...) match!
+        if (!identityLower.empty() && low == identityLower) return true;
+        // 2. Exact filename or `\filename.exe` suffix match
+        if (!targetLower.empty()) {
+            if (low == targetLower) return true;
+            if (low.size() >= slashSuffix.size() &&
+                low.compare(low.size() - slashSuffix.size(), slashSuffix.size(), slashSuffix) == 0) {
                 return true;
+            }
+            // 3. Conservative UWP AUMID fallback (require stem >= 4 chars so "app.exe" never hits every "!App"!)
+            if (low.find(L'!') != std::wstring::npos) {
+                if (stemLower.size() >= 4 && low.find(stemLower) != std::wstring::npos) return true;
+                if (targetLower == L"microsoft.media.player.exe" &&
+                    low.find(L"microsoft.zunemusic") != std::wstring::npos) {
+                    return true;
+                }
             }
         }
         return false;
     };
 
-    int cleaned = 0;
-    constexpr const wchar_t* kBasePath = L"Software\\Microsoft\\Multimedia\\Audio\\DefaultEndpoint";
+    const wchar_t* basePath = (regBasePathOverride && *regBasePathOverride)
+                                  ? regBasePathOverride
+                                  : kDefaultEndpointRegPath;
     HKEY hRoot = nullptr;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, kBasePath, 0, KEY_READ | KEY_WRITE, &hRoot) != ERROR_SUCCESS) {
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, basePath, 0, KEY_READ | KEY_WRITE, &hRoot) != ERROR_SUCCESS) {
         return 0;
     }
 
@@ -286,51 +531,15 @@ int AppRouter::scrubRegistryRoutesForExe(const std::wstring& exeName,
         subkeys.emplace_back(nameBuf, nameLen);
     }
 
+    int cleaned = 0;
     for (const auto& sub : subkeys) {
         HKEY hSub = nullptr;
         if (RegOpenKeyExW(hRoot, sub.c_str(), 0, KEY_READ | KEY_WRITE, &hSub) != ERROR_SUCCESS) {
             continue;
         }
-        wchar_t defBuf[1024] = {};
-        DWORD defSize = sizeof(defBuf) - sizeof(wchar_t);
-        DWORD defType = 0;
-        bool appMatched = false;
-        if (RegQueryValueExW(hSub, nullptr, nullptr, &defType,
-                             reinterpret_cast<BYTE*>(defBuf), &defSize) == ERROR_SUCCESS &&
-            (defType == REG_SZ || defType == REG_EXPAND_SZ)) {
-            appMatched = matchesAppKey(defBuf);
-        }
-
-        if (appMatched) {
-            std::vector<std::wstring> valuesToDelete;
-            wchar_t valName[256];
-            BYTE data[1024];
-            for (DWORD vi = 0; ; ++vi) {
-                DWORD valLen = 256;
-                DWORD dataLen = sizeof(data);
-                DWORD type = 0;
-                if (RegEnumValueW(hSub, vi, valName, &valLen, nullptr, &type, data, &dataLen) != ERROR_SUCCESS) {
-                    break;
-                }
-                if (valLen == 0) continue; // Never delete the (default) app identifier!
-                if (type == REG_SZ || type == REG_EXPAND_SZ) {
-                    std::wstring valStr(reinterpret_cast<const wchar_t*>(data), dataLen / sizeof(wchar_t));
-                    const std::wstring low = toLowerW(valStr);
-                    for (const auto& g : sinkGuids) {
-                        if (low.find(g) != std::wstring::npos) {
-                            valuesToDelete.emplace_back(valName, valLen);
-                            break;
-                        }
-                    }
-                }
-            }
-            for (const auto& vn : valuesToDelete) {
-                if (RegDeleteValueW(hSub, vn.c_str()) == ERROR_SUCCESS) {
-                    ++cleaned;
-                }
-                const std::wstring pName = vn + L"_p";
-                RegDeleteValueW(hSub, pName.c_str());
-            }
+        std::wstring defVal;
+        if (queryRegDefaultString(hSub, defVal) && matchesAppKey(defVal)) {
+            cleaned += scrubSubkeyValuesMatchingGuids(hSub, sinkGuids);
         }
         RegCloseKey(hSub);
     }
@@ -348,6 +557,16 @@ bool AppRouter::isKnownVirtualSinkLocked(const std::wstring& sinkId) const {
     return false;
 }
 
+void AppRouter::mergeKnownVirtualSinks(const std::vector<std::wstring>& virtualSinkIds) {
+    if (virtualSinkIds.empty()) return;
+    std::lock_guard<std::mutex> lk(mu_);
+    for (const auto& id : virtualSinkIds) {
+        if (!id.empty() && !isKnownVirtualSinkLocked(id)) {
+            knownVirtualSinkIds_.push_back(id);
+        }
+    }
+}
+
 uint64_t AppRouter::queryProcessCreationTime(uint32_t pid) {
     HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
     if (!h) return 0;
@@ -358,6 +577,37 @@ uint64_t AppRouter::queryProcessCreationTime(uint32_t pid) {
     }
     CloseHandle(h);
     return ct;
+}
+
+std::wstring AppRouter::queryProcessAppIdentity(uint32_t pid) {
+    if (pid == 0) return {};
+    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!h) return {};
+
+    std::wstring result;
+    // 1. Prefer exact MSIX/UWP Application User Model ID (matches Windows DefaultEndpoint (Default)!)
+    using GetAumidFn = LONG(WINAPI*)(HANDLE, UINT32*, PWSTR);
+    static const GetAumidFn pGetAumid = []() -> GetAumidFn {
+        HMODULE hK32 = GetModuleHandleW(L"kernel32.dll");
+        return hK32 ? reinterpret_cast<GetAumidFn>(GetProcAddress(hK32, "GetApplicationUserModelId")) : nullptr;
+    }();
+    if (pGetAumid) {
+        UINT32 len = 256;
+        wchar_t aumid[256] = {};
+        if (pGetAumid(h, &len, aumid) == ERROR_SUCCESS && len > 1 && aumid[0] != L'\0') {
+            result.assign(aumid);
+        }
+    }
+    // 2. Fallback to NT native image path (\Device\HarddiskVolumeX\...\Spotify.exe), exact match for Win32!
+    if (result.empty()) {
+        wchar_t nativePath[512] = {};
+        DWORD len = 512;
+        if (QueryFullProcessImageNameW(h, PROCESS_NAME_NATIVE, nativePath, &len) && len > 0) {
+            result.assign(nativePath, len);
+        }
+    }
+    CloseHandle(h);
+    return result;
 }
 
 std::wstring AppRouter::getWalPath() {
@@ -391,10 +641,14 @@ std::wstring getGlobalWalPath() {
 bool AppRouter::recoverGlobalModeWalIfPresent() {
     const std::wstring path = getGlobalWalPath();
     if (!std::filesystem::exists(path)) return false;
-    std::ifstream f(path);
     std::string origIdUtf8;
-    if (f) std::getline(f, origIdUtf8);
-    f.close();
+    {
+        std::ifstream f{std::filesystem::path(path)};
+        if (f) std::getline(f, origIdUtf8);
+    }
+    while (!origIdUtf8.empty() && (origIdUtf8.back() == '\r' || origIdUtf8.back() == '\n')) {
+        origIdUtf8.pop_back();
+    }
 
     bool restored = false;
     if (!origIdUtf8.empty()) {
@@ -424,8 +678,7 @@ void AppRouter::setGlobalModeWatchdogState(bool active,
     }
     const std::wstring path = getGlobalWalPath();
     if (active && !origConsoleId.empty()) {
-        std::ofstream f(path, std::ios::trunc);
-        if (f) f << AudioDeviceManager::wideToUtf8(origConsoleId) << "\n";
+        writeTextFileAtomicWriteThrough(path, AudioDeviceManager::wideToUtf8(origConsoleId) + "\n");
     } else {
         std::error_code ec;
         std::filesystem::remove(path, ec);
@@ -444,17 +697,34 @@ bool AppRouter::routeProcessGroup(const std::vector<uint32_t>& pids, const std::
 bool AppRouter::unrouteProcessGroup(const std::vector<uint32_t>& pids, const std::wstring& exeName) {
     bool any = false;
     std::wstring resolvedExe = exeName;
-    if (resolvedExe.empty()) {
+    std::wstring resolvedAppId;
+    std::vector<std::wstring> sinksCopy;
+    {
         std::lock_guard<std::mutex> lk(mu_);
+        sinksCopy = knownVirtualSinkIds_;
         for (uint32_t pid : pids) {
             for (const auto& r : routed_) {
-                if (r.pid == pid && !r.exeName.empty()) {
-                    resolvedExe = r.exeName;
+                if (r.pid == pid) {
+                    if (resolvedExe.empty() && !r.exeName.empty()) resolvedExe = r.exeName;
+                    if (resolvedAppId.empty() && !r.appIdentity.empty()) resolvedAppId = r.appIdentity;
                     break;
                 }
             }
-            if (!resolvedExe.empty()) break;
         }
+        if (resolvedAppId.empty() && !resolvedExe.empty()) {
+            const std::wstring lowExe = toLowerW(resolvedExe);
+            for (const auto& h : routedExeHistory_) {
+                if (toLowerW(h.exeName) == lowExe && !h.appIdentity.empty()) {
+                    resolvedAppId = h.appIdentity;
+                    break;
+                }
+            }
+        }
+    }
+
+    // Scrub HKCU registry FIRST so even a sudden termination cannot leave stale keys behind!
+    if (!resolvedExe.empty() || !resolvedAppId.empty()) {
+        if (scrubRegistryRoutesForExe(resolvedExe, sinksCopy, resolvedAppId) > 0) any = true;
     }
 
     for (uint32_t pid : pids) {
@@ -462,16 +732,23 @@ bool AppRouter::unrouteProcessGroup(const std::vector<uint32_t>& pids, const std
     }
 
     if (!resolvedExe.empty()) {
-        // Also unroute ANY respawned live child PIDs (Spotify/Chrome/Electron respawn audio workers!)
-        const auto livePids = findLivePidsByExeName(resolvedExe);
-        for (uint32_t lpid : livePids) {
-            if (setPersistedEndpointRaw(lpid, nullptr)) any = true;
+        std::vector<std::wstring> sinkGuids;
+        for (const auto& s : sinksCopy) {
+            const std::wstring g = extractEndpointGuid(s);
+            if (!g.empty()) sinkGuids.push_back(g);
         }
-        // Scrub persisted registry entries for dead PIDs pointing at our virtual sinks!
-        std::vector<std::wstring> sinksCopy;
+        // Also unroute ANY respawned live child PIDs (Spotify/Chrome/Electron respawn audio workers!)
+        ComPtr<IAudioPolicyConfigFactoryVtbl> batchFactory;
+        const bool haveFactory = !s_policyFaulted.load(std::memory_order_acquire) &&
+                                 acquirePolicyFactory(batchFactory);
+        if (haveFactory) {
+            const auto livePids = findLivePidsByExeName(resolvedExe);
+            for (uint32_t lpid : livePids) {
+                if (setPersistedEndpointWithFactory(batchFactory.Get(), lpid, nullptr, &sinkGuids)) any = true;
+            }
+        }
         {
             std::lock_guard<std::mutex> lk(mu_);
-            sinksCopy = knownVirtualSinkIds_;
             const std::wstring lowExe = toLowerW(resolvedExe);
             routed_.erase(std::remove_if(routed_.begin(), routed_.end(),
                                          [&](const RoutedProcessInfo& r) { return toLowerW(r.exeName) == lowExe; }),
@@ -482,7 +759,6 @@ bool AppRouter::unrouteProcessGroup(const std::vector<uint32_t>& pids, const std
             syncWatchdogShmLocked();
             writeWalLocked();
         }
-        if (scrubRegistryRoutesForExe(resolvedExe, sinksCopy) > 0) any = true;
     }
     return any;
 }
@@ -506,9 +782,6 @@ bool AppRouter::probePolicyInterface(int32_t* outHr,
     }
 
     wchar_t probeBuf[512] = {};
-    // Read-only vtable probe on own PID. On Win11 24H2/26100, a process that has not yet opened an
-    // IAudioClient legitimately receives E_INVALIDARG (0x80070057) from audiosrv, while a process with
-    // an audio session receives S_OK or ERROR_NOT_FOUND. Any vtable shift triggers SEH fault -> degraded!
     const PolicySehResult probe = sehGetPersistedEndpoint(
         factory.Get(), GetCurrentProcessId(), eRender, eMultimedia, probeBuf, 512);
     if (outHr) *outHr = static_cast<int32_t>(probe.hr);
@@ -534,24 +807,13 @@ bool AppRouter::probePolicyInterface(int32_t* outHr,
 }
 
 bool AppRouter::initialize(const std::vector<std::wstring>& knownVirtualSinkIds) {
-    {
-        std::lock_guard<std::mutex> lk(mu_);
-        knownVirtualSinkIds_ = knownVirtualSinkIds;
-    }
+    mergeKnownVirtualSinks(knownVirtualSinkIds);
 
     // 0. Recover Windows Default Device if previous session crashed while in Global Mode!
     recoverGlobalModeWalIfPresent();
 
-    // 1. Cold Power-Loss Recovery ONLY if a stale WAL (active_routes.json) survived an unclean
-    //    crash/power-loss (never touches the user's own manual Windows Volume Mixer entries!).
-    const std::wstring walPath = getWalPath();
-    if (std::filesystem::exists(walPath)) {
-        recoverOrphanedRegistryRoutes(knownVirtualSinkIds);
-        std::error_code ec;
-        std::filesystem::remove(walPath, ec);
-    }
-
-    // 2. Verify IAudioPolicyConfigFactory COM availability + SEH read-only self-probe
+    // 1. Verify IAudioPolicyConfigFactory COM availability + SEH read-only self-probe FIRST
+    //    (must run BEFORE any live-PID COM unroute during WAL recovery!).
     std::string reason;
     const bool ready = probePolicyInterface(nullptr, nullptr, nullptr, &reason);
     factoryReady_.store(ready, std::memory_order_release);
@@ -559,6 +821,96 @@ bool AppRouter::initialize(const std::vector<std::wstring>& knownVirtualSinkIds)
     {
         std::lock_guard<std::mutex> lk(mu_);
         policyDegradedReason_ = reason;
+    }
+
+    // 2. Cold Power-Loss / Unclean-Shutdown WAL Recovery (only when active_routes.json survived!)
+    const std::wstring walPath = getWalPath();
+    if (std::filesystem::exists(walPath)) {
+        struct WalEntry {
+            std::wstring exe;
+            std::wstring appId;
+            std::wstring sink;
+        };
+        std::vector<WalEntry> walEntries;
+        std::vector<std::wstring> allRecoverySinks;
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            allRecoverySinks = knownVirtualSinkIds_;
+        }
+        auto addRecoverySink = [&](const std::wstring& s) {
+            if (s.empty()) return;
+            const std::wstring g = extractEndpointGuid(s);
+            for (const auto& existing : allRecoverySinks) {
+                if (extractEndpointGuid(existing) == g) return;
+            }
+            allRecoverySinks.push_back(s);
+        };
+
+        {
+            std::ifstream ifs{std::filesystem::path(walPath)};
+            std::string line;
+            while (std::getline(ifs, line)) {
+                const std::string exeUtf8 = jsonUnescapeField(line, "exe");
+                const std::string appIdUtf8 = jsonUnescapeField(line, "app_id");
+                const std::string sinkUtf8 = jsonUnescapeField(line, "sink");
+                if (!sinkUtf8.empty()) {
+                    const std::wstring sinkW = AudioDeviceManager::utf8ToWide(sinkUtf8);
+                    addRecoverySink(sinkW);
+                    if (!exeUtf8.empty() || !appIdUtf8.empty()) {
+                        walEntries.push_back({
+                            AudioDeviceManager::utf8ToWide(exeUtf8),
+                            AudioDeviceManager::utf8ToWide(appIdUtf8),
+                            sinkW
+                        });
+                    }
+                }
+            }
+        }
+
+        std::vector<std::wstring> exesToClearLive;
+        auto addUniqueExe = [&](const std::wstring& exe) {
+            if (exe.empty()) return;
+            const std::wstring low = toLowerW(exe);
+            for (const auto& e : exesToClearLive) {
+                if (toLowerW(e) == low) return;
+            }
+            exesToClearLive.push_back(exe);
+        };
+
+        if (!walEntries.empty()) {
+            for (const auto& we : walEntries) {
+                scrubRegistryRoutesForExe(we.exe, allRecoverySinks, we.appId);
+                addUniqueExe(we.exe);
+            }
+        } else {
+            // Corrupt / 0-byte WAL from power cut: fall back to full virtual-sink registry sweep
+            std::vector<std::wstring> matchedExes;
+            recoverOrphanedRegistryRoutes(allRecoverySinks, &matchedExes);
+            for (const auto& e : matchedExes) addUniqueExe(e);
+        }
+
+        // Also clear audiosrv's in-memory policy cache for any live PIDs (e.g. Spotify launched
+        // BEFORE SpatialStage after a crash!) ONLY if currently pinned to a virtual sink!
+        if (ready && !exesToClearLive.empty() && !allRecoverySinks.empty()) {
+            std::vector<std::wstring> sinkGuids;
+            for (const auto& s : allRecoverySinks) {
+                const std::wstring g = extractEndpointGuid(s);
+                if (!g.empty()) sinkGuids.push_back(g);
+            }
+            ComPtr<IAudioPolicyConfigFactoryVtbl> factory;
+            if (!sinkGuids.empty() && acquirePolicyFactory(factory)) {
+                for (const auto& exe : exesToClearLive) {
+                    for (uint32_t lpid : findLivePidsByExeName(exe)) {
+                        if (isPidPersistedToAnyGuid(factory.Get(), lpid, sinkGuids)) {
+                            setPersistedEndpointWithFactory(factory.Get(), lpid, nullptr, &sinkGuids);
+                        }
+                    }
+                }
+            }
+        }
+
+        std::error_code ec;
+        std::filesystem::remove(walPath, ec);
     }
 
     // 3. Create Shared Memory & Launch Out-of-Process Watchdog
@@ -586,7 +938,48 @@ bool AppRouter::initialize(const std::vector<std::wstring>& knownVirtualSinkIds)
     return ready;
 }
 
-void AppRouter::shutdown() {
+int AppRouter::scrubAllTrackedRegistryRoutesOnly() {
+    std::vector<ExeRouteRecord> targets;
+    std::vector<std::wstring> sinksCopy;
+    auto pushUniqueTarget = [&](const std::wstring& exe, const std::wstring& appId, const std::wstring& sink) {
+        if (exe.empty() && appId.empty()) return;
+        const std::wstring lowExe = toLowerW(exe);
+        const std::wstring lowId = toLowerW(appId);
+        for (const auto& t : targets) {
+            if (toLowerW(t.exeName) == lowExe && toLowerW(t.appIdentity) == lowId) return;
+        }
+        targets.push_back({exe, appId, sink});
+    };
+
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        sinksCopy = knownVirtualSinkIds_;
+        for (const auto& r : routed_) {
+            if (isKnownVirtualSinkLocked(r.targetSinkId)) {
+                pushUniqueTarget(r.exeName, r.appIdentity, r.targetSinkId);
+            }
+        }
+        for (const auto& h : routedExeHistory_) {
+            pushUniqueTarget(h.exeName, h.appIdentity, h.sinkEndpointId);
+            if (!h.sinkEndpointId.empty()) {
+                const std::wstring g = extractEndpointGuid(h.sinkEndpointId);
+                bool found = false;
+                for (const auto& s : sinksCopy) {
+                    if (extractEndpointGuid(s) == g) { found = true; break; }
+                }
+                if (!found) sinksCopy.push_back(h.sinkEndpointId);
+            }
+        }
+    }
+
+    int cleaned = 0;
+    for (const auto& t : targets) {
+        cleaned += scrubRegistryRoutesForExe(t.exeName, sinksCopy, t.appIdentity);
+    }
+    return cleaned;
+}
+
+void AppRouter::shutdown(bool markWatchdogClean) {
     // Idempotent guard: prevents ~AppRouter() after main()'s RoUninitialize() from touching COM/WAL!
     if (!initialized_.exchange(false, std::memory_order_acq_rel)) {
         return;
@@ -594,7 +987,7 @@ void AppRouter::shutdown() {
     // CRITICAL: ALWAYS pass includePersistent=true on shutdown so NO app or game
     // can EVER stay pinned to a closed virtual sink after SpatialStage exits!
     unrouteAll(true);
-    stopWatchdog(true);
+    stopWatchdog(markWatchdogClean);
 
     std::lock_guard<std::mutex> lk(mu_);
     if (shmPtr_) {
@@ -605,9 +998,18 @@ void AppRouter::shutdown() {
         CloseHandle(static_cast<HANDLE>(shmHandle_));
         shmHandle_ = nullptr;
     }
-    // Remove WAL file cleanly on graceful shutdown
-    std::error_code ec;
-    std::filesystem::remove(getWalPath(), ec);
+    if (markWatchdogClean) {
+        std::error_code ec;
+        std::filesystem::remove(getWalPath(), ec);
+    }
+}
+
+void AppRouter::pruneDeadRoutesLocked() {
+    routed_.erase(std::remove_if(routed_.begin(), routed_.end(), [](const RoutedProcessInfo& r) {
+        if (r.pid == 0) return true;
+        const uint64_t liveCt = queryProcessCreationTime(r.pid);
+        return (liveCt == 0) || (r.creationTime != 0 && liveCt != r.creationTime);
+    }), routed_.end());
 }
 
 bool AppRouter::routeProcess(uint32_t pid, const std::wstring& exeName,
@@ -627,12 +1029,17 @@ bool AppRouter::routeProcess(uint32_t pid, const std::wstring& exeName,
         return false;
     }
 
-    std::lock_guard<std::mutex> lk(mu_);
     const uint64_t ct = queryProcessCreationTime(pid);
+    const std::wstring appId = queryProcessAppIdentity(pid);
+
+    std::lock_guard<std::mutex> lk(mu_);
+    pruneDeadRoutesLocked();
+
     bool updated = false;
     for (auto& r : routed_) {
         if (r.pid == pid) {
             r.exeName = exeName;
+            if (!appId.empty()) r.appIdentity = appId;
             r.targetSinkId = sinkEndpointId;
             r.creationTime = ct;
             r.persistedGameProfile = persistAcrossExit;
@@ -645,6 +1052,7 @@ bool AppRouter::routeProcess(uint32_t pid, const std::wstring& exeName,
         info.pid = pid;
         info.creationTime = ct;
         info.exeName = exeName;
+        info.appIdentity = appId;
         info.targetSinkId = sinkEndpointId;
         info.persistedGameProfile = persistAcrossExit;
         routed_.push_back(std::move(info));
@@ -655,12 +1063,13 @@ bool AppRouter::routeProcess(uint32_t pid, const std::wstring& exeName,
         for (auto& h : routedExeHistory_) {
             if (toLowerW(h.exeName) == lowExe) {
                 h.sinkEndpointId = sinkEndpointId;
+                if (!appId.empty()) h.appIdentity = appId;
                 histFound = true;
                 break;
             }
         }
         if (!histFound) {
-            routedExeHistory_.push_back({exeName, sinkEndpointId});
+            routedExeHistory_.push_back({exeName, appId, sinkEndpointId});
         }
     }
     syncWatchdogShmLocked();
@@ -670,20 +1079,18 @@ bool AppRouter::routeProcess(uint32_t pid, const std::wstring& exeName,
 
 bool AppRouter::unrouteProcess(uint32_t pid) {
     if (pid == 0) return false;
-    const bool comAvailable = factoryReady_.load(std::memory_order_acquire) && !s_policyFaulted.load(std::memory_order_acquire);
-    const bool ok = comAvailable ? setPersistedEndpointRaw(pid, nullptr) : false;
-    if (s_policyFaulted.load(std::memory_order_acquire)) {
-        factoryReady_.store(false, std::memory_order_release);
-        policyDegraded_.store(true, std::memory_order_release);
-    }
 
     std::wstring matchedExe;
+    std::wstring matchedAppId;
+    uint64_t expectedCt = 0;
     std::vector<std::wstring> sinksCopy;
     {
         std::lock_guard<std::mutex> lk(mu_);
         for (const auto& r : routed_) {
             if (r.pid == pid) {
                 matchedExe = r.exeName;
+                matchedAppId = r.appIdentity;
+                expectedCt = r.creationTime;
                 break;
             }
         }
@@ -694,27 +1101,62 @@ bool AppRouter::unrouteProcess(uint32_t pid) {
         syncWatchdogShmLocked();
         writeWalLocked();
     }
-    if (!ok && !matchedExe.empty()) {
-        // Dead PID fallback: clear any live sibling PIDs + scrub stale virtual-sink registry entry!
-        for (uint32_t lpid : findLivePidsByExeName(matchedExe)) {
-            setPersistedEndpointRaw(lpid, nullptr);
+
+    std::vector<std::wstring> sinkGuids;
+    for (const auto& s : sinksCopy) {
+        const std::wstring g = extractEndpointGuid(s);
+        if (!g.empty()) sinkGuids.push_back(g);
+    }
+
+    bool ok = false;
+    const uint64_t liveCt = queryProcessCreationTime(pid);
+    const bool pidStillMatches = (liveCt != 0) && (expectedCt == 0 || liveCt == expectedCt);
+    const bool comAvailable = factoryReady_.load(std::memory_order_acquire) &&
+                              !s_policyFaulted.load(std::memory_order_acquire);
+    if (pidStillMatches && comAvailable) {
+        ComPtr<IAudioPolicyConfigFactoryVtbl> factory;
+        if (acquirePolicyFactory(factory)) {
+            ok = setPersistedEndpointWithFactory(factory.Get(), pid, nullptr, &sinkGuids);
         }
-        scrubRegistryRoutesForExe(matchedExe, sinksCopy);
+        if (s_policyFaulted.load(std::memory_order_acquire)) {
+            factoryReady_.store(false, std::memory_order_release);
+            policyDegraded_.store(true, std::memory_order_release);
+        }
+    }
+
+    if (!ok && (!matchedExe.empty() || !matchedAppId.empty())) {
+        scrubRegistryRoutesForExe(matchedExe, sinksCopy, matchedAppId);
+        if (!matchedExe.empty() && factoryReady_.load(std::memory_order_acquire) &&
+            !s_policyFaulted.load(std::memory_order_acquire)) {
+            ComPtr<IAudioPolicyConfigFactoryVtbl> factory;
+            if (acquirePolicyFactory(factory)) {
+                for (uint32_t lpid : findLivePidsByExeName(matchedExe)) {
+                    setPersistedEndpointWithFactory(factory.Get(), lpid, nullptr, &sinkGuids);
+                }
+            }
+        }
     }
     return ok;
 }
 
 void AppRouter::unrouteAll(bool includePersistent) {
-    std::vector<uint32_t> toRestore;
-    std::vector<std::wstring> exesToScrub;
+    struct PidRestore {
+        uint32_t pid = 0;
+        uint64_t creationTime = 0;
+    };
+    std::vector<PidRestore> toRestore;
+    std::vector<ExeRouteRecord> exesToScrub;
     std::vector<std::wstring> sinksCopy;
-    auto pushUniqueExe = [&](const std::wstring& exe) {
-        if (exe.empty()) return;
-        const std::wstring low = toLowerW(exe);
-        for (const auto& existing : exesToScrub) {
-            if (toLowerW(existing) == low) return;
+    auto pushUniqueExe = [&](const std::wstring& exe, const std::wstring& appId, const std::wstring& sink) {
+        if (exe.empty() && appId.empty()) return;
+        const std::wstring lowExe = toLowerW(exe);
+        for (auto& existing : exesToScrub) {
+            if (toLowerW(existing.exeName) == lowExe) {
+                if (existing.appIdentity.empty() && !appId.empty()) existing.appIdentity = appId;
+                return;
+            }
         }
-        exesToScrub.push_back(exe);
+        exesToScrub.push_back({exe, appId, sink});
     };
 
     {
@@ -722,35 +1164,57 @@ void AppRouter::unrouteAll(bool includePersistent) {
         sinksCopy = knownVirtualSinkIds_;
         for (const auto& r : routed_) {
             if (includePersistent || !r.persistedGameProfile) {
-                toRestore.push_back(r.pid);
+                toRestore.push_back({r.pid, r.creationTime});
                 if (isKnownVirtualSinkLocked(r.targetSinkId)) {
-                    pushUniqueExe(r.exeName);
+                    pushUniqueExe(r.exeName, r.appIdentity, r.targetSinkId);
                 }
             }
         }
         if (includePersistent) {
             for (const auto& h : routedExeHistory_) {
-                pushUniqueExe(h.exeName);
+                pushUniqueExe(h.exeName, h.appIdentity, h.sinkEndpointId);
+                if (!h.sinkEndpointId.empty()) {
+                    const std::wstring g = extractEndpointGuid(h.sinkEndpointId);
+                    bool found = false;
+                    for (const auto& s : sinksCopy) {
+                        if (extractEndpointGuid(s) == g) { found = true; break; }
+                    }
+                    if (!found) sinksCopy.push_back(h.sinkEndpointId);
+                }
             }
         }
     }
 
+    // Step 1 (< 1 ms, ZERO COM): Scrub HKCU registry FIRST so even an abrupt OS kill mid-COM
+    // leaves zero stale DefaultEndpoint entries across reboot!
+    for (const auto& rec : exesToScrub) {
+        scrubRegistryRoutesForExe(rec.exeName, sinksCopy, rec.appIdentity);
+    }
+
+    // Step 2 (COM): Clear audiosrv in-memory persisted endpoints on verified live PIDs + siblings!
     if (!toRestore.empty() || !exesToScrub.empty()) {
+        std::vector<std::wstring> sinkGuids;
+        for (const auto& s : sinksCopy) {
+            const std::wstring g = extractEndpointGuid(s);
+            if (!g.empty()) sinkGuids.push_back(g);
+        }
+
         ComPtr<IAudioPolicyConfigFactoryVtbl> batchFactory;
         const bool haveFactory = !s_policyFaulted.load(std::memory_order_acquire) &&
                                  acquirePolicyFactory(batchFactory);
-        for (uint32_t pid : toRestore) {
-            if (haveFactory) setPersistedEndpointWithFactory(batchFactory.Get(), pid, nullptr);
-        }
-        for (const auto& exe : exesToScrub) {
-            // Live sibling/respawned PIDs (e.g. Spotify/Chrome audio subprocesses)
-            if (haveFactory) {
-                for (uint32_t lpid : findLivePidsByExeName(exe)) {
-                    setPersistedEndpointWithFactory(batchFactory.Get(), lpid, nullptr);
+        if (haveFactory) {
+            for (const auto& item : toRestore) {
+                if (item.pid == 0) continue;
+                const uint64_t liveCt = queryProcessCreationTime(item.pid);
+                if (liveCt == 0 || (item.creationTime != 0 && liveCt != item.creationTime)) continue;
+                setPersistedEndpointWithFactory(batchFactory.Get(), item.pid, nullptr, &sinkGuids);
+            }
+            for (const auto& rec : exesToScrub) {
+                if (rec.exeName.empty()) continue;
+                for (uint32_t lpid : findLivePidsByExeName(rec.exeName)) {
+                    setPersistedEndpointWithFactory(batchFactory.Get(), lpid, nullptr, &sinkGuids);
                 }
             }
-            // Dead-PID registry cleanup (e.g. Spotify closed before SpatialStage exited!)
-            scrubRegistryRoutesForExe(exe, sinksCopy);
         }
     }
 
@@ -800,13 +1264,19 @@ bool AppRouter::PolicyScope::isProcessRoutedTo(uint32_t pid, const std::wstring&
         s_policyFaulted.load(std::memory_order_acquire)) {
         return false;
     }
-    std::wstring current;
-    if (!getPersistedEndpointWithFactory(static_cast<IAudioPolicyConfigFactoryVtbl*>(factory_), pid, current) ||
-        current.empty()) {
-        return false;
-    }
     const std::wstring targetGuid = extractEndpointGuid(sinkEndpointId);
-    return toLowerW(current).find(targetGuid) != std::wstring::npos;
+    if (targetGuid.empty()) return false;
+    auto* f = static_cast<IAudioPolicyConfigFactoryVtbl*>(factory_);
+    std::wstring current;
+    if (getPersistedEndpointRoleWithFactory(f, pid, eMultimedia, current) && !current.empty() &&
+        toLowerW(current).find(targetGuid) != std::wstring::npos) {
+        return true;
+    }
+    if (getPersistedEndpointRoleWithFactory(f, pid, eConsole, current) && !current.empty() &&
+        toLowerW(current).find(targetGuid) != std::wstring::npos) {
+        return true;
+    }
+    return false;
 }
 
 bool AppRouter::isProcessRoutedTo(uint32_t pid, const std::wstring& sinkEndpointId) const {
@@ -830,13 +1300,14 @@ void AppRouter::syncWatchdogShmLocked() {
         dst.pid = r.pid;
         dst.active = 1;
         dst.creationTimeFileTime = r.creationTime;
-        wcsncpy_s(dst.exeName, 64, r.exeName.c_str(), _TRUNCATE);
+        wcsncpy_s(dst.exeName, 128, r.exeName.c_str(), _TRUNCATE);
+        wcsncpy_s(dst.appIdentity, 260, r.appIdentity.c_str(), _TRUNCATE);
         const std::wstring guid = isKnownVirtualSinkLocked(r.targetSinkId)
                                       ? extractEndpointGuid(r.targetSinkId)
                                       : L"";
         wcsncpy_s(dst.sinkGuid, 48, guid.c_str(), _TRUNCATE);
     }
-    // Also record any exe from routedExeHistory_ not already represented with a sinkGuid
+    // Also record every exe from routedExeHistory_ not already represented with a sinkGuid
     // so even if Spotify exited BEFORE SpatialStage crashed, the watchdog still scrubs its registry key!
     for (const auto& h : routedExeHistory_) {
         if (count >= kMaxWatchdogRoutes) break;
@@ -853,26 +1324,46 @@ void AppRouter::syncWatchdogShmLocked() {
         dst.pid = 0;
         dst.active = 1;
         dst.creationTimeFileTime = 0;
-        wcsncpy_s(dst.exeName, 64, h.exeName.c_str(), _TRUNCATE);
+        wcsncpy_s(dst.exeName, 128, h.exeName.c_str(), _TRUNCATE);
+        wcsncpy_s(dst.appIdentity, 260, h.appIdentity.c_str(), _TRUNCATE);
         const std::wstring guid = extractEndpointGuid(h.sinkEndpointId);
         wcsncpy_s(dst.sinkGuid, 48, guid.c_str(), _TRUNCATE);
+    }
+    for (uint32_t i = count; i < kMaxWatchdogRoutes; ++i) {
+        layout->routes[i].active = 0;
     }
     layout->routeCount = count;
     InterlockedIncrement(&layout->seqLock); // Even = consistent
 }
 
 void AppRouter::writeWalLocked() {
-    std::ofstream f(getWalPath(), std::ios::trunc);
-    if (!f) return;
-    f << "{\n  \"parent_pid\": " << GetCurrentProcessId() << ",\n  \"routes\": [\n";
+    const std::wstring walPath = getWalPath();
+    if (routed_.empty() && routedExeHistory_.empty()) {
+        std::error_code ec;
+        std::filesystem::remove(walPath, ec);
+        return;
+    }
+
+    std::ostringstream oss;
+    oss << "{\n  \"parent_pid\": " << GetCurrentProcessId() << ",\n  \"routes\": [\n";
     for (size_t i = 0; i < routed_.size(); ++i) {
         const auto& r = routed_[i];
-        f << "    {\"pid\": " << r.pid
-          << ", \"exe\": \"" << AudioDeviceManager::wideToUtf8(r.exeName) << "\""
-          << ", \"sink\": \"" << AudioDeviceManager::wideToUtf8(r.targetSinkId) << "\"}"
-          << (i + 1 < routed_.size() ? "," : "") << "\n";
+        oss << "    {\"pid\": " << r.pid
+            << ", \"exe\": \"" << jsonEscapeUtf8(AudioDeviceManager::wideToUtf8(r.exeName)) << "\""
+            << ", \"app_id\": \"" << jsonEscapeUtf8(AudioDeviceManager::wideToUtf8(r.appIdentity)) << "\""
+            << ", \"sink\": \"" << jsonEscapeUtf8(AudioDeviceManager::wideToUtf8(r.targetSinkId)) << "\"}"
+            << (i + 1 < routed_.size() ? "," : "") << "\n";
     }
-    f << "  ]\n}\n";
+    oss << "  ],\n  \"exe_history\": [\n";
+    for (size_t i = 0; i < routedExeHistory_.size(); ++i) {
+        const auto& h = routedExeHistory_[i];
+        oss << "    {\"exe\": \"" << jsonEscapeUtf8(AudioDeviceManager::wideToUtf8(h.exeName)) << "\""
+            << ", \"app_id\": \"" << jsonEscapeUtf8(AudioDeviceManager::wideToUtf8(h.appIdentity)) << "\""
+            << ", \"sink\": \"" << jsonEscapeUtf8(AudioDeviceManager::wideToUtf8(h.sinkEndpointId)) << "\"}"
+            << (i + 1 < routedExeHistory_.size() ? "," : "") << "\n";
+    }
+    oss << "  ]\n}\n";
+    writeTextFileAtomicWriteThrough(walPath, oss.str());
 }
 
 void AppRouter::launchWatchdog() {
@@ -889,8 +1380,9 @@ void AppRouter::launchWatchdog() {
     std::vector<wchar_t> cmdBuf(cmd.begin(), cmd.end());
     cmdBuf.push_back(L'\0');
 
+    // GUI subsystem binary: pass 0 (never mutually-exclusive CREATE_NO_WINDOW | DETACHED_PROCESS!)
     if (CreateProcessW(wdPath.c_str(), cmdBuf.data(), nullptr, nullptr, FALSE,
-                       CREATE_NO_WINDOW | DETACHED_PROCESS, nullptr, nullptr, &si, &pi)) {
+                       0, nullptr, nullptr, &si, &pi)) {
         CloseHandle(pi.hThread);
         watchdogProcess_ = pi.hProcess;
     }
@@ -902,7 +1394,6 @@ void AppRouter::stopWatchdog(bool cleanExit) {
         InterlockedExchange(&layout->cleanShutdown, 1);
     }
     if (watchdogProcess_) {
-        // Watchdog stays alive until parent exits (or we terminate it cleanly on graceful shutdown)
         if (cleanExit) {
             TerminateProcess(static_cast<HANDLE>(watchdogProcess_), 0);
         }

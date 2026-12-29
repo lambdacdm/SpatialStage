@@ -859,40 +859,9 @@ void SpatialStageApp::drawHpCalEqPlot(float width, float height) {
         dl->AddLine(ImVec2(p0.x, midY), ImVec2(p1.x, midY), IM_COL32(120, 134, 158, 120), dp(1.8f));
     }
 
-    // Top-right in-plot status badge (cached transparent equal-loudness!)
-    ImGui::PushFont(fonts_.regular, typo::kCaptionTight);
-    if (isHt && p.hpCalEqEnabled) {
-        const char* htMsg = "家庭影院模式 · 已自动旁路";
-        const float pw = ImGui::CalcTextSize(htMsg).x + dp(22.0f);
-        DrawStatusPill(dl, ImVec2(p1.x - pw - dp(8.0f), p0.y + dp(6.0f)), htMsg, kColAmber, dpiScale_);
-    } else if (bypassedByMaster && hpBound) {
-        const char* offMsg = "均衡器已关闭 · 耳机原声";
-        const float pw = ImGui::CalcTextSize(offMsg).x + dp(22.0f);
-        DrawStatusPill(dl, ImVec2(p1.x - pw - dp(8.0f), p0.y + dp(6.0f)), offMsg, kColTextMuted, dpiScale_);
-    } else if (pausedBySpatial) {
-        const char* pMsg = "原声模式 · 耳机优化已暂停";
-        const float pw = ImGui::CalcTextSize(pMsg).x + dp(22.0f);
-        DrawStatusPill(dl, ImVec2(p1.x - pw - dp(8.0f), p0.y + dp(6.0f)), pMsg, kColAmber, dpiScale_);
-    } else if (activelyRunning) {
-        float autoLoudDb = 0.0f, totalPreDb = 0.0f;
-        getCachedHpCalPreampBreakdown(fs, autoLoudDb, totalPreDb);
-        if (std::abs(autoLoudDb) < 0.05f) autoLoudDb = 0.0f;
-        char pBuf[64];
-        std::snprintf(pBuf, sizeof(pBuf), p.flavorEqEnabled ? "耳机等响 %+.1f dB（已与主画布联合）"
-                                                            : "自动等响 %+.1f dB", autoLoudDb);
-        const float pw = ImGui::CalcTextSize(pBuf).x + dp(22.0f);
-        DrawStatusPill(dl, ImVec2(p1.x - pw - dp(8.0f), p0.y + dp(6.0f)), pBuf, kColCyan, dpiScale_);
-    } else if (hpBound) {
-        const char* offMsg = "已关闭 · 耳机原声";
-        const float pw = ImGui::CalcTextSize(offMsg).x + dp(22.0f);
-        DrawStatusPill(dl, ImVec2(p1.x - pw - dp(8.0f), p0.y + dp(6.0f)), offMsg, kColTextMuted, dpiScale_);
-    } else {
-        const char* noneMsg = "未选择耳机 · 保留出厂原声";
-        const float pw = ImGui::CalcTextSize(noneMsg).x + dp(22.0f);
-        DrawStatusPill(dl, ImVec2(p1.x - pw - dp(8.0f), p0.y + dp(6.0f)), noneMsg, kColTextMuted, dpiScale_);
-    }
-    // Zero-layout-shift translucent overlay pill for genuine error/warning/network messages
+    // Zero-layout-shift translucent overlay pill ONLY for genuine error/warning/network toasts
     if (hpUi_.toastTimerSec > 0.0f && !hpUi_.toastText.empty()) {
+        ImGui::PushFont(fonts_.regular, typo::kCaptionTight);
         const float fadeT = std::clamp(hpUi_.toastTimerSec / 0.45f, 0.0f, 1.0f);
         const float maxToastW = std::max(dp(120.0f), width * 0.58f);
         const std::string tDisp = TruncateUtf8ToWidth(hpUi_.toastText, maxToastW - dp(20.0f));
@@ -908,8 +877,8 @@ void SpatialStageApp::drawHpCalEqPlot(float width, float height) {
         dl->AddRectFilled(tp0, tp1, IM_COL32(10, 16, 28, bgA), dp(6.0f));
         dl->AddRect(tp0, tp1, (baseCol & 0x00FFFFFFu) | (bdA << 24), dp(6.0f), 0, 1.1f);
         dl->AddText(ImVec2(tp0.x + dp(9.0f), tp0.y + dp(3.5f)), (baseCol & 0x00FFFFFFu) | (txA << 24), tDisp.c_str());
+        ImGui::PopFont();
     }
-    ImGui::PopFont();
 }
 
 // =============================================================================

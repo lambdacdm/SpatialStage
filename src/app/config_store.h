@@ -71,6 +71,7 @@ struct SceneProfile {
 
     // v1.3 Orthogonal Stage-B Scene Flavor / Manual Pro-Q EQ (remembered per scene; NEVER clobbers Headphone AutoEq!)
     bool eqMasterBypass = false;
+    bool eqAutoLoudnessEnabled = true;
     bool flavorEqEnabled = false;
     EqPresetId flavorPresetId = EqPresetId::None;
     bool flavorManualModified = false;
@@ -78,6 +79,7 @@ struct SceneProfile {
     int activeCustomEqSlot = -1; // -1 = none, 0..2 = UserEqSlot 1..3
     int flavorPeqCount = 0;
     float flavorUserPreampDb = 0.0f;
+    float savedManualPreampDb = 0.0f; // Last manual Preamp value restored when user clicks "取消等响补偿"
     std::array<PeqBandSpec, kMaxCustomPeqBands> flavorPeq{};
 };
 

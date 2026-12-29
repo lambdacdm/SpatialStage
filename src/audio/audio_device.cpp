@@ -281,12 +281,55 @@ std::vector<AudioEndpointInfo> AudioDeviceManager::enumerateRenderEndpoints() {
     return list;
 }
 
+std::vector<std::wstring> AudioDeviceManager::enumerateAllVirtualSinkIds() {
+    std::vector<std::wstring> ids;
+    ComPtr<IMMDeviceEnumerator> enumerator;
+    if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
+                                IID_PPV_ARGS(&enumerator)))) {
+        return ids;
+    }
+
+    ComPtr<IMMDeviceCollection> col;
+    constexpr DWORD kStates = DEVICE_STATE_ACTIVE | DEVICE_STATE_DISABLED | DEVICE_STATE_UNPLUGGED;
+    if (FAILED(enumerator->EnumAudioEndpoints(eRender, kStates, &col))) {
+        return ids;
+    }
+
+    UINT count = 0;
+    col->GetCount(&count);
+    for (UINT i = 0; i < count; ++i) {
+        ComPtr<IMMDevice> dev;
+        if (FAILED(col->Item(i, &dev))) continue;
+
+        std::wstring friendly;
+        ComPtr<IPropertyStore> store;
+        if (SUCCEEDED(dev->OpenPropertyStore(STGM_READ, &store))) {
+            PROPVARIANT pv;
+            PropVariantInit(&pv);
+            if (SUCCEEDED(store->GetValue(PKEY_Device_FriendlyName, &pv)) && pv.vt == VT_LPWSTR && pv.pwszVal) {
+                friendly = pv.pwszVal;
+            }
+            PropVariantClear(&pv);
+        }
+        if (!isVirtualAudioName(friendly)) continue;
+
+        LPWSTR idRaw = nullptr;
+        if (SUCCEEDED(dev->GetId(&idRaw)) && idRaw) {
+            ids.emplace_back(idRaw);
+            CoTaskMemFree(idRaw);
+        }
+    }
+    return ids;
+}
+
 bool AudioDeviceManager::probeVirtualSinkLoopback(const std::wstring& endpointId,
                                                   bool* outPassesAudio,
-                                                  bool* outIsPostVolume) {
+                                                  bool* outIsPostVolume,
+                                                  const std::atomic<bool>* cancelFlag) {
     if (outPassesAudio) *outPassesAudio = false;
     if (outIsPostVolume) *outIsPostVolume = false;
     if (endpointId.empty()) return false;
+    if (cancelFlag && cancelFlag->load(std::memory_order_acquire)) return false;
 
     ComPtr<IMMDeviceEnumerator> enumerator;
     ComPtr<IMMDevice> dev;
@@ -377,9 +420,13 @@ bool AudioDeviceManager::probeVirtualSinkLoopback(const std::wstring& endpointId
         renClient->Start();
         capClient->Start();
 
+        auto isCancelled = [&]() noexcept {
+            return cancelFlag && cancelFlag->load(std::memory_order_acquire);
+        };
+
         auto runSlice = [&](int maxMs, float& maxAbs, bool earlyExitOnSignal, ULONGLONG* outFirstMs) {
             const ULONGLONG t0 = GetTickCount64();
-            while (true) {
+            while (!isCancelled()) {
                 const ULONGLONG el = GetTickCount64() - t0;
                 if (el >= static_cast<ULONGLONG>(maxMs)) break;
 
@@ -408,6 +455,7 @@ bool AudioDeviceManager::probeVirtualSinkLoopback(const std::wstring& endpointId
                     }
                 }
                 if (earlyExitOnSignal && maxAbs > 0.0005f) break;
+                if (isCancelled()) break;
 
                 if (hTimer) {
                     SetWaitableTimer(hTimer, &due2ms, 0, nullptr, nullptr, FALSE);
@@ -423,15 +471,15 @@ bool AudioDeviceManager::probeVirtualSinkLoopback(const std::wstring& endpointId
         // margin while early-exiting immediately (~90-110 ms) on healthy sinks!
         runSlice(260, maxAbsAt100, true, &firstNonZeroMs);
 
-        // Pass 2 (only if requested & audio passed): check pre-volume vs post-volume at 50%.
+        // Pass 2 (only if requested & audio passed & not cancelled): check pre-volume vs post-volume at 50%.
         // Drain measured pipe latency + 45 ms so old 100%-volume buffered audio flushes cleanly.
-        if (outIsPostVolume && maxAbsAt100 > 0.0005f && haveVol) {
+        if (!isCancelled() && outIsPostVolume && maxAbsAt100 > 0.0005f && haveVol) {
             epVol->SetMasterVolumeLevelScalar(0.5f, &kVolMirrorEventContext);
             const int drainMs = std::clamp(static_cast<int>(firstNonZeroMs) + 45, 70, 200);
             float dummy = 0.0f;
             runSlice(drainMs, dummy, false, nullptr);
-            runSlice(65, maxAbsAt50, false, nullptr);
-            *outIsPostVolume = (maxAbsAt50 < maxAbsAt100 * 0.75f);
+            if (!isCancelled()) runSlice(65, maxAbsAt50, false, nullptr);
+            if (!isCancelled()) *outIsPostVolume = (maxAbsAt50 < maxAbsAt100 * 0.75f);
         }
 
         capClient->Stop();
@@ -444,12 +492,18 @@ bool AudioDeviceManager::probeVirtualSinkLoopback(const std::wstring& endpointId
         epVol->SetMute(origMute, &kVolMirrorEventContext);
     }
 
+    if (cancelFlag && cancelFlag->load(std::memory_order_acquire)) {
+        return false;
+    }
+
     const bool passed = (maxAbsAt100 > 0.0005f);
     if (outPassesAudio) *outPassesAudio = passed;
     return true;
 }
 
-std::wstring AudioDeviceManager::chooseBestVirtualSink(std::vector<AudioEndpointInfo>& endpoints) {
+std::wstring AudioDeviceManager::chooseBestVirtualSink(std::vector<AudioEndpointInfo>& endpoints,
+                                                       const std::atomic<bool>* cancelFlag) {
+    if (cancelFlag && cancelFlag->load(std::memory_order_acquire)) return {};
     const bool vmRunning = isTrueVoicemeeterRunning();
     const bool vbmRunning = isProcessRunning(L"VBMatrix.exe");
 
@@ -478,12 +532,15 @@ std::wstring AudioDeviceManager::chooseBestVirtualSink(std::vector<AudioEndpoint
 
     std::wstring fallbackId;
     for (const auto& c : cands) {
+        if (cancelFlag && cancelFlag->load(std::memory_order_acquire)) return {};
         auto& ep = endpoints[c.idx];
         if (fallbackId.empty()) fallbackId = ep.id;
         if (!ep.loopbackProbed) {
             bool passes = false;
             bool postVol = false;
-            probeVirtualSinkLoopback(ep.id, &passes, &postVol);
+            if (!probeVirtualSinkLoopback(ep.id, &passes, &postVol, cancelFlag)) {
+                if (cancelFlag && cancelFlag->load(std::memory_order_acquire)) return {};
+            }
             ep.loopbackProbed = true;
             ep.loopbackVerified = passes;
             ep.loopbackIsPostVolume = postVol;

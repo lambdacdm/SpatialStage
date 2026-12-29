@@ -1075,10 +1075,10 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
     // Adaptive vertical breathing room (`air` in [0..1]): stays 0-scrollbar tight at 1020x670 & 1320x840@125%,
     // and opens up generously to match the left Radar Dome height at 1320x840@100%+!
     const float air = std::clamp((rightAvailH - dp(410.0f)) / dp(135.0f), 0.0f, 1.0f);
-    const float secGap = dp(7.0f + 19.0f * air);
+    const float secGap = dp(8.0f + 26.0f * air);
     const float peerHeadingSize = (compact || narrow) ? typo::kBrandTitle : typo::kHeroTitle;
     const char* masterTitle = isHt ? "家庭影院环绕" : "环绕声虚拟";
-    const float masterRowY = colPadTop + dp(4.0f * air);
+    const float masterRowY = colPadTop + dp(14.0f * air);
     ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, peerHeadingSize);
     const float masterTitleH = ImGui::GetTextLineHeight();
     const float masterTitleW = ImGui::CalcTextSize(masterTitle).x;
@@ -1173,7 +1173,7 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
     const float cardInPad = compact ? dp(12.0f) : dp(15.0f);
     const float grpPadY = compact ? dp(8.0f) : dp(12.0f);
     const float segBtnH = compact ? dp(30.0f) : dp(36.0f);
-    const float grpStartY = subY + subH + dp(4.0f + 5.0f * air);
+    const float grpStartY = subY + subH + dp(4.0f + 10.0f * air);
     const ImVec2 grpScrP0 = ImVec2(ImGui::GetWindowPos().x + colPadX, ImGui::GetWindowPos().y + grpStartY);
 
     // Shared helper: Virtual Soundstage selector (takes explicit padX/innerW so collapsed & expanded drawer share exact layout!)
@@ -1743,48 +1743,8 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
                        enabled ? (isGreen ? kColGreen : IM_COL32(38, 216, 246, 175)) : IM_COL32(110, 124, 148, 80), 1.5f);
     rdl->ChannelsMerge();
 
-    // ---- ROW 2: VOLUME LEVELER BAR (IMMEDIATELY AFTER SURROUND -> MATCHES EXACT DSP SIGNAL CHAIN!) ----
-    const float lvY = grpStartY + actualGrpH + secGap;
-    float lvRowH = togH;
-    {
-        bool lvOn = (config_.params.levelerStrength != LevelerStrength::Off);
-        ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, peerHeadingSize);
-        const float lvTitleH = ImGui::GetTextLineHeight();
-        const float lvLblW = ImGui::CalcTextSize("音量调节器").x;
-        lvRowH = std::max(lvTitleH, togH);
-        ImGui::SetCursorPos(ImVec2(colPadX, lvY + (lvRowH - lvTitleH) * 0.5f));
-        ImGui::TextColored(isHt ? ImVec4(0.50f, 0.56f, 0.66f, 1.0f) : ImVec4(0.95f, 0.97f, 1.0f, 1.0f), "音量调节器");
-        ImGui::PopFont();
-
-        ImGui::SetCursorPos(ImVec2(colPadX + lvLblW + dp(12.0f), lvY + (lvRowH - togH) * 0.5f));
-        ImGui::PushFont(fonts_.regular, typo::kControl);
-        const float lvTogW = CalcDolbyToggleWidth("开", "关", dpiScale_);
-        if (isHt) ImGui::BeginDisabled();
-        if (DolbyToggle("##quick_lv", &lvOn, "开", "关", dpiScale_)) {
-            config_.params.levelerStrength = lvOn ? LevelerStrength::Medium : LevelerStrength::Off;
-            changed = true;
-        }
-        if (isHt) ImGui::EndDisabled();
-        ImGui::PopFont();
-
-        // Inline right-aligned description (NO hover tooltip — clean visual twin to Surround row!)
-        const float lvLeftEnd = colPadX + lvLblW + dp(12.0f) + lvTogW + dp(10.0f);
-        const float lvMaxDescW = std::max(0.0f, (colPadX + rw) - lvLeftEnd);
-        ImGui::PushFont(fonts_.regular, typo::kCaption);
-        const std::string lvDesc = TruncateUtf8ToWidth(
-            isHt ? "家庭影院模式下自动直通" : "自动平滑视频/音乐响度落差", lvMaxDescW);
-        const float lvDescW = ImGui::CalcTextSize(lvDesc.c_str()).x;
-        const float lvDescH = ImGui::GetTextLineHeight();
-        if (lvDescW > 0.0f) {
-            ImGui::SetCursorPos(ImVec2(colPadX + rw - lvDescW, lvY + (lvRowH - lvDescH) * 0.5f));
-            ImGui::TextColored(lvOn && !isHt ? ImVec4(0.68f, 0.80f, 0.92f, 0.95f) : ImVec4(0.56f, 0.64f, 0.76f, 0.88f),
-                               "%s", lvDesc.c_str());
-        }
-        ImGui::PopFont();
-    }
-
-    // ---- ROW 3: INDEPENDENT EQ SECTION (4 DOLBY TILES + FULL-WIDTH HEADPHONE BAR DIRECTLY BELOW!) ----
-    const float eqCardY = lvY + lvRowH + secGap;
+    // ---- ROW 2: INDEPENDENT EQ SECTION (4 DOLBY TILES + FULL-WIDTH HEADPHONE BAR DIRECTLY BELOW!) ----
+    const float eqCardY = grpStartY + actualGrpH + secGap;
     ImGui::SetCursorPos(ImVec2(colPadX, eqCardY));
     renderSceneEqPresetBlock(curSlot, isGreen, rw, compact, peerHeadingSize);
     float afterEqSectionY = ImGui::GetCursorPosY();
@@ -1798,7 +1758,7 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
         bool hpHasDetail = false;
         (void)calcSoundstageHeadphoneClusterWidth(rw, hpBtnH, hpVisible, hpLabel, hpState, hpHasDetail);
         if (hpVisible) {
-            const float hpRowY = afterEqSectionY + dp(6.0f + 4.0f * air);
+            const float hpRowY = afterEqSectionY + dp(6.0f + 6.0f * air);
             const float detailExtra = dp(6.0f) + hpBtnH;
             const float fullPillW = std::max(dp(180.0f), rw - detailExtra);
             renderSoundstageHeadphoneQuickBar(colPadX, hpRowY, fullPillW, hpBtnH);
@@ -1806,8 +1766,8 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
         }
     }
 
-    // ---- ROW 4: STANDALONE HEARING CALIBRATION ROW (听觉校准 [○ 关] + inline description, maps 1:1 to top-bar 「听觉」!) ----
-    const float phRowY = afterEqSectionY + secGap;
+    // ---- ROW 3 (MERGED BOTTOM ROW): FLUSH-LEFT 音量调节器 + FLUSH-RIGHT 听觉校准 (CONCISE HOVER TOOLTIPS!) ----
+    const float botRowY = afterEqSectionY + secGap;
     {
         bool hasPersonalCurve = config_.hearingProfile.hasMeasurement ||
                                 (std::abs(config_.params.personalBalanceDb) >= 0.05f);
@@ -1822,47 +1782,81 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
         }
 
         ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, peerHeadingSize);
-        const float phTitleH = ImGui::GetTextLineHeight();
+        const float rowTitleH = ImGui::GetTextLineHeight();
+        const float lvLblW = ImGui::CalcTextSize("音量调节器").x;
         const float phLblW = ImGui::CalcTextSize("听觉校准").x;
-        const float phRowH = std::max(phTitleH, togH);
-        ImGui::SetCursorPos(ImVec2(colPadX, phRowY + (phRowH - phTitleH) * 0.5f));
-        ImGui::TextColored(isHt ? ImVec4(0.50f, 0.56f, 0.66f, 1.0f) : ImVec4(0.95f, 0.97f, 1.0f, 1.0f), "听觉校准");
         ImGui::PopFont();
 
-        bool phOn = config_.params.personalHearingEnabled && !config_.params.personalHearingAbBypass;
-        ImGui::SetCursorPos(ImVec2(colPadX + phLblW + dp(12.0f), phRowY + (phRowH - togH) * 0.5f));
         ImGui::PushFont(fonts_.regular, typo::kControl);
-        const float phTogW = CalcDolbyToggleWidth("开", "关", dpiScale_);
-        if (isHt) ImGui::BeginDisabled();
-        if (DolbyToggle("##quick_ph", &phOn, "开", "关", dpiScale_)) {
-            if (phOn && !hasPersonalCurve) {
-                navigateToPage(AppPage::Hearing);
-                setEarToast("尚未创建个人听觉曲线，请先开始听音校准或拖动曲线节点", kColCyan);
-            } else {
-                config_.params.personalHearingEnabled = phOn;
-                config_.params.personalHearingAbBypass = false;
-                ++config_.params.personalHearingEpoch;
-                pushParamsAndSave(true);
-            }
-        }
-        if (isHt) ImGui::EndDisabled();
+        const float togW = CalcDolbyToggleWidth("开", "关", dpiScale_);
         ImGui::PopFont();
 
-        // Inline right-aligned description (consistent with 环绕声虚拟 & 音量调节器, zero hover clutter!)
-        const float phLeftEnd = colPadX + phLblW + dp(12.0f) + phTogW + dp(10.0f);
-        const float phMaxDescW = std::max(0.0f, (colPadX + rw) - phLeftEnd);
-        ImGui::PushFont(fonts_.regular, typo::kCaption);
-        const char* rawPhDesc = isHt ? "家庭影院模式下自动旁通"
-                              : (hasPersonalCurve ? "个人左右耳听感平衡补偿" : "点击开启前往「听觉」完成 1 分钟测试");
-        const std::string phDesc = TruncateUtf8ToWidth(rawPhDesc, phMaxDescW);
-        const float phDescW = ImGui::CalcTextSize(phDesc.c_str()).x;
-        const float phDescH = ImGui::GetTextLineHeight();
-        if (phDescW > 0.0f) {
-            ImGui::SetCursorPos(ImVec2(colPadX + rw - phDescW, phRowY + (phRowH - phDescH) * 0.5f));
-            ImGui::TextColored(phOn && !isHt ? ImVec4(0.68f, 0.80f, 0.92f, 0.95f) : ImVec4(0.56f, 0.64f, 0.76f, 0.88f),
-                               "%s", phDesc.c_str());
+        const float botRowH = std::max(rowTitleH, togH);
+        const float grpGap = dp(12.0f);
+        const float lvGroupW = lvLblW + grpGap + togW;
+        // Split width evenly in half (aligning 听觉校准 with the 3rd EQ tile's left edge!)
+        const float rightHalfX = colPadX + std::floor((rw + dp(7.0f)) * 0.5f);
+        const float phGroupX = std::max(colPadX + lvGroupW + dp(16.0f), rightHalfX);
+
+        // Left group: 音量调节器 [开/关]
+        ImGui::SetCursorPos(ImVec2(colPadX, botRowY));
+        ImGui::BeginGroup();
+        {
+            ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, peerHeadingSize);
+            ImGui::SetCursorPos(ImVec2(colPadX, botRowY + (botRowH - rowTitleH) * 0.5f));
+            ImGui::TextColored(isHt ? ImVec4(0.50f, 0.56f, 0.66f, 1.0f) : ImVec4(0.95f, 0.97f, 1.0f, 1.0f), "音量调节器");
+            ImGui::PopFont();
+
+            bool lvOn = (config_.params.levelerStrength != LevelerStrength::Off);
+            ImGui::SetCursorPos(ImVec2(colPadX + lvLblW + grpGap, botRowY + (botRowH - togH) * 0.5f));
+            ImGui::PushFont(fonts_.regular, typo::kControl);
+            if (isHt) ImGui::BeginDisabled();
+            if (DolbyToggle("##quick_lv", &lvOn, "开", "关", dpiScale_)) {
+                config_.params.levelerStrength = lvOn ? LevelerStrength::Medium : LevelerStrength::Off;
+                changed = true;
+            }
+            if (isHt) ImGui::EndDisabled();
+            ImGui::PopFont();
         }
-        ImGui::PopFont();
+        ImGui::EndGroup();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
+            DolbyTooltip(isHt ? "家庭影院模式下自动直通" : "平滑响度落差", dpiScale_);
+        }
+
+        // Right group: 听觉校准 [开/关] (flush-right!)
+        ImGui::SetCursorPos(ImVec2(phGroupX, botRowY));
+        ImGui::BeginGroup();
+        {
+            ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, peerHeadingSize);
+            ImGui::SetCursorPos(ImVec2(phGroupX, botRowY + (botRowH - rowTitleH) * 0.5f));
+            ImGui::TextColored(isHt ? ImVec4(0.50f, 0.56f, 0.66f, 1.0f) : ImVec4(0.95f, 0.97f, 1.0f, 1.0f), "听觉校准");
+            ImGui::PopFont();
+
+            bool phOn = config_.params.personalHearingEnabled && !config_.params.personalHearingAbBypass;
+            ImGui::SetCursorPos(ImVec2(phGroupX + phLblW + grpGap, botRowY + (botRowH - togH) * 0.5f));
+            ImGui::PushFont(fonts_.regular, typo::kControl);
+            if (isHt) ImGui::BeginDisabled();
+            if (DolbyToggle("##quick_ph", &phOn, "开", "关", dpiScale_)) {
+                if (phOn && !hasPersonalCurve) {
+                    navigateToPage(AppPage::Hearing);
+                    setEarToast("尚未创建个人听觉曲线，请先开始听音校准或拖动曲线节点", kColCyan);
+                } else {
+                    config_.params.personalHearingEnabled = phOn;
+                    config_.params.personalHearingAbBypass = false;
+                    ++config_.params.personalHearingEpoch;
+                    pushParamsAndSave(true);
+                }
+            }
+            if (isHt) ImGui::EndDisabled();
+            ImGui::PopFont();
+        }
+        ImGui::EndGroup();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
+            const char* phTip = isHt ? "家庭影院模式下自动旁通"
+                                     : (hasPersonalCurve ? "个人左右耳听感平衡补偿"
+                                                         : "前往「听觉」完成 1 分钟听力校准");
+            DolbyTooltip(phTip, dpiScale_);
+        }
     }
 
     if (compact) ImGui::PopStyleVar();

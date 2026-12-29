@@ -12,16 +12,18 @@ struct RoutedProcessInfo {
     uint32_t pid = 0;
     uint64_t creationTime = 0;
     std::wstring exeName;
+    std::wstring appIdentity;      // Exact UWP AUMID or NT native path (\Device\HarddiskVolumeX\...)
     std::wstring targetSinkId;
     bool persistedGameProfile = false;
 };
 
 // Per-App Windows 10/11 Audio Router built on IAudioPolicyConfigFactory
 // (verified on Win11 Build 26100 in Phase 0), backed by:
-//  1. Out-of-process spatial_watchdog.exe (0% CPU, restores routes via COM on crash/kill).
-//  2. WAL file (%LOCALAPPDATA%\SpatialStage\active_routes.json).
-//  3. Cold Power-Loss Registry Recovery (deletes ONLY HKCU DefaultEndpoint keys pointing
-//     to our virtual sink GUID, never touching user's own Windows Volume Mixer routes).
+//  1. Out-of-process spatial_watchdog.exe (0% CPU, hidden top-level HWND for WM_ENDSESSION,
+//     restores registry + COM routes on crash/kill/shutdown).
+//  2. Atomic write-through WAL (%LOCALAPPDATA%\SpatialStage\active_routes.json).
+//  3. Cold Power-Loss Registry + live-PID Recovery (deletes ONLY HKCU DefaultEndpoint values
+//     pointing to our virtual sink GUIDs, never touching user's own Windows Volume Mixer routes).
 class AppRouter {
 public:
     AppRouter() = default;
@@ -30,12 +32,19 @@ public:
     AppRouter(const AppRouter&) = delete;
     AppRouter& operator=(const AppRouter&) = delete;
 
-    // Initialize COM policy factory, recover any orphaned routes from a hard power loss,
-    // and launch out-of-process spatial_watchdog.exe.
+    // Initialize COM policy factory (SEH self-probe FIRST), recover any orphaned routes
+    // from a hard power loss/crash, and launch out-of-process spatial_watchdog.exe.
     bool initialize(const std::vector<std::wstring>& knownVirtualSinkIds);
 
-    // Cleanly restore all active non-persistent routes, signal watchdog clean exit, and release COM.
-    void shutdown();
+    // Union-merge newly installed/enabled virtual sinks into knownVirtualSinkIds_ (never drops prior sinks!).
+    void mergeKnownVirtualSinks(const std::vector<std::wstring>& virtualSinkIds);
+
+    // Pure Win32 Registry scrub (ZERO COM / ZERO audiosrv RPC, < 1 ms) for all tracked exes & sinks.
+    // Safe to call at the very start of Windows shutdown or as a timeout fallback on any thread!
+    int scrubAllTrackedRegistryRoutesOnly();
+
+    // Cleanly restore all active routes, optionally mark watchdog clean & remove WAL, and release SHM.
+    void shutdown(bool markWatchdogClean = true);
 
     bool isPolicyFactoryReady() const noexcept { return factoryReady_.load(std::memory_order_acquire); }
     bool isPolicyDegraded() const noexcept { return policyDegraded_.load(std::memory_order_acquire); }
@@ -54,7 +63,7 @@ public:
                            const std::wstring& sinkEndpointId, bool persistAcrossExit = false);
     bool unrouteProcessGroup(const std::vector<uint32_t>& pids, const std::wstring& exeName = L"");
 
-    // Update Watchdog SHM + disk WAL for Global Default-Device Takeover crash protection!
+    // Update Watchdog SHM + atomic write-through disk WAL for Global Default-Device Takeover crash protection!
     void setGlobalModeWatchdogState(bool active,
                                     const std::wstring& origConsoleId,
                                     const std::wstring& origMultimediaId);
@@ -62,7 +71,7 @@ public:
     // Cold power-loss recovery for Global Mode WAL (restores physical default if PC crashed).
     static bool recoverGlobalModeWalIfPresent();
 
-    // Restore all non-persistent routed PIDs (e.g. on user toggle / clean exit / sink change).
+    // Restore all tracked routed PIDs & scrub registry (registry FIRST, then COM live-PID restore!).
     void unrouteAll(bool includePersistent = false);
 
     // Re-point all currently routed PIDs when user switches virtual sink.
@@ -83,7 +92,7 @@ public:
         void* factory_ = nullptr;
     };
 
-    // Verify if a PID is currently routed to a given sink via GetPersistedDefaultAudioEndpoint.
+    // Verify if a PID is currently routed to a given sink via GetPersistedDefaultAudioEndpoint (checks eConsole + eMultimedia).
     bool isProcessRoutedTo(uint32_t pid, const std::wstring& sinkEndpointId) const;
 
     // Snapshot of currently routed processes for UI display.
@@ -96,18 +105,22 @@ public:
     static std::wstring extractEndpointGuid(const std::wstring& mmDeviceId);
 
     // Cold Power-Loss Recovery: scan HKCU\Software\Microsoft\Multimedia\Audio\DefaultEndpoint
-    // and delete ONLY keys whose values reference one of `knownVirtualSinkIds`.
-    static int recoverOrphanedRegistryRoutes(const std::vector<std::wstring>& knownVirtualSinkIds);
+    // and delete ONLY values referencing one of `knownVirtualSinkIds` (NEVER deletes (Default)!).
+    static int recoverOrphanedRegistryRoutes(const std::vector<std::wstring>& knownVirtualSinkIds,
+                                             std::vector<std::wstring>* outMatchedExes = nullptr,
+                                             const wchar_t* regBasePathOverride = nullptr);
 
-    // Surgical per-exe registry scrub: removes ONLY values matching `virtualSinkIds` for `exeName`
+    // Surgical per-exe registry scrub: removes ONLY values matching `virtualSinkIds` for `exeName` / `appIdentity`
     // (fixes dead/respawned PID leftovers without ever touching other apps or physical routes!).
     static int scrubRegistryRoutesForExe(const std::wstring& exeName,
-                                         const std::vector<std::wstring>& virtualSinkIds);
+                                         const std::vector<std::wstring>& virtualSinkIds,
+                                         const std::wstring& appIdentity = L"",
+                                         const wchar_t* regBasePathOverride = nullptr);
 
     // Enumerate all currently live PIDs whose process image filename matches `exeName`.
     static std::vector<uint32_t> findLivePidsByExeName(const std::wstring& exeName);
 
-    // Static low-level COM helper also usable by spatial_watchdog.exe.
+    // Static low-level COM helpers.
     static bool setPersistedEndpointRaw(uint32_t pid, const std::wstring* swdRenderIdOrNull);
     static bool getPersistedEndpointRaw(uint32_t pid, std::wstring& outSwdId);
 
@@ -120,6 +133,7 @@ public:
 private:
     struct ExeRouteRecord {
         std::wstring exeName;
+        std::wstring appIdentity;
         std::wstring sinkEndpointId;
     };
 
@@ -127,8 +141,10 @@ private:
     void writeWalLocked();
     void launchWatchdog();
     void stopWatchdog(bool cleanExit);
+    void pruneDeadRoutesLocked();
     bool isKnownVirtualSinkLocked(const std::wstring& sinkId) const;
     static uint64_t queryProcessCreationTime(uint32_t pid);
+    static std::wstring queryProcessAppIdentity(uint32_t pid);
     static std::wstring getWalPath();
 
     mutable std::mutex mu_;

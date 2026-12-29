@@ -117,6 +117,7 @@ struct EqPreampCacheKey {
 struct EqCombinedPreampCacheKey {
     bool includeFlavor = false;
     bool includeHp = false;
+    bool useAutoLoudness = true;
     EqBankCurveKey flavorBank{};
     EqBankCurveKey hpBank{};
     uint32_t userPreBits = 0;
@@ -126,17 +127,19 @@ struct EqCombinedPreampCacheKey {
         EqCombinedPreampCacheKey k{};
         k.includeFlavor = includeFlavor;
         k.includeHp = includeHp;
+        k.useAutoLoudness = p.eqAutoLoudnessEnabled;
         if (includeFlavor) {
             k.flavorBank = EqBankCurveKey::make(p.flavorPeq, p.flavorPeqCount, 1.0f, fs);
         }
         if (includeHp) {
             k.hpBank = EqBankCurveKey::make(p.hpCalPeq, p.hpCalPeqCount, p.hpCalEqStrength, fs);
         }
-        k.userPreBits = canonFloatBits(p.flavorUserPreampDb);
+        k.userPreBits = canonFloatBits(p.eqAutoLoudnessEnabled ? 0.0f : p.flavorUserPreampDb);
         return k;
     }
     bool operator==(const EqCombinedPreampCacheKey& o) const noexcept {
         return includeFlavor == o.includeFlavor && includeHp == o.includeHp &&
+               useAutoLoudness == o.useAutoLoudness &&
                userPreBits == o.userPreBits &&
                (!includeFlavor || flavorBank == o.flavorBank) &&
                (!includeHp || hpBank == o.hpBank);

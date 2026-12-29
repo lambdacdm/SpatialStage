@@ -28,11 +28,17 @@ bool containsExeIgnoreCase(const std::vector<std::wstring>& vec, const std::wstr
 AudioControlWorker::AudioControlWorker(IAudioTransport& transport, const SpatialMeters& meters)
     : transport_(transport),
       meters_(meters),
-      inbox_(std::make_shared<NotifyInbox>()) {}
+      inbox_(std::make_shared<NotifyInbox>()) {
+    osRestoredEvent_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+}
 
 AudioControlWorker::~AudioControlWorker() {
     detachWakeCallback();
     stop();
+    if (osRestoredEvent_) {
+        CloseHandle(static_cast<HANDLE>(osRestoredEvent_));
+        osRestoredEvent_ = nullptr;
+    }
 }
 
 void AudioControlWorker::start(const AudioControlInitConfig& initCfg, WakeUiCallback onWakeUi) {
@@ -62,6 +68,10 @@ void AudioControlWorker::start(const AudioControlInitConfig& initCfg, WakeUiCall
     }
 
     sessionPollQueued_.store(false, std::memory_order_release);
+    fastOsShutdown_.store(false, std::memory_order_release);
+    osRoutesRestored_.store(false, std::memory_order_release);
+    detachedOnShutdown_.store(false, std::memory_order_release);
+    if (osRestoredEvent_) ResetEvent(static_cast<HANDLE>(osRestoredEvent_));
     controlStop_.store(false, std::memory_order_release);
     controlThread_ = std::thread(&AudioControlWorker::controlWorkerMain, this);
 }
@@ -73,6 +83,7 @@ void AudioControlWorker::detachWakeCallback() {
 
 void AudioControlWorker::stop() {
     controlStop_.store(true, std::memory_order_release);
+    transport_.signalStop();
     if (inbox_) {
         std::lock_guard<std::mutex> lk(inbox_->mu);
         inbox_->alive = false;
@@ -82,6 +93,50 @@ void AudioControlWorker::stop() {
     if (controlThread_.joinable()) {
         controlThread_.join();
     }
+    {
+        std::lock_guard<std::mutex> lk(taskMu_);
+        taskQueue_.clear();
+    }
+    sessionPollQueued_.store(false, std::memory_order_release);
+}
+
+void AudioControlWorker::stopForSystemShutdown(uint32_t maxWaitMs) {
+    fastOsShutdown_.store(true, std::memory_order_release);
+    controlStop_.store(true, std::memory_order_release);
+    transport_.signalStop();
+    if (inbox_) {
+        std::lock_guard<std::mutex> lk(inbox_->mu);
+        inbox_->alive = false;
+        inbox_->taskCv = nullptr;
+    }
+    taskCv_.notify_all();
+
+    if (!controlThread_.joinable()) {
+        router_.scrubAllTrackedRegistryRoutesOnly();
+        return;
+    }
+
+    if (osRestoredEvent_) {
+        WaitForSingleObject(static_cast<HANDLE>(osRestoredEvent_), maxWaitMs);
+    }
+
+    if (osRoutesRestored_.load(std::memory_order_acquire)) {
+        // Routes, Global Mode & WAL are ALREADY cleanly restored! Give thread brief window to finish exit.
+        const HANDLE hThread = static_cast<HANDLE>(controlThread_.native_handle());
+        if (hThread && WaitForSingleObject(hThread, 350) == WAIT_OBJECT_0) {
+            controlThread_.join();
+        } else {
+            detachedOnShutdown_.store(true, std::memory_order_release);
+            controlThread_.detach();
+        }
+    } else {
+        // Emergency fallback: MTA worker wedged in a driver/COM call during OS shutdown.
+        // Scrub HKCU registry directly (< 1 ms, ZERO COM) and leave watchdog cleanShutdown=0 armed!
+        router_.scrubAllTrackedRegistryRoutesOnly();
+        detachedOnShutdown_.store(true, std::memory_order_release);
+        controlThread_.detach();
+    }
+
     {
         std::lock_guard<std::mutex> lk(taskMu_);
         taskQueue_.clear();
@@ -241,6 +296,12 @@ void AudioControlWorker::routeAllEligibleApps(std::vector<AudioSessionEntry> app
 void AudioControlWorker::unrouteAllApps() {
     postControlTask([this]() {
         wAutoRouteApps_.clear();
+        // Also clear any currently-routed session that may not have been in router_.routed_
+        for (const auto& s : wSessions_) {
+            if (s.isRoutedToVirtual) {
+                router_.unrouteProcessGroup(s.allPids, s.exeName);
+            }
+        }
         router_.unrouteAll(true);
         workerRefreshSessions();
     });
@@ -397,13 +458,16 @@ void AudioControlWorker::workerInitializeAudio() {
     publishSnapshotFromWorker();
 
     wEndpoints_ = AudioDeviceManager::enumerateRenderEndpoints();
-    std::vector<std::wstring> allVirtualIds;
+    // Include DISABLED & UNPLUGGED virtual sinks so WAL recovery catches offline Voicemeeter/VB-Cable too!
+    std::vector<std::wstring> allVirtualIds = AudioDeviceManager::enumerateAllVirtualSinkIds();
     for (const auto& ep : wEndpoints_) {
         if (ep.isVirtualSink) allVirtualIds.push_back(ep.id);
     }
     router_.initialize(allVirtualIds);
+    if (controlStop_.load(std::memory_order_acquire)) return;
 
     workerRefreshEndpoints(true, false);
+    if (controlStop_.load(std::memory_order_acquire)) return;
 
     // Automatically snapshot user's current default playback & microphone devices when no virtual sink is found,
     // so after VB-Cable installs (and hijacks Windows defaults), one click on "安装后刷新检测" restores them!
@@ -415,7 +479,9 @@ void AudioControlWorker::workerInitializeAudio() {
     for (auto& g : wInstalledGames_) {
         g.autoRoute71 = containsExeIgnoreCase(wGameProfiles71_, g.exeName);
     }
+    if (controlStop_.load(std::memory_order_acquire)) return;
     workerRefreshSessions();
+    if (controlStop_.load(std::memory_order_acquire)) return;
 
     if (!wSmokeTestMode_) {
         if (wStartInGlobalMode_ && wPreflight_.hasVirtualSink && wPreflight_.virtualSinkPassesAudio) {
@@ -424,6 +490,7 @@ void AudioControlWorker::workerInitializeAudio() {
             workerAutoRouteMatchingSessions();
         }
     }
+    if (controlStop_.load(std::memory_order_acquire)) return;
 
     // Bind shared_ptr<NotifyInbox> (NEVER raw `this`!) so late Audiosrv RPC callbacks after
     // stop()/Unregister* can NEVER UAF a destroyed AudioControlWorker!
@@ -449,22 +516,80 @@ void AudioControlWorker::workerInitializeAudio() {
     publishSnapshotFromWorker();
 }
 
-void AudioControlWorker::workerShutdownAudio() {
-    devMgr_.stopHotplugMonitor();
-    sentinel_.stopSessionNotifications();
-    if (wGlobalModeRunning_) {
-        workerSetGlobalSpatialMode(false, false);
+bool AudioControlWorker::workerRestoreGlobalDefaultFast() {
+    if (!wGlobalModeRunning_) return true;
+
+    wSuppressSelfDefaultUntil_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(1500);
+    const std::wstring restoreId = !wGlobalOrigConsoleId_.empty() ? wGlobalOrigConsoleId_ : wActivePhysicalId_;
+    bool restored = false;
+    if (!restoreId.empty()) {
+        restored = AudioDeviceManager::setDefaultRenderEndpoint(restoreId);
     }
-    devMgr_.stopVolumeMirror();
-    transport_.stop();
-    router_.shutdown();
+    if (!restored) {
+        // Preferred DAC may have been unplugged: fall back to any active physical output!
+        const auto eps = AudioDeviceManager::enumerateRenderEndpoints();
+        const std::wstring fb = AudioDeviceManager::chooseBestPhysicalOutput(eps);
+        if (!fb.empty()) {
+            restored = AudioDeviceManager::setDefaultRenderEndpoint(fb);
+        }
+    }
+    if (restored) {
+        router_.setGlobalModeWatchdogState(false, L"", L"");
+        wGlobalModeRunning_ = false;
+    }
+    return restored;
+}
+
+void AudioControlWorker::workerShutdownAudio() {
+    const bool fastOs = fastOsShutdown_.load(std::memory_order_acquire);
+
+    // Phase 0 (< 1 ms, BOTH paths): Immediately scrub tracked HKCU registry routes (zero COM, zero audio glitch)
+    // AND wake WASAPI capture/render threads so Exclusive/Shared streams begin releasing in parallel!
+    router_.scrubAllTrackedRegistryRoutesOnly();
+    transport_.signalStop();
+
+    bool globalRestoreOk = true;
+    if (fastOs) {
+        // OS Shutdown path: Restore Global Default Device + COM unroute live PIDs FIRST
+        // (while SpatialStage at 0x380 runs ahead of Spotify at 0x280 & before CSRSS timeout!).
+        globalRestoreOk = workerRestoreGlobalDefaultFast();
+        router_.shutdown(globalRestoreOk);
+        osRoutesRestored_.store(true, std::memory_order_release);
+        if (osRestoredEvent_) SetEvent(static_cast<HANDLE>(osRestoredEvent_));
+
+        // Best-effort secondary teardown (safe even if OS reaps process mid-way)
+        transport_.stop();
+        devMgr_.stopVolumeMirror();
+        devMgr_.stopHotplugMonitor();
+        sentinel_.stopSessionNotifications();
+    } else {
+        // Normal user exit path: Join WASAPI threads FIRST (~1-5 ms with interruptible waits)
+        // so Exclusive Mode DAC lock is 100% released BEFORE Spotify/games switch back to physical DAC!
+        transport_.stop();
+        globalRestoreOk = workerRestoreGlobalDefaultFast();
+        router_.shutdown(globalRestoreOk);
+        osRoutesRestored_.store(true, std::memory_order_release);
+        if (osRestoredEvent_) SetEvent(static_cast<HANDLE>(osRestoredEvent_));
+
+        devMgr_.stopVolumeMirror();
+        devMgr_.stopHotplugMonitor();
+        sentinel_.stopSessionNotifications();
+    }
 }
 
 void AudioControlWorker::workerRefreshEndpoints(bool restartBridgeIfChanged, bool probeAllVirtualSinks) {
+    if (controlStop_.load(std::memory_order_acquire)) return;
     wProbingDevices_ = true;
     publishSnapshotFromWorker();
 
     wEndpoints_ = AudioDeviceManager::enumerateRenderEndpoints();
+
+    // Keep AppRouter's knownVirtualSinkIds_ synced after onboarding/VB-Cable install or device enable!
+    std::vector<std::wstring> discoveredVirtualIds = AudioDeviceManager::enumerateAllVirtualSinkIds();
+    for (const auto& ep : wEndpoints_) {
+        if (ep.isVirtualSink) discoveredVirtualIds.push_back(ep.id);
+    }
+    router_.mergeKnownVirtualSinks(discoveredVirtualIds);
 
     auto findById = [&](const std::wstring& id) -> AudioEndpointInfo* {
         for (auto& ep : wEndpoints_) {
@@ -475,9 +600,12 @@ void AudioControlWorker::workerRefreshEndpoints(bool restartBridgeIfChanged, boo
 
     if (probeAllVirtualSinks) {
         for (auto& ep : wEndpoints_) {
+            if (controlStop_.load(std::memory_order_acquire)) return;
             if (ep.isVirtualSink) {
                 bool passes = false, postVol = false;
-                AudioDeviceManager::probeVirtualSinkLoopback(ep.id, &passes, &postVol);
+                if (!AudioDeviceManager::probeVirtualSinkLoopback(ep.id, &passes, &postVol, &controlStop_)) {
+                    if (controlStop_.load(std::memory_order_acquire)) return;
+                }
                 ep.loopbackProbed = true;
                 ep.loopbackVerified = passes;
                 ep.loopbackIsPostVolume = postVol;
@@ -493,7 +621,9 @@ void AudioControlWorker::workerRefreshEndpoints(bool restartBridgeIfChanged, boo
             if (ep->isVirtualSink) {
                 if (!ep->loopbackProbed) {
                     bool passes = false, postVol = false;
-                    AudioDeviceManager::probeVirtualSinkLoopback(ep->id, &passes, &postVol);
+                    if (!AudioDeviceManager::probeVirtualSinkLoopback(ep->id, &passes, &postVol, &controlStop_)) {
+                        if (controlStop_.load(std::memory_order_acquire)) return;
+                    }
                     ep->loopbackProbed = true;
                     ep->loopbackVerified = passes;
                     ep->loopbackIsPostVolume = postVol;
@@ -502,8 +632,10 @@ void AudioControlWorker::workerRefreshEndpoints(bool restartBridgeIfChanged, boo
             }
         }
     }
+    if (controlStop_.load(std::memory_order_acquire)) return;
     if (!virtHealthy && !probeAllVirtualSinks) {
-        std::wstring chosen = AudioDeviceManager::chooseBestVirtualSink(wEndpoints_);
+        std::wstring chosen = AudioDeviceManager::chooseBestVirtualSink(wEndpoints_, &controlStop_);
+        if (controlStop_.load(std::memory_order_acquire)) return;
         if (!chosen.empty()) {
             const auto* chosenEp = findById(chosen);
             const bool chosenVerified = (chosenEp && chosenEp->loopbackVerified);
@@ -513,6 +645,7 @@ void AudioControlWorker::workerRefreshEndpoints(bool restartBridgeIfChanged, boo
             }
         }
     }
+    if (controlStop_.load(std::memory_order_acquire)) return;
 
     // Resolve Physical Output (hot-plug lock!)
     std::wstring nextPhys = wPreferredPhysicalId_;
@@ -546,6 +679,7 @@ void AudioControlWorker::workerRefreshEndpoints(bool restartBridgeIfChanged, boo
     wPreflight_ = AudioDeviceManager::runPreflightAudit(wEndpoints_, nextVirt, nextPhys);
 
     const bool changed = (nextVirt != wActiveVirtualId_) || (nextPhys != wActivePhysicalId_) || !transport_.isRunning();
+    if (controlStop_.load(std::memory_order_acquire)) return;
     if (restartBridgeIfChanged && changed && !nextVirt.empty() && !nextPhys.empty()) {
         if (nextVirt != wActiveVirtualId_ && !wActiveVirtualId_.empty()) {
             if (wGlobalModeRunning_) {
@@ -617,9 +751,12 @@ void AudioControlWorker::workerPinExcludedAppsForGlobalMode() {
 void AudioControlWorker::workerAutoRouteMatchingSessions() {
     if (wActiveVirtualId_.empty() || wGlobalModeRunning_) return;
     for (const auto& s : wSessions_) {
-        if (s.isVoiceExcluded || s.isRoutedToVirtual) continue;
+        if (s.isVoiceExcluded) continue;
         const bool isAutoApp = containsExeIgnoreCase(wAutoRouteApps_, s.exeName);
         const bool isGame71  = containsExeIgnoreCase(wGameProfiles71_, s.exeName);
+        // Always route/adopt matching sessions even if s.isRoutedToVirtual is already true!
+        // Ensures pre-routed apps (e.g. Spotify surviving a prior crash) & all sibling PIDs are
+        // unconditionally registered in router_.routed_ / routedExeHistory_ / SHM / WAL so exit restores them!
         if (isAutoApp || isGame71) {
             router_.routeProcessGroup(s.allPids, s.exeName, wActiveVirtualId_, isGame71);
         }

@@ -133,8 +133,9 @@ void SpatialStageApp::clearHeadphoneSelection(bool saveToDisk) {
     ++p.hpCalProfileEpoch;
 
     // If no manual/preset flavor EQ is active, cleanly return EQ Master to OFF
+    // (avoid leaking headphone-only manual Preamp into flavor state when flavorEqEnabled is false!)
     const auto& sp = activeSceneProfile();
-    bool hasNonFlatFlavor = (std::abs(p.flavorUserPreampDb) >= 0.05f) ||
+    bool hasNonFlatFlavor = (p.flavorEqEnabled && std::abs(p.flavorUserPreampDb) >= 0.05f) ||
                             (sp.flavorPresetId != EqPresetId::None) ||
                             (sp.activeCustomEqSlot >= 0) ||
                             gameEqOverlayActive_;
@@ -148,6 +149,7 @@ void SpatialStageApp::clearHeadphoneSelection(bool saveToDisk) {
     }
     if (!hasNonFlatFlavor) {
         p.flavorEqEnabled = false;
+        p.flavorUserPreampDb = 0.0f;
         p.eqMasterBypass = false;
     }
 
@@ -356,7 +358,7 @@ void SpatialStageApp::renderPageHearing(float width, float height) {
         ImGui::SetCursorPos(ImVec2(padX + hTitleW + dp(14.0f), topY + (hdrH - togH) * 0.5f));
         ImGui::PushFont(fonts_.regular, typo::kControl);
         if (DolbyToggle("##hear_master_on", &config_.params.personalHearingEnabled, togOnLbl, togOffLbl, dpiScale_)) {
-            if (config_.params.personalHearingEnabled) config_.params.personalHearingAbBypass = false;
+            config_.params.personalHearingAbBypass = false;
             ++config_.params.personalHearingEpoch;
             pushParamsAndSave(true);
         }
@@ -459,16 +461,23 @@ void SpatialStageApp::getCachedCombinedEqPreampBreakdown(double sampleRate,
     const EqCombinedPreampCacheKey key =
         EqCombinedPreampCacheKey::make(p, sampleRate, includeFlavor, includeHp);
     if (!eqCaches_.combinedPreampValid || !(eqCaches_.combinedPreampKey == key)) {
-        const PeqBandSpec* fSpec = includeFlavor ? p.flavorPeq : nullptr;
-        const int fCnt = includeFlavor ? p.flavorPeqCount : 0;
-        const PeqBandSpec* hSpec = includeHp ? p.hpCalPeq : nullptr;
-        const int hCnt = includeHp ? p.hpCalPeqCount : 0;
-        const float hStr = includeHp ? p.hpCalEqStrength : 0.0f;
-        EqBank::computeCombinedPeqPreampBreakdown(
-            fSpec, fCnt, 1.0f,
-            hSpec, hCnt, hStr,
-            p.flavorUserPreampDb, sampleRate,
-            eqCaches_.combinedAutoLoudDb, eqCaches_.combinedTotalPreDb);
+        if (p.eqAutoLoudnessEnabled) {
+            const PeqBandSpec* fSpec = includeFlavor ? p.flavorPeq : nullptr;
+            const int fCnt = includeFlavor ? p.flavorPeqCount : 0;
+            const PeqBandSpec* hSpec = includeHp ? p.hpCalPeq : nullptr;
+            const int hCnt = includeHp ? p.hpCalPeqCount : 0;
+            const float hStr = includeHp ? p.hpCalEqStrength : 0.0f;
+            EqBank::computeCombinedPeqPreampBreakdown(
+                fSpec, fCnt, 1.0f,
+                hSpec, hCnt, hStr,
+                0.0f, sampleRate,
+                eqCaches_.combinedAutoLoudDb, eqCaches_.combinedTotalPreDb);
+        } else {
+            const float uPre = std::isfinite(p.flavorUserPreampDb)
+                ? std::clamp(p.flavorUserPreampDb, -12.0f, 12.0f) : 0.0f;
+            eqCaches_.combinedAutoLoudDb = 0.0f;
+            eqCaches_.combinedTotalPreDb = uPre;
+        }
         eqCaches_.combinedPreampKey = key;
         eqCaches_.combinedPreampValid = true;
     }
@@ -488,10 +497,15 @@ void SpatialStageApp::applySceneFlavorPreset(EqPresetId id, bool fromUserClick, 
     auto& sp = activeSceneProfileMut();
     if (id == EqPresetId::None) {
         // Canceling a preset resets the Scene EQ canvas cleanly to flat 10-band 0 dB
-        // (leaving active Headphone Calibration completely untouched!)
+        // (leaving active Headphone Calibration & manual Auto-Loudness choice respected!)
         config_.params.flavorEqEnabled = false;
-        if (!isHeadphoneBound() || config_.params.outputTarget != OutputTarget::Headphones) {
+        const bool hpLayerNow = (config_.params.outputTarget == OutputTarget::Headphones) &&
+                                isHeadphoneBound() && config_.params.hpCalEqEnabled;
+        if (!hpLayerNow) {
             config_.params.eqMasterBypass = false;
+            config_.params.flavorUserPreampDb = 0.0f;
+        } else if (config_.params.eqAutoLoudnessEnabled) {
+            config_.params.flavorUserPreampDb = 0.0f;
         }
         config_.params.flavorPeqCount = kNumGraphicEqBands;
         for (int i = 0; i < kMaxCustomPeqBands; ++i) {
@@ -499,7 +513,6 @@ void SpatialStageApp::applySceneFlavorPreset(EqPresetId id, bool fromUserClick, 
                 ? PeqBandSpec{ true, 0, kGraphicEqFreqs[i], 0.0f, 1.41f }
                 : PeqBandSpec{};
         }
-        config_.params.flavorUserPreampDb = 0.0f;
         ++config_.params.flavorProfileEpoch;
         sp.flavorPresetId = EqPresetId::None;
         sp.flavorManualModified = false;
@@ -511,7 +524,9 @@ void SpatialStageApp::applySceneFlavorPreset(EqPresetId id, bool fromUserClick, 
         config_.params.eqMasterBypass = false;
         proQ_.hideFlavorCurve = false;
         proQ_.hideTotalCurve = false;
-        config_.params.flavorUserPreampDb = 0.0f;
+        if (config_.params.eqAutoLoudnessEnabled) {
+            config_.params.flavorUserPreampDb = 0.0f;
+        }
         ++config_.params.flavorProfileEpoch;
         sp.flavorPresetId = id;
         sp.flavorManualModified = false;
@@ -557,7 +572,8 @@ void SpatialStageApp::saveCurrentFlavorToUserSlot(int slotIdx) {
     }
     slot.hasData = true;
     slot.bandCount = std::clamp(config_.params.flavorPeqCount, 0, kMaxCustomPeqBands);
-    slot.userPreampDb = config_.params.flavorUserPreampDb;
+    slot.eqAutoLoudnessEnabled = config_.params.eqAutoLoudnessEnabled;
+    slot.userPreampDb = config_.params.eqAutoLoudnessEnabled ? 0.0f : config_.params.flavorUserPreampDb;
     for (int i = 0; i < kMaxCustomPeqBands; ++i) {
         slot.bands[static_cast<size_t>(i)] =
             (i < slot.bandCount) ? config_.params.flavorPeq[i] : PeqBandSpec{};
@@ -594,7 +610,11 @@ void SpatialStageApp::applyUserEqSlot(int slotIdx) {
     gamePresetResolver_.notifyUserManualEqChange(appMonotonicMs());
     gamePresetDirty_ = true;
     config_.params.flavorPeqCount = std::clamp(slot.bandCount, 0, kMaxCustomPeqBands);
-    config_.params.flavorUserPreampDb = slot.userPreampDb;
+    config_.params.eqAutoLoudnessEnabled = slot.eqAutoLoudnessEnabled;
+    config_.params.flavorUserPreampDb = slot.eqAutoLoudnessEnabled ? 0.0f : slot.userPreampDb;
+    if (!slot.eqAutoLoudnessEnabled) {
+        sp.savedManualPreampDb = config_.params.flavorUserPreampDb;
+    }
     for (int i = 0; i < kMaxCustomPeqBands; ++i) {
         config_.params.flavorPeq[i] =
             (i < config_.params.flavorPeqCount) ? slot.bands[static_cast<size_t>(i)] : PeqBandSpec{};
@@ -646,6 +666,7 @@ void SpatialStageApp::rebuildActiveEqFromBaseBands(bool autoEnable, bool saveToD
 
 void SpatialStageApp::seedStarterTenBandEq(bool resetPreamp, bool saveToDisk) {
     commitPendingInspectorEdit();
+    const bool wasMasterOn = isEqMasterOn();
     if (resetPreamp) {
         flavorPreampInputActive_ = false;
     } else {
@@ -667,9 +688,14 @@ void SpatialStageApp::seedStarterTenBandEq(bool resetPreamp, bool saveToDisk) {
     }
     if (resetPreamp) {
         config_.params.flavorUserPreampDb = 0.0f;
-        config_.params.flavorEqEnabled = false;
-        if (!isHeadphoneBound() || config_.params.outputTarget != OutputTarget::Headphones) {
-            config_.params.eqMasterBypass = false;
+        activeSceneProfileMut().savedManualPreampDb = 0.0f;
+        const bool hpActive = (config_.params.outputTarget == OutputTarget::Headphones) &&
+                              isHeadphoneBound() && config_.params.hpCalEqEnabled;
+        // Preserve user's explicit Equalizer Master ON state when clearing to flat 10-band 0 dB!
+        config_.params.flavorEqEnabled = wasMasterOn && !hpActive;
+        if (!hpActive) {
+            config_.params.eqAutoLoudnessEnabled = true;
+            if (wasMasterOn) config_.params.eqMasterBypass = false;
         }
     }
     auto& sp = activeSceneProfileMut();

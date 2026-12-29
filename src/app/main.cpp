@@ -48,6 +48,9 @@ bool                    g_justBecameVisible = false;
 bool                    g_needKeyboardResync = false;
 float                   g_currentDpiScale = 1.0f;
 spatial::SpatialStageApp* g_app = nullptr;
+bool                    g_sessionEnded = false;
+bool                    g_isOsShutdown = false;
+bool                    g_shutdownReasonCreated = false;
 
 constexpr wchar_t kMainWindowClass[] = L"SpatialStage_MainWindow";
 constexpr UINT WM_SHOW_EXISTING = WM_APP + 202;
@@ -288,17 +291,17 @@ LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
 
         case spatial::WM_SPATIAL_UI_WAKE:
-            if (g_app) g_app->ackUiWake();
+            if (g_app && !g_sessionEnded) g_app->ackUiWake();
             return 0;
 
         case WM_HOTKEY:
-            if (wParam == spatial::kGlobalHotkeyId && g_app) {
+            if (wParam == spatial::kGlobalHotkeyId && g_app && !g_sessionEnded) {
                 g_app->toggleSpatialEnabled(true);
             }
             return 0;
 
         case spatial::WM_SPATIAL_TRAY:
-            if (g_app) {
+            if (g_app && !g_sessionEnded) {
                 if (lParam == WM_LBUTTONDBLCLK || lParam == WM_LBUTTONUP) {
                     ShowWindow(hWnd, SW_RESTORE);
                     SetForegroundWindow(hWnd);
@@ -311,25 +314,64 @@ LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
 
         case WM_COMMAND:
-            if (g_app) g_app->onTrayCommand(LOWORD(wParam));
+            if (g_app && !g_sessionEnded) g_app->onTrayCommand(LOWORD(wParam));
             return 0;
 
         case WM_POWERBROADCAST:
-            if (g_app) {
+            if (g_app && !g_sessionEnded) {
                 if (wParam == PBT_APMSUSPEND) g_app->onPowerSuspend();
                 else if (wParam == PBT_APMRESUMEAUTOMATIC || wParam == PBT_APMRESUMESUSPEND) g_app->onPowerResume();
             }
             return TRUE;
 
         case WM_SHOW_EXISTING:
-            ShowWindow(hWnd, SW_RESTORE);
-            SetForegroundWindow(hWnd);
-            g_windowVisible = true;
-            g_justBecameVisible = true;
+            if (!g_sessionEnded) {
+                ShowWindow(hWnd, SW_RESTORE);
+                SetForegroundWindow(hWnd);
+                g_windowVisible = true;
+                g_justBecameVisible = true;
+            }
+            return 0;
+
+        case WM_QUERYENDSESSION:
+            // Register BSDR reason during WM_QUERYENDSESSION (required for hidden tray windows!)
+            // and return TRUE immediately without mutating state (shutdown may still be cancelled!).
+            if (g_app && !g_sessionEnded && !g_shutdownReasonCreated) {
+                g_shutdownReasonCreated =
+                    (ShutdownBlockReasonCreate(hWnd, L"正在还原系统与应用音频路由...") != FALSE);
+            }
+            return TRUE;
+
+        case WM_ENDSESSION:
+            if (wParam == FALSE) {
+                // Another application or the user cancelled shutdown: release block reason & keep running!
+                if (g_shutdownReasonCreated) {
+                    ShutdownBlockReasonDestroy(hWnd);
+                    g_shutdownReasonCreated = false;
+                }
+                return 0;
+            }
+            // Genuine OS shutdown/logoff or Restart Manager (ENDSESSION_CLOSEAPP):
+            // Synchronously restore Global Mode default device + per-app routes + HKCU registry
+            // BEFORE returning 0 (CSRSS terminates the process right after WM_ENDSESSION returns!).
+            if (!g_sessionEnded) {
+                g_sessionEnded = true;
+                g_isOsShutdown = ((lParam & ENDSESSION_CLOSEAPP) == 0);
+                if (g_app) {
+                    g_app->onSystemShutdown(g_isOsShutdown);
+                }
+            }
+            if (g_shutdownReasonCreated) {
+                ShutdownBlockReasonDestroy(hWnd);
+                g_shutdownReasonCreated = false;
+            }
+            KillTimer(hWnd, 1);
+            EndMenu();
+            PostQuitMessage(0);
             return 0;
 
         case WM_CLOSE:
-            if (g_app && g_app->closeToTray() && !g_app->wantsExit()) {
+            if (g_app && g_app->closeToTray() && !g_app->wantsExit() && !g_sessionEnded) {
                 ShowWindow(hWnd, SW_HIDE);
                 g_windowVisible = false;
                 return 0;
@@ -338,6 +380,10 @@ LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
 
         case WM_DESTROY:
+            if (g_shutdownReasonCreated) {
+                ShutdownBlockReasonDestroy(hWnd);
+                g_shutdownReasonCreated = false;
+            }
             PostQuitMessage(0);
             return 0;
 
@@ -355,6 +401,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
     const bool cliMinSize   = cliSmokeTest && (lpCmdLine && wcsstr(lpCmdLine, L"--min-size") != nullptr);
     const bool cliBigSize   = cliSmokeTest && (lpCmdLine && wcsstr(lpCmdLine, L"--big-size") != nullptr);
     const bool cliSmokeOpenPopup = cliSmokeTest && (lpCmdLine && wcsstr(lpCmdLine, L"--smoke-open-hp-popup") != nullptr);
+    const bool cliSmokeOpenPresetLib = cliSmokeTest && (lpCmdLine && wcsstr(lpCmdLine, L"--smoke-open-preset-lib") != nullptr);
+    int cliSmokePresetLibTab = -1;
     const bool cliSmokeGreen     = cliSmokeTest && (lpCmdLine && wcsstr(lpCmdLine, L"--smoke-green") != nullptr);
     const bool cliSmokeStageAdv  = cliSmokeTest && (lpCmdLine && wcsstr(lpCmdLine, L"--smoke-stage-adv") != nullptr);
     const bool cliSmokeEqOff     = cliSmokeTest && (lpCmdLine && wcsstr(lpCmdLine, L"--smoke-eq-off") != nullptr);
@@ -368,6 +416,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
     int cliCalTab = -1;
     int cliSmokeEarWizard = -1;
     int cliSmokeEqPreset = -1;
+    int cliSmokeEqBand = -2;
+    int cliSmokeEqAutoLoud = -1;
     std::wstring cliSmokeShot;
     std::string cliSmokeHp;
     if (lpCmdLine) {
@@ -389,6 +439,15 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
             }
             if (const wchar_t* p = wcsstr(lpCmdLine, L"--smoke-eq-preset=")) {
                 cliSmokeEqPreset = std::clamp(_wtoi(p + 18), 0, static_cast<int>(spatial::EqPresetId::Count) - 1);
+            }
+            if (const wchar_t* p = wcsstr(lpCmdLine, L"--smoke-eq-band=")) {
+                cliSmokeEqBand = std::clamp(_wtoi(p + 16), -1, 15);
+            }
+            if (const wchar_t* p = wcsstr(lpCmdLine, L"--smoke-eq-autoloud=")) {
+                cliSmokeEqAutoLoud = std::clamp(_wtoi(p + 20), 0, 1);
+            }
+            if (const wchar_t* p = wcsstr(lpCmdLine, L"--smoke-preset-lib-tab=")) {
+                cliSmokePresetLibTab = std::clamp(_wtoi(p + 23), 0, 2);
             }
             if (const wchar_t* p = wcsstr(lpCmdLine, L"--smoke-shot=")) {
                 const wchar_t* s = p + 13;
@@ -419,6 +478,11 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
     }
 
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    if (!cliSmokeTest) {
+        // Shut down STRICTLY BEFORE normal apps like Spotify/games (0x280) and our watchdog (0x100)
+        // so WM_ENDSESSION clears both audiosrv's live-PID cache AND HKCU DefaultEndpoint cleanly!
+        SetProcessShutdownParameters(0x380, SHUTDOWN_NORETRY);
+    }
     // CRITICAL: Win32 GUI + Shell_NotifyIconW + TrackPopupMenu + ShellExecuteW MUST use STA!
     // (Using MTA on the GUI/Tray thread causes cross-apartment deadlocks with Windows explorer.exe taskbar!)
     RoInitialize(RO_INIT_SINGLETHREADED);
@@ -563,8 +627,11 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
     if (cliSmokeTest && cliSmokeEqPreset >= 0) {
         app->smokeApplyEqPreset(static_cast<spatial::EqPresetId>(cliSmokeEqPreset));
     }
+    if (cliSmokeTest && cliSmokeEqBand >= -1) app->smokeSelectEqBand(cliSmokeEqBand);
+    if (cliSmokeTest && cliSmokeEqAutoLoud >= 0) app->smokeSetEqAutoLoud(cliSmokeEqAutoLoud != 0);
     if (cliSmokeEqOff) app->smokeSetEqMasterOff();
     if (cliSmokeOpenPopup) app->smokeRequestOpenHpPopup();
+    if (cliSmokeOpenPresetLib) app->smokeRequestOpenPresetLib(cliSmokePresetLibTab);
     if (cliSmokeStageAdv) app->smokeOpenSoundstageAdv();
     if (cliSmokeTest && cliSmokeEarWizard >= 0) app->smokeOpenEarWizard(cliSmokeEarWizard);
 
@@ -601,13 +668,15 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
     bool done = false;
     while (!done) {
         MSG msg;
+        if (g_sessionEnded) break;
+
         if (!g_windowVisible) {
             skippedIdleFrames = true;
             BOOL r = GetMessageW(&msg, nullptr, 0, 0);
             if (r <= 0) break;
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
-            app->tickPeriodic(false);
+            if (!g_sessionEnded) app->tickPeriodic(false);
             continue;
         }
 
@@ -619,7 +688,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
             DispatchMessageW(&msg);
             if (msg.message == WM_QUIT) done = true;
         }
-        if (done) break;
+        if (done || g_sessionEnded) break;
 
         if (g_justBecameVisible) {
             g_justBecameVisible = false;
@@ -849,6 +918,17 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
     }
 
     KillTimer(hwnd, 1);
+
+    if (g_isOsShutdown) {
+        // Real OS logoff/shutdown already completed synchronous audio-route & config restoration
+        // inside WM_ENDSESSION. Skip explorer.exe RPC (Shell_NotifyIconW), D3D11 teardown, and
+        // blocking WinHTTP joins; avoid destroying `app` if a wedged worker was detached on timeout.
+        g_app = nullptr;
+        app.release();
+        if (hSingleMutex) CloseHandle(hSingleMutex);
+        return 0;
+    }
+
     // CRITICAL SHUTDOWN ORDER: Detach tray icon + OSD + destroy HWND FIRST so Windows
     // explorer.exe taskbar can NEVER send synchronous messages while audio threads stop!
     app->detachShellUi();

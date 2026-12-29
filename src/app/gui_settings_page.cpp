@@ -95,15 +95,12 @@ void SpatialStageApp::renderPageSettings(float width, float height) {
 
         ImGui::PushFont(fonts_.regular, compactSet ? typo::kBody : typo::kControl);
         const float togW = CalcDolbyToggleWidth("开", "关", dpiScale_);
-        auto settingToggleRow = [&](const char* id, const char* title, const char* tip, bool* val) -> bool {
+        auto settingToggleRow = [&](const char* id, const char* title, bool* val) -> bool {
             const float rowY = ImGui::GetCursorPosY();
             const float maxLblW = std::max(dp(120.0f), lw - togW - dp(12.0f));
             const std::string disp = TruncateUtf8ToWidth(title, maxLblW);
             ImGui::SetCursorPos(ImVec2(baseX, rowY + dp(2.0f)));
             ImGui::TextColored(ImVec4(0.88f, 0.92f, 0.98f, 1.0f), "%s", disp.c_str());
-            if (tip && *tip && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-                DolbyTooltip(tip, dpiScale_);
-            }
             ImGui::SameLine();
             ImGui::SetCursorPos(ImVec2(baseX + lw - togW, rowY));
             const bool hit = DolbyToggle(id, val, "开", "关", dpiScale_);
@@ -111,14 +108,14 @@ void SpatialStageApp::renderPageSettings(float width, float height) {
             return hit;
         };
 
-        if (settingToggleRow("##set_osd", "切换时显示桌面提示弹窗 (OSD)", nullptr, &config_.osdEnabled)) {
+        if (settingToggleRow("##set_osd", "切换时显示桌面提示弹窗 (OSD)", &config_.osdEnabled)) {
             audioCtrl_.setOsdEnabled(config_.osdEnabled);
             changed = true;
         }
-        if (settingToggleRow("##set_tray", "关闭窗口时最小化到托盘", nullptr, &config_.closeToTray)) {
+        if (settingToggleRow("##set_tray", "关闭窗口时最小化到托盘", &config_.closeToTray)) {
             changed = true;
         }
-        if (settingToggleRow("##set_boot", "开机自动启动并静默进托盘", nullptr, &config_.launchAtLogin)) {
+        if (settingToggleRow("##set_boot", "开机自动启动并静默进托盘", &config_.launchAtLogin)) {
             ConfigStore::setLaunchAtLogin(config_.launchAtLogin);
             changed = true;
         }
@@ -228,9 +225,6 @@ void SpatialStageApp::renderPageSettings(float width, float height) {
             if (DolbySegmented("##set_bridge_lat", tightSeg ? brItemsShort : brItemsFull, 3, &brIdx,
                                lw, dp(compactSet ? 27.0f : 34.0f), dpiScale_)) {
                 applyBridgeLatencyProfile(static_cast<BridgeLatencyProfile>(brIdx), /*isManual=*/true, true);
-            }
-            if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-                DolbyTooltip("标准：稳健 · 低延迟：竞技 · 独占：最低延迟", dpiScale_);
             }
             ImGui::PopFont();
         }

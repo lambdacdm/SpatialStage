@@ -690,18 +690,21 @@ static void testAutoEqStoreSecurityAndConfigPersistence() {
         for (int i = 0; i < 4; ++i) {
             if (inCfg.blueScenes[i].eqEnabled || inCfg.greenScenes[i].eqEnabled) anyGhostEq = true;
         }
-        // In v14, legacy unbound GEQ+Shelves migrates cleanly into Stage-B flavorEq (with hpCalEq OFF -> zero double-EQ!)
+        // In v14->v17, legacy unbound GEQ+Shelves migrates cleanly into Stage-B flavorEq (with hpCalEq OFF -> zero double-EQ!)
+        // and legacy manual Preamp (-1.8 dB) is preserved in savedManualPreampDb while Auto-Loudness keeps flavorUserPreampDb=0.0!
         CHECK(ok &&
               !inCfg.params.hpCalEqEnabled &&
               inCfg.params.flavorEqEnabled &&
-              std::abs(inCfg.params.flavorUserPreampDb - (-1.8f)) < 0.02f &&
+              inCfg.params.eqAutoLoudnessEnabled &&
+              std::abs(inCfg.params.flavorUserPreampDb) < 0.01f &&
+              std::abs(inCfg.blueScenes[0].savedManualPreampDb - (-1.8f)) < 0.02f &&
               inCfg.params.flavorPeqCount >= 12 &&
               std::abs(inCfg.params.flavorPeq[0].gainDb - 3.5f) < 0.02f &&
               std::abs(inCfg.params.flavorPeq[5].gainDb - (-2.0f)) < 0.02f &&
               !anyGhostEq,
-              "v11->v14 Legacy GEQ+Shelves -> Stage-B flavorEq migration: bands=%d, b0=%+.2f, b5=%+.2f, pre=%+.2f, hpOn=%d, ghostEq=%d",
+              "v11->v17 Legacy GEQ+Shelves -> Stage-B flavorEq migration: bands=%d, b0=%+.2f, b5=%+.2f, savedPre=%+.2f, hpOn=%d, ghostEq=%d",
               inCfg.params.flavorPeqCount, inCfg.params.flavorPeq[0].gainDb, inCfg.params.flavorPeq[5].gainDb,
-              inCfg.params.flavorUserPreampDb, inCfg.params.hpCalEqEnabled ? 1 : 0, anyGhostEq ? 1 : 0);
+              inCfg.blueScenes[0].savedManualPreampDb, inCfg.params.hpCalEqEnabled ? 1 : 0, anyGhostEq ? 1 : 0);
         DeleteFileW(cfgPath.c_str());
     }
 
@@ -1354,7 +1357,9 @@ static void testConfigStoreV14RoundTripAndCollisionGuard() {
     outCfg.blueScenes[static_cast<size_t>(SceneSlot::Music)].flavorPeqCount = 2;
     outCfg.blueScenes[static_cast<size_t>(SceneSlot::Music)].flavorPeq[0] = { true, 0, 2200.0f, 2.8f, 0.95f };
     outCfg.blueScenes[static_cast<size_t>(SceneSlot::Music)].flavorPeq[1] = { true, 1, 100.0f, -1.5f, 0.71f };
+    outCfg.blueScenes[static_cast<size_t>(SceneSlot::Music)].eqAutoLoudnessEnabled = false;
     outCfg.blueScenes[static_cast<size_t>(SceneSlot::Music)].flavorUserPreampDb = -1.5f;
+    outCfg.blueScenes[static_cast<size_t>(SceneSlot::Music)].savedManualPreampDb = -1.5f;
     outCfg.userEqSlots[0].name = "深夜人声";
     outCfg.userEqSlots[0].hasData = true;
     outCfg.userEqSlots[0].bandCount = 1;
@@ -1532,7 +1537,7 @@ static void testWave2AtomicConfigAndAudioControlWorker() {
             std::ifstream ifs(cfgFile, std::ios::binary);
             rawAfterMig.assign((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
         }
-        const bool wroteV16 = (rawAfterMig.find("dspTuningVersion=16") != std::string::npos);
+        const bool wroteV17 = (rawAfterMig.find("dspTuningVersion=17") != std::string::npos);
         const bool noUserTrimWritten = (rawAfterMig.find("userTrimDb=") == std::string::npos);
 
         // Verify both non-write-through (GUI hot path) and write-through (shutdown) + empty-path guard
@@ -1562,13 +1567,13 @@ static void testWave2AtomicConfigAndAudioControlWorker() {
         }
         std::filesystem::remove_all(testDir, ec);
 
-        CHECK(loadOk && wroteV16 && noUserTrimWritten && saveFastOk && saveSyncOk && rejectEmpty &&
+        CHECK(loadOk && wroteV17 && noUserTrimWritten && saveFastOk && saveSyncOk && rejectEmpty &&
               legacyDefaultFalse && saveMasterOk && masterRoundTripOk && strayTmpFiles == 0 &&
               std::abs(migCfg.params.personalHearingStrength - 1.00f) < 0.005f &&
               std::abs(migCfg.params.hpCalUserPreampDb) < 0.005f &&
               std::abs(migCfg.params.userTrimDb) < 1e-6f,
-              "Atomic ConfigStore migration persist + eqMasterBypass round-trip + userTrimDb scrub + 0 stray .tmp files passed (wroteV16=%d, noTrim=%d, masterRT=%d, tmp=%d)",
-              wroteV16 ? 1 : 0, noUserTrimWritten ? 1 : 0, masterRoundTripOk ? 1 : 0, strayTmpFiles);
+              "Atomic ConfigStore migration persist + eqMasterBypass round-trip + userTrimDb scrub + 0 stray .tmp files passed (wroteV17=%d, noTrim=%d, masterRT=%d, tmp=%d)",
+              wroteV17 ? 1 : 0, noUserTrimWritten ? 1 : 0, masterRoundTripOk ? 1 : 0, strayTmpFiles);
     }
 
     // 2. Headless IAudioTransport polymorphism & AudioControlWorker decoupling (ZERO ImGui/GUI deps!)
@@ -1583,6 +1588,9 @@ static void testWave2AtomicConfigAndAudioControlWorker() {
                 running.store(true, std::memory_order_release);
                 tel.state.store(static_cast<int>(BridgeState::Running), std::memory_order_release);
                 return true;
+            }
+            void signalStop() noexcept override {
+                signalStopCount.fetch_add(1, std::memory_order_relaxed);
             }
             void stop() override {
                 running.store(false, std::memory_order_release);
@@ -1600,6 +1608,7 @@ static void testWave2AtomicConfigAndAudioControlWorker() {
             std::wstring lastPhys;
             OutputTarget lastTarget = OutputTarget::Headphones;
             std::atomic<bool> running{false};
+            std::atomic<int> signalStopCount{0};
             std::atomic<BridgeLatencyProfile> profile{BridgeLatencyProfile::Standard};
             bool exclusiveAllowed = false;
             bool unplugged = false;
@@ -1631,13 +1640,209 @@ static void testWave2AtomicConfigAndAudioControlWorker() {
         const bool noPref = !worker.consumePreferenceSync(pref);
         worker.drainPendingOsds(osds);
         worker.stop();
+        worker.stopForSystemShutdown(500); // fast bounded OS-shutdown path
         worker.stop(); // idempotent
 
         CHECK(startOk && sawRunning && sawStopped && sameTel &&
               worker.latencyProfile() == BridgeLatencyProfile::LowLatency &&
-              mock.exclusiveAllowed && noSnap && noPref && osds.empty(),
-              "Headless IAudioTransport + AudioControlWorker control-plane forwarding & safe no-op lifecycle passed");
+              mock.exclusiveAllowed && mock.signalStopCount.load() >= 3 &&
+              !worker.wasDetachedOnShutdown() && noSnap && noPref && osds.empty(),
+              "Headless IAudioTransport + AudioControlWorker control-plane forwarding & bounded shutdown passed");
     }
+}
+
+static void testShutdownRecoveryAndRegistryHardening() {
+    std::printf("\n=== Shutdown Recovery & Registry Scrub Hardening Tests ===\n");
+
+    const wchar_t* kTestRegBase = L"Software\\SpatialStage_Test_ShutdownScrub";
+    RegDeleteTreeW(HKEY_CURRENT_USER, kTestRegBase);
+
+    const std::wstring fakeVirtId = L"{0.0.0.00000000}.{fd30cd0e-06e3-4e80-beaa-004d711b91c2}";
+    const std::wstring fakePhysId = L"{0.0.0.00000000}.{b319ea64-b4d0-4452-abbc-86bd04216da0}";
+    const std::wstring fakeVirtSwd = AppRouter::formatSwdRenderId(fakeVirtId);
+    const std::wstring fakePhysSwd = AppRouter::formatSwdRenderId(fakePhysId);
+
+    auto createSubkey = [&](const wchar_t* sub, const std::wstring& defVal) -> HKEY {
+        HKEY h = nullptr;
+        const std::wstring path = std::wstring(kTestRegBase) + L"\\" + sub;
+        if (RegCreateKeyExW(HKEY_CURRENT_USER, path.c_str(), 0, nullptr, 0,
+                            KEY_READ | KEY_WRITE, nullptr, &h, nullptr) != ERROR_SUCCESS) {
+            return nullptr;
+        }
+        RegSetValueExW(h, nullptr, 0, REG_SZ,
+                       reinterpret_cast<const BYTE*>(defVal.c_str()),
+                       static_cast<DWORD>((defVal.size() + 1) * sizeof(wchar_t)));
+        return h;
+    };
+
+    auto regValueExists = [&](const wchar_t* sub, const wchar_t* valName) -> bool {
+        HKEY h = nullptr;
+        const std::wstring path = std::wstring(kTestRegBase) + L"\\" + sub;
+        if (RegOpenKeyExW(HKEY_CURRENT_USER, path.c_str(), 0, KEY_READ, &h) != ERROR_SUCCESS) return false;
+        const LSTATUS st = RegQueryValueExW(h, valName, nullptr, nullptr, nullptr, nullptr);
+        RegCloseKey(h);
+        return st == ERROR_SUCCESS;
+    };
+
+    // Subkey 1: Spotify Desktop with >1500-byte REG_SZ (tests ERROR_MORE_DATA!), REG_MULTI_SZ, and physical comms!
+    if (HKEY hSpot = createSubkey(L"spotify_sub", L"\\Device\\HarddiskVolume3\\Users\\test\\Spotify.exe")) {
+        const std::wstring hugeVal = std::wstring(900, L'x') + fakeVirtSwd; // > 1800 bytes > old 1024-byte buffer!
+        RegSetValueExW(hSpot, L"000_000", 0, REG_SZ,
+                       reinterpret_cast<const BYTE*>(hugeVal.c_str()),
+                       static_cast<DWORD>((hugeVal.size() + 1) * sizeof(wchar_t)));
+        const DWORD ts = 12345;
+        RegSetValueExW(hSpot, L"000_000_p", 0, REG_DWORD, reinterpret_cast<const BYTE*>(&ts), sizeof(ts));
+
+        std::wstring multi = L"first_entry";
+        multi.push_back(L'\0');
+        multi += fakeVirtSwd;
+        multi.push_back(L'\0');
+        multi.push_back(L'\0');
+        RegSetValueExW(hSpot, L"001_000", 0, REG_MULTI_SZ,
+                       reinterpret_cast<const BYTE*>(multi.data()),
+                       static_cast<DWORD>(multi.size() * sizeof(wchar_t)));
+        RegSetValueExW(hSpot, L"001_000_p", 0, REG_DWORD, reinterpret_cast<const BYTE*>(&ts), sizeof(ts));
+
+        // Physical headset comms route MUST survive untouched!
+        RegSetValueExW(hSpot, L"002_000", 0, REG_SZ,
+                       reinterpret_cast<const BYTE*>(fakePhysSwd.c_str()),
+                       static_cast<DWORD>((fakePhysSwd.size() + 1) * sizeof(wchar_t)));
+        RegCloseKey(hSpot);
+    }
+
+    // Subkey 2: Store/Game Pass codename AUMID where exe name differs from package name + REG_BINARY UTF-16LE!
+    if (HKEY hStore = createSubkey(L"store_game_sub", L"Microsoft.Chelan_8wekyb3d8bbwe!App")) {
+        RegSetValueExW(hStore, L"000_000", 0, REG_BINARY,
+                       reinterpret_cast<const BYTE*>(fakeVirtSwd.c_str()),
+                       static_cast<DWORD>((fakeVirtSwd.size() + 1) * sizeof(wchar_t)));
+        const DWORD ts = 67890;
+        RegSetValueExW(hStore, L"000_000_p", 0, REG_DWORD, reinterpret_cast<const BYTE*>(&ts), sizeof(ts));
+        RegCloseKey(hStore);
+    }
+
+    // Subkey 3: Unrelated UWP app ending in !App (must NOT be hit by short stem "app.exe"!)
+    if (HKEY hOther = createSubkey(L"uwp_other_sub", L"Contoso.MusicPlayer_8wekyb3d8bbwe!App")) {
+        RegSetValueExW(hOther, L"000_000", 0, REG_SZ,
+                       reinterpret_cast<const BYTE*>(fakeVirtSwd.c_str()),
+                       static_cast<DWORD>((fakeVirtSwd.size() + 1) * sizeof(wchar_t)));
+        RegCloseKey(hOther);
+    }
+
+    // 1. Short stem "app.exe" MUST NOT false-match "!App" UWP keys!
+    const int shortFalseHits = AppRouter::scrubRegistryRoutesForExe(L"app.exe", { fakeVirtId }, L"", kTestRegBase);
+    CHECK(shortFalseHits == 0 && regValueExists(L"uwp_other_sub", L"000_000"),
+          "Short exe stem 'app.exe' does not false-match UWP '!App' keys (hits=%d)", shortFalseHits);
+
+    // 2. Spotify scrub handles ERROR_MORE_DATA (>1800B) + REG_MULTI_SZ while preserving (Default) & physical 002_000!
+    const int spotRemoved = AppRouter::scrubRegistryRoutesForExe(L"Spotify.exe", { fakeVirtId }, L"", kTestRegBase);
+    CHECK(spotRemoved == 2 &&
+          !regValueExists(L"spotify_sub", L"000_000") &&
+          !regValueExists(L"spotify_sub", L"000_000_p") &&
+          !regValueExists(L"spotify_sub", L"001_000") &&
+          !regValueExists(L"spotify_sub", L"001_000_p") &&
+          regValueExists(L"spotify_sub", L"002_000") &&
+          regValueExists(L"spotify_sub", nullptr),
+          "Spotify scrub handled >1800B ERROR_MORE_DATA + REG_MULTI_SZ while keeping (Default) & physical 002_000 (removed=%d)",
+          spotRemoved);
+
+    // 3. Exact AUMID appIdentity matches codename Store app & scrubs UTF-16LE REG_BINARY!
+    const int storeRemoved = AppRouter::scrubRegistryRoutesForExe(
+        L"MCC-Win64-Shipping.exe", { fakeVirtId }, L"Microsoft.Chelan_8wekyb3d8bbwe!App", kTestRegBase);
+    CHECK(storeRemoved == 1 &&
+          !regValueExists(L"store_game_sub", L"000_000") &&
+          !regValueExists(L"store_game_sub", L"000_000_p") &&
+          regValueExists(L"store_game_sub", nullptr),
+          "Exact AUMID appIdentity scrubbed REG_BINARY UTF-16LE virtual route cleanly (removed=%d)", storeRemoved);
+
+    // 4. recoverOrphanedRegistryRoutes sweeps remaining virtual route while preserving (Default)!
+    std::vector<std::wstring> matchedExes;
+    const int orphanRemoved = AppRouter::recoverOrphanedRegistryRoutes({ fakeVirtId }, &matchedExes, kTestRegBase);
+    CHECK(orphanRemoved == 1 &&
+          !regValueExists(L"uwp_other_sub", L"000_000") &&
+          regValueExists(L"uwp_other_sub", nullptr),
+          "recoverOrphanedRegistryRoutes scrubbed remaining virtual route & preserved (Default) (removed=%d)",
+          orphanRemoved);
+
+    RegDeleteTreeW(HKEY_CURRENT_USER, kTestRegBase);
+}
+
+static void testConfigStoreV17AutoLoudnessAndMigration() {
+    std::printf("\n=== Test: ConfigStore v17 Auto-Loudness Migration, Invariants & Round-Trip ===\n");
+    const std::filesystem::path tmpDir = std::filesystem::temp_directory_path();
+    const std::wstring iniPath = (tmpDir / L"spatialstage_test_v17_autoloud.ini").wstring();
+    std::error_code ec;
+    std::filesystem::remove(iniPath, ec);
+
+    // 1. Legacy v16 config with manual Preamp in scene & userEqSlot 0 -> v17 preserves savedManualPreampDb & slot manual mode!
+    {
+        std::ofstream f(std::filesystem::path(iniPath), std::ios::trunc);
+        f << "dspTuningVersion=16\n";
+        f << "activeBlueScene=0\n";
+        f << "b0_flavorEqEnabled=1\n";
+        f << "b0_flavorUserPreampDb=-2.5\n";
+        f << "b0_flavorPeqCount=1\n";
+        f << "b0_flavorBand0=1,0,1000,3.0,1.41\n";
+        f << "userEq0_name=MySlot\n";
+        f << "userEq0_hasData=1\n";
+        f << "userEq0_preamp=-1.8\n";
+        f << "userEq0_count=1\n";
+        f << "userEq0_band0=1,0,500,2.5,1.0\n";
+        f << "userEq1_name=FlatSlot\n";
+        f << "userEq1_hasData=1\n";
+        f << "userEq1_preamp=0.0\n";
+        f << "userEq1_count=1\n";
+        f << "userEq1_band0=1,0,1000,2.0,1.0\n";
+    }
+    AppConfig loaded{};
+    const bool okMig = ConfigStore::loadFromPath(iniPath, loaded, /*persistMigration=*/true);
+    const auto& b0 = loaded.blueScenes[0];
+    CHECK(okMig &&
+          b0.eqAutoLoudnessEnabled &&
+          std::abs(b0.flavorUserPreampDb) < 1e-4f &&
+          std::abs(b0.savedManualPreampDb - (-2.5f)) < 1e-3f &&
+          loaded.params.eqAutoLoudnessEnabled &&
+          std::abs(loaded.params.flavorUserPreampDb) < 1e-4f &&
+          !loaded.userEqSlots[0].eqAutoLoudnessEnabled &&
+          std::abs(loaded.userEqSlots[0].userPreampDb - (-1.8f)) < 1e-3f &&
+          loaded.userEqSlots[1].eqAutoLoudnessEnabled &&
+          std::abs(loaded.userEqSlots[1].userPreampDb) < 1e-4f,
+          "v16->v17 migration preserves savedManualPreampDb (-2.5), enforces autoLoud=>0 preamp, preserves slot0 (-1.8)");
+
+    // 2. Round-trip v17 save/load with manual mode on b0 and auto-loudness + savedManualPreampDb on b1
+    loaded.blueScenes[0].eqAutoLoudnessEnabled = false;
+    loaded.blueScenes[0].flavorUserPreampDb = -3.5f;
+    loaded.blueScenes[0].savedManualPreampDb = -3.5f;
+    loaded.blueScenes[1].eqAutoLoudnessEnabled = true;
+    loaded.blueScenes[1].flavorUserPreampDb = 0.0f;
+    loaded.blueScenes[1].savedManualPreampDb = +2.0f;
+    ConfigStore::applySceneProfile(loaded.params, loaded.blueScenes[0]);
+    CHECK(ConfigStore::saveToPath(iniPath, loaded, false), "v17 saveToPath succeeded");
+
+    AppConfig rt{};
+    CHECK(ConfigStore::loadFromPath(iniPath, rt, false), "v17 loadFromPath succeeded");
+    CHECK(!rt.blueScenes[0].eqAutoLoudnessEnabled &&
+          std::abs(rt.blueScenes[0].flavorUserPreampDb - (-3.5f)) < 1e-3f &&
+          std::abs(rt.blueScenes[0].savedManualPreampDb - (-3.5f)) < 1e-3f &&
+          rt.blueScenes[1].eqAutoLoudnessEnabled &&
+          std::abs(rt.blueScenes[1].flavorUserPreampDb) < 1e-4f &&
+          std::abs(rt.blueScenes[1].savedManualPreampDb - (+2.0f)) < 1e-3f &&
+          !rt.userEqSlots[0].eqAutoLoudnessEnabled &&
+          std::abs(rt.userEqSlots[0].userPreampDb - (-1.8f)) < 1e-3f,
+          "v17 round-trip preserves eqAutoLoudnessEnabled, flavorUserPreampDb, savedManualPreampDb & userEqSlots");
+
+    // 3. isSceneAtDefault detects eqAutoLoudnessEnabled=false & non-zero flavorUserPreampDb
+    SceneProfile defMusic = ConfigStore::defaultSceneProfile(false, SceneSlot::Music);
+    CHECK(ConfigStore::isSceneAtDefault(false, SceneSlot::Music, defMusic), "Default Music scene is at default");
+    SceneProfile modAuto = defMusic;
+    modAuto.eqAutoLoudnessEnabled = false;
+    CHECK(!ConfigStore::isSceneAtDefault(false, SceneSlot::Music, modAuto),
+          "isSceneAtDefault returns false when eqAutoLoudnessEnabled=false");
+    SceneProfile modPre = defMusic;
+    modPre.flavorUserPreampDb = -1.5f;
+    CHECK(!ConfigStore::isSceneAtDefault(false, SceneSlot::Music, modPre),
+          "isSceneAtDefault returns false when flavorUserPreampDb!=0");
+
+    std::filesystem::remove(iniPath, ec);
 }
 #endif
 
@@ -1657,6 +1862,8 @@ int main() {
     testAutoEqStoreSecurityAndConfigPersistence();
     testConfigStoreV14RoundTripAndCollisionGuard();
     testWave2AtomicConfigAndAudioControlWorker();
+    testShutdownRecoveryAndRegistryHardening();
+    testConfigStoreV17AutoLoudnessAndMigration();
 #endif
 
     std::printf("\n============================================\n");

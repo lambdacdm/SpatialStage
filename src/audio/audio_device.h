@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <functional>
 #include <string>
 #include <vector>
@@ -53,6 +54,9 @@ public:
     // Enumerate all active Render endpoints (requires COM initialized on calling thread).
     static std::vector<AudioEndpointInfo> enumerateRenderEndpoints();
 
+    // Enumerate ALL virtual sink IDs including DISABLED & UNPLUGGED (used for WAL recovery & registry scrubbing).
+    static std::vector<std::wstring> enumerateAllVirtualSinkIds();
+
     // Hard classifier: prevents virtual sinks from ever appearing as physical DAC output.
     static bool isVirtualAudioName(const std::wstring& friendlyName);
 
@@ -61,12 +65,15 @@ public:
     //    (catches dead black-hole sinks like VBMatrix In 1 when VBMatrix.exe is closed!).
     //  - Also detects whether loopback is pre-volume (like Voicemeeter VAIO -> needs Volume Mirroring!)
     //    or post-volume.
+    //  - Optional `cancelFlag` aborts within 2 ms during Windows shutdown/stop!
     static bool probeVirtualSinkLoopback(const std::wstring& endpointId,
                                          bool* outPassesAudio,
-                                         bool* outIsPostVolume = nullptr);
+                                         bool* outIsPostVolume = nullptr,
+                                         const std::atomic<bool>* cancelFlag = nullptr);
 
     // Pick best working virtual sink (probes candidates to reject dead black-hole sinks!).
-    static std::wstring chooseBestVirtualSink(std::vector<AudioEndpointInfo>& endpoints);
+    static std::wstring chooseBestVirtualSink(std::vector<AudioEndpointInfo>& endpoints,
+                                              const std::atomic<bool>* cancelFlag = nullptr);
 
     // Pick best physical output (prefers default console if physical, else first physical).
     static std::wstring chooseBestPhysicalOutput(const std::vector<AudioEndpointInfo>& endpoints);

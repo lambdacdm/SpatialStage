@@ -5789,7 +5789,10 @@ static void testV16UnifiedEqMasterAndCombinedPreamp() {
 
     // 2. eqMasterBypass=true -> exact 0.000e+00 bypass of BOTH hpCalEq & flavorEq, 0 RT allocs
     {
-        SpatialEngine engByp, engDry;
+        auto engBypP = std::make_unique<SpatialEngine>();
+        auto engDryP = std::make_unique<SpatialEngine>();
+        auto& engByp = *engBypP;
+        auto& engDry = *engDryP;
         engByp.prepare(48000);
         engDry.prepare(48000);
 
@@ -5839,7 +5842,8 @@ static void testV16UnifiedEqMasterAndCombinedPreamp() {
 
     // 3. Zero double-preamp spike & 0 RT allocs across HP+Flavor -> Flavor -> Master OFF -> ON transitions
     {
-        SpatialEngine eng;
+        auto engP = std::make_unique<SpatialEngine>();
+        auto& eng = *engP;
         eng.prepare(48000);
         SpatialParams p{};
         p.spatialEnabled = false;
@@ -5887,7 +5891,10 @@ static void testV16UnifiedEqMasterAndCombinedPreamp() {
 
     // 4. Clinical Hearing Test isolation from flavorEq & flavorUserPreampDb (including 20 ms fadeout after stopImmediate!)
     {
-        SpatialEngine engFlav, engRef;
+        auto engFlavP = std::make_unique<SpatialEngine>();
+        auto engRefP = std::make_unique<SpatialEngine>();
+        auto& engFlav = *engFlavP;
+        auto& engRef = *engRefP;
         engFlav.prepare(48000);
         engRef.prepare(48000);
 
@@ -5923,6 +5930,156 @@ static void testV16UnifiedEqMasterAndCombinedPreamp() {
         }
         CHECK(maxDiff == 0.0f,
               "Clinical Hearing Test & 20ms fadeout bit-exact isolation from flavorEq/Preamp: maxDiff=%.3e", maxDiff);
+    }
+
+    // 5. v17 Unified Auto-Loudness toggle (eqAutoLoudnessEnabled=false on Flavor-only, 0-band HP-only, HP+Flavor)
+    //    AND Clinical audiometry immunity (always preserves Headphone AutoEq equal-loudness & ignores user Preamp!)
+    {
+        // 5a: 0-band HD 650 headphone-only manual Preamp (-3.0 dB) with eqAutoLoudnessEnabled=false
+        auto engHp0P = std::make_unique<SpatialEngine>();
+        auto engDryP = std::make_unique<SpatialEngine>();
+        auto& engHp0 = *engHp0P;
+        auto& engDry = *engDryP;
+        engHp0.prepare(48000);
+        engDry.prepare(48000);
+        SpatialParams pDry{};
+        pDry.spatialEnabled = false;
+        pDry.flavorEqEnabled = false;
+        pDry.hpCalEqEnabled = false;
+        engDry.publishParams(pDry);
+
+        SpatialParams pHp0 = pDry;
+        pHp0.hpCalEqEnabled = true;
+        pHp0.hpCalPeqCount = 0; // e.g., HD 650 matched to HD 650 target (0 PEQ bands)
+        pHp0.flavorEqEnabled = false;
+        pHp0.eqAutoLoudnessEnabled = false;
+        pHp0.flavorUserPreampDb = -3.0f;
+        engHp0.publishParams(pHp0);
+
+        std::array<float, 256> iL{}, iR{}, oL{}, oR{}, oDL{}, oDR{};
+        double rmsHp = 0.0, rmsDry = 0.0;
+        g_rtAllocCount = 0;
+        g_forbidRtAlloc = true;
+        for (int b = 0; b < 24; ++b) {
+            for (int i = 0; i < 256; ++i) {
+                const float t = static_cast<float>(b * 256 + i) / 48000.0f;
+                const float s = 0.25f * std::sin(2.0f * kPi * 1000.0f * t);
+                iL[static_cast<size_t>(i)] = s;
+                iR[static_cast<size_t>(i)] = s;
+            }
+            engHp0.processStereoBlock(iL.data(), iR.data(), oL.data(), oR.data());
+            engDry.processStereoBlock(iL.data(), iR.data(), oDL.data(), oDR.data());
+            if (b >= 12) {
+                for (int i = 0; i < 256; ++i) {
+                    rmsHp  += static_cast<double>(oL[static_cast<size_t>(i)]) * oL[static_cast<size_t>(i)];
+                    rmsDry += static_cast<double>(oDL[static_cast<size_t>(i)]) * oDL[static_cast<size_t>(i)];
+                }
+            }
+        }
+        g_forbidRtAlloc = false;
+        const double hp0GainDb = 10.0 * std::log10((rmsHp + 1e-18) / (rmsDry + 1e-18));
+        CHECK(std::abs(hp0GainDb - (-3.0)) < 0.08 && g_rtAllocCount == 0,
+              "0-band HP-only manual Preamp (-3.0 dB) applies cleanly (0 RT alloc): measured=%.3f dB allocs=%d",
+              hp0GainDb, g_rtAllocCount);
+
+        // 5b: Flavor-only (+6 dB @ 1 kHz) + eqAutoLoudnessEnabled=false + manual Preamp -3.0 dB => net +3.0 dB @ 1 kHz
+        auto engManP = std::make_unique<SpatialEngine>();
+        auto& engMan = *engManP;
+        engMan.prepare(48000);
+        SpatialParams pMan = pDry;
+        pMan.flavorEqEnabled = true;
+        pMan.flavorPeqCount = 1;
+        pMan.flavorPeq[0] = { true, 0, 1000.0f, +6.0f, 1.41f };
+        pMan.eqAutoLoudnessEnabled = false;
+        pMan.flavorUserPreampDb = -3.0f;
+        engMan.publishParams(pMan);
+
+        g_rtAllocCount = 0;
+        g_forbidRtAlloc = true;
+        for (int b = 0; b < 32; ++b) {
+            for (int i = 0; i < 256; ++i) {
+                const float t = static_cast<float>(b * 256 + i) / 48000.0f;
+                const float s = 0.15f * std::sin(2.0f * kPi * 1000.0f * t);
+                iL[static_cast<size_t>(i)] = s;
+                iR[static_cast<size_t>(i)] = s;
+            }
+            engMan.processStereoBlock(iL.data(), iR.data(), oL.data(), oR.data());
+            if (b == 24) {
+                // Toggle Auto-Loudness back ON mid-stream -> 0 RT allocs & finite clickless ramp
+                pMan.eqAutoLoudnessEnabled = true;
+                pMan.flavorUserPreampDb = 0.0f;
+                engMan.publishParams(pMan);
+            }
+        }
+        g_forbidRtAlloc = false;
+        const int rtAllocsMan = g_rtAllocCount;
+
+        auto engManSettledP = std::make_unique<SpatialEngine>();
+        auto& engManSettled = *engManSettledP;
+        engManSettled.prepare(48000);
+        pMan.eqAutoLoudnessEnabled = false;
+        pMan.flavorUserPreampDb = -3.0f;
+        engManSettled.publishParams(pMan);
+        double rmsSet = 0.0, rmsRef = 0.0;
+        for (int b = 0; b < 24; ++b) {
+            for (int i = 0; i < 256; ++i) {
+                const float t = static_cast<float>(b * 256 + i) / 48000.0f;
+                const float s = 0.15f * std::sin(2.0f * kPi * 1000.0f * t);
+                iL[static_cast<size_t>(i)] = s;
+                iR[static_cast<size_t>(i)] = s;
+            }
+            engManSettled.processStereoBlock(iL.data(), iR.data(), oL.data(), oR.data());
+            engDry.processStereoBlock(iL.data(), iR.data(), oDL.data(), oDR.data());
+            if (b >= 12) {
+                for (int i = 0; i < 256; ++i) {
+                    rmsSet += static_cast<double>(oL[static_cast<size_t>(i)]) * oL[static_cast<size_t>(i)];
+                    rmsRef += static_cast<double>(oDL[static_cast<size_t>(i)]) * oDL[static_cast<size_t>(i)];
+                }
+            }
+        }
+        const double manGainDb = 10.0 * std::log10((rmsSet + 1e-18) / (rmsRef + 1e-18));
+        CHECK(std::abs(manGainDb - (+3.0)) < 0.15 && rtAllocsMan == 0,
+              "eqAutoLoudnessEnabled=false bypasses auto-loudness & applies manual Preamp (+6-3=+3 dB): measured=%.3f dB allocs=%d",
+              manGainDb, rtAllocsMan);
+
+        // 5c: Clinical Audiometry ALWAYS retains Headphone AutoEq equal-loudness & ignores user Preamp even if eqAutoLoudnessEnabled=false!
+        auto engClinOffP = std::make_unique<SpatialEngine>();
+        auto engClinAutoP = std::make_unique<SpatialEngine>();
+        auto& engClinOff = *engClinOffP;
+        auto& engClinAuto = *engClinAutoP;
+        engClinOff.prepare(48000);
+        engClinAuto.prepare(48000);
+        SpatialParams pClinAuto = pDry;
+        pClinAuto.hpCalEqEnabled = true;
+        pClinAuto.hpCalPeqCount = 1;
+        pClinAuto.hpCalPeq[0] = { true, 0, 1000.0f, +6.0f, 1.41f };
+        pClinAuto.eqAutoLoudnessEnabled = true;
+        pClinAuto.flavorUserPreampDb = 0.0f;
+        engClinAuto.publishParams(pClinAuto);
+
+        SpatialParams pClinOff = pClinAuto;
+        pClinOff.eqAutoLoudnessEnabled = false;
+        pClinOff.flavorUserPreampDb = +6.0f;
+        pClinOff.flavorEqEnabled = true;
+        pClinOff.flavorPeqCount = 1;
+        pClinOff.flavorPeq[0] = { true, 0, 250.0f, +9.0f, 1.2f };
+        engClinOff.publishParams(pClinOff);
+
+        std::array<float, 256> z{}, oLA{}, oRA{}, oLB{}, oRB{};
+        float maxClinDiff = 0.0f;
+        for (int b = 0; b < 20; ++b) {
+            engClinAuto.hearingTestMut().keepAlive(HearingTestMode::ReferenceNoise, 3, 1000.0f, -19.0f, 0.0f);
+            engClinOff.hearingTestMut().keepAlive(HearingTestMode::ReferenceNoise, 3, 1000.0f, -19.0f, 0.0f);
+            engClinAuto.processStereoBlock(z.data(), z.data(), oLA.data(), oRA.data());
+            engClinOff.processStereoBlock(z.data(), z.data(), oLB.data(), oRB.data());
+            for (int i = 0; i < 256; ++i) {
+                maxClinDiff = std::max(maxClinDiff, std::abs(oLA[static_cast<size_t>(i)] - oLB[static_cast<size_t>(i)]));
+                maxClinDiff = std::max(maxClinDiff, std::abs(oRA[static_cast<size_t>(i)] - oRB[static_cast<size_t>(i)]));
+            }
+        }
+        CHECK(maxClinDiff == 0.0f,
+              "Clinical audiometry bit-exact parity even with eqAutoLoudnessEnabled=false & +6dB Preamp: maxDiff=%.3e",
+              maxClinDiff);
     }
 }
 

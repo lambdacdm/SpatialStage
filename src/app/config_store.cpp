@@ -167,12 +167,14 @@ void writeSceneProfile(std::ofstream& f, const std::string& pfx, const SceneProf
     f << pfx << "levelerStrength=" << static_cast<int>(s.levelerStrength) << "\n";
     f << pfx << "eqEnabled=" << (s.eqEnabled ? 1 : 0) << "\n";
     f << pfx << "eqMasterBypass=" << (s.eqMasterBypass ? 1 : 0) << "\n";
+    f << pfx << "eqAutoLoud=" << (s.eqAutoLoudnessEnabled ? 1 : 0) << "\n";
     f << pfx << "flavorEqEnabled=" << (s.flavorEqEnabled ? 1 : 0) << "\n";
     f << pfx << "flavorPresetId=" << static_cast<int>(s.flavorPresetId) << "\n";
     f << pfx << "flavorManualModified=" << (s.flavorManualModified ? 1 : 0) << "\n";
     f << pfx << "movieEqAutoLinked=" << (s.movieEqAutoLinked ? 1 : 0) << "\n";
     f << pfx << "activeCustomEqSlot=" << s.activeCustomEqSlot << "\n";
     f << pfx << "flavorUserPreampDb=" << (std::isfinite(s.flavorUserPreampDb) ? std::clamp(s.flavorUserPreampDb, -12.0f, 12.0f) : 0.0f) << "\n";
+    f << pfx << "savedManPre=" << (std::isfinite(s.savedManualPreampDb) ? std::clamp(s.savedManualPreampDb, -12.0f, 12.0f) : 0.0f) << "\n";
     const int nf = std::clamp(s.flavorPeqCount, 0, kMaxCustomPeqBands);
     f << pfx << "flavorPeqCount=" << nf << "\n";
     for (int i = 0; i < nf; ++i) {
@@ -219,6 +221,7 @@ bool parseSceneField(SceneProfile& s, const std::string& field, const std::strin
     if (field == "levelerStrength") { s.levelerStrength = static_cast<LevelerStrength>(std::clamp(asInt(), 0, 3)); return true; }
     if (field == "eqEnabled") { s.eqEnabled = (asInt() != 0); return true; }
     if (field == "eqMasterBypass") { s.eqMasterBypass = (asInt() != 0); return true; }
+    if (field == "eqAutoLoud") { s.eqAutoLoudnessEnabled = (asInt() != 0); return true; }
     if (field == "flavorEqEnabled") { s.flavorEqEnabled = (asInt() != 0); return true; }
     if (field == "flavorPresetId") {
         s.flavorPresetId = static_cast<EqPresetId>(std::clamp(asInt(), 0, static_cast<int>(EqPresetId::Count) - 1));
@@ -228,6 +231,7 @@ bool parseSceneField(SceneProfile& s, const std::string& field, const std::strin
     if (field == "movieEqAutoLinked") { s.movieEqAutoLinked = (asInt() != 0); return true; }
     if (field == "activeCustomEqSlot") { s.activeCustomEqSlot = std::clamp(asInt(), -1, 2); return true; }
     if (field == "flavorUserPreampDb") { s.flavorUserPreampDb = std::clamp(asFlt(), -12.0f, 12.0f); return true; }
+    if (field == "savedManPre") { s.savedManualPreampDb = std::clamp(asFlt(), -12.0f, 12.0f); return true; }
     if (field == "flavorPeqCount") { s.flavorPeqCount = std::clamp(asInt(), 0, kMaxCustomPeqBands); return true; }
     if (field.rfind("flavorBand", 0) == 0) {
         const int idx = std::atoi(field.c_str() + 10);
@@ -519,11 +523,14 @@ void ConfigStore::applySceneProfile(SpatialParams& dst, const SceneProfile& src)
     dst.levelerStrength = src.levelerStrength;
     dst.eqEnabled = src.eqEnabled;
 
-    // Stage-B Scene Flavor EQ & Unified Master Bypass sync
+    // Stage-B Scene Flavor EQ & Unified Master Bypass / Auto-Loudness sync
     dst.eqMasterBypass = src.eqMasterBypass;
+    dst.eqAutoLoudnessEnabled = src.eqAutoLoudnessEnabled;
     dst.flavorEqEnabled = src.flavorEqEnabled;
     dst.flavorPeqCount = std::clamp(src.flavorPeqCount, 0, kMaxCustomPeqBands);
-    dst.flavorUserPreampDb = std::isfinite(src.flavorUserPreampDb) ? std::clamp(src.flavorUserPreampDb, -12.0f, 12.0f) : 0.0f;
+    dst.flavorUserPreampDb = src.eqAutoLoudnessEnabled
+        ? 0.0f
+        : (std::isfinite(src.flavorUserPreampDb) ? std::clamp(src.flavorUserPreampDb, -12.0f, 12.0f) : 0.0f);
     for (int i = 0; i < kMaxCustomPeqBands; ++i) {
         dst.flavorPeq[i] = (i < dst.flavorPeqCount) ? src.flavorPeq[static_cast<size_t>(i)] : PeqBandSpec{};
     }
@@ -556,9 +563,15 @@ void ConfigStore::captureSceneProfile(SceneProfile& dst, const SpatialParams& sr
     dst.eqEnabled = src.eqEnabled;
 
     dst.eqMasterBypass = src.eqMasterBypass;
+    dst.eqAutoLoudnessEnabled = src.eqAutoLoudnessEnabled;
     dst.flavorEqEnabled = src.flavorEqEnabled;
     dst.flavorPeqCount = std::clamp(src.flavorPeqCount, 0, kMaxCustomPeqBands);
-    dst.flavorUserPreampDb = std::isfinite(src.flavorUserPreampDb) ? std::clamp(src.flavorUserPreampDb, -12.0f, 12.0f) : 0.0f;
+    dst.flavorUserPreampDb = src.eqAutoLoudnessEnabled
+        ? 0.0f
+        : (std::isfinite(src.flavorUserPreampDb) ? std::clamp(src.flavorUserPreampDb, -12.0f, 12.0f) : 0.0f);
+    if (!src.eqAutoLoudnessEnabled) {
+        dst.savedManualPreampDb = dst.flavorUserPreampDb;
+    }
     for (int i = 0; i < kMaxCustomPeqBands; ++i) {
         dst.flavorPeq[static_cast<size_t>(i)] = (i < dst.flavorPeqCount) ? src.flavorPeq[i] : PeqBandSpec{};
     }
@@ -575,8 +588,10 @@ bool ConfigStore::isSceneAtDefault(bool isGreen, SceneSlot slot, const SceneProf
     if (cur.roomProfile != def.roomProfile) return false;
     if (cur.levelerStrength != def.levelerStrength) return false;
     if (cur.eqEnabled != def.eqEnabled) return false;
+    if (cur.eqAutoLoudnessEnabled != def.eqAutoLoudnessEnabled) return false;
     if (cur.flavorEqEnabled != def.flavorEqEnabled) return false;
     if (cur.flavorPresetId != def.flavorPresetId) return false;
+    if (!nearF(cur.flavorUserPreampDb, def.flavorUserPreampDb, 0.05f)) return false;
     if (!nearF(cur.vocalDirectMix, def.vocalDirectMix, 0.005f)) return false;
 
     if (isGreen) {
@@ -641,10 +656,11 @@ bool ConfigStore::saveToPath(const std::wstring& path, const AppConfig& cfg, boo
     if (!f) return false;
     const auto& p = cfg.params;
 
-    f << "dspTuningVersion=16\n";
+    f << "dspTuningVersion=17\n";
     f << "activeBlueScene=" << static_cast<int>(cfg.activeBlueScene) << "\n";
     f << "activeGreenScene=" << static_cast<int>(cfg.activeGreenScene) << "\n";
     f << "spatialEnabled=" << (p.spatialEnabled ? 1 : 0) << "\n";
+    f << "eqAutoLoudnessEnabled=" << (p.eqAutoLoudnessEnabled ? 1 : 0) << "\n";
     f << "inputOverride=" << static_cast<int>(p.inputOverride) << "\n";
     f << "outputTarget=" << static_cast<int>(p.outputTarget) << "\n";
 
@@ -785,6 +801,7 @@ bool ConfigStore::saveToPath(const std::wstring& path, const AppConfig& cfg, boo
         const std::string spfx = "userEq" + std::to_string(s) + "_";
         f << spfx << "name=" << sanitizeLine(slot.name) << "\n";
         f << spfx << "hasData=" << (slot.hasData ? 1 : 0) << "\n";
+        f << spfx << "autoLoud=" << (slot.eqAutoLoudnessEnabled ? 1 : 0) << "\n";
         f << spfx << "preamp=" << (std::isfinite(slot.userPreampDb) ? std::clamp(slot.userPreampDb, -12.0f, 12.0f) : 0.0f) << "\n";
         const int cnt = std::clamp(slot.bandCount, 0, kMaxCustomPeqBands);
         f << spfx << "count=" << cnt << "\n";
@@ -914,6 +931,7 @@ bool ConfigStore::loadFromPath(const std::wstring& path, AppConfig& cfg, bool pe
         else if (k == "activeGreenScene") cfg.activeGreenScene = static_cast<SceneSlot>(std::clamp(asInt(), 0, static_cast<int>(SceneSlot::Count) - 1));
         else if (k == "activePreset") legacyPreset = static_cast<PresetId>(std::clamp(asInt(), 0, 5));
         else if (k == "spatialEnabled") p.spatialEnabled = (asInt() != 0);
+        else if (k == "eqAutoLoudnessEnabled") p.eqAutoLoudnessEnabled = (asInt() != 0);
         else if (k == "inputOverride") p.inputOverride = static_cast<InputOverride>(std::clamp(asInt(), 0, 2));
         else if (k == "outputTarget") p.outputTarget = static_cast<OutputTarget>(std::clamp(asInt(), 0, 2));
         else if (k == "useCustomPeq") p.useCustomPeq = (asInt() != 0);
@@ -1076,6 +1094,7 @@ bool ConfigStore::loadFromPath(const std::wstring& path, AppConfig& cfg, bool pe
             const std::string sub = k.substr(8);
             if (sub == "name" && !v.empty()) slot.name = v.substr(0, 32);
             else if (sub == "hasData") slot.hasData = (asInt() != 0);
+            else if (sub == "autoLoud") slot.eqAutoLoudnessEnabled = (asInt() != 0);
             else if (sub == "preamp") {
                 const float pre = asFlt();
                 if (std::isfinite(pre)) slot.userPreampDb = std::clamp(pre, -12.0f, 12.0f);
@@ -1397,6 +1416,58 @@ bool ConfigStore::loadFromPath(const std::wstring& path, AppConfig& cfg, bool pe
         }
         p.hpCalUserPreampDb = 0.0f;
         migrated = true;
+    }
+
+    // v17 migration: Unified WYSIWYG Preamp <-> Auto-Loudness toggle.
+    // Preserve any legacy manual Preamp in savedManualPreampDb (and keep userEqSlots' explicit manual Preamp).
+    if (dspTuningVersion < 17) {
+        for (int i = 0; i < static_cast<int>(SceneSlot::Count); ++i) {
+            auto migrateV17Slot = [](SceneProfile& s) noexcept {
+                if (std::isfinite(s.flavorUserPreampDb) && std::abs(s.flavorUserPreampDb) >= 0.05f) {
+                    s.savedManualPreampDb = std::clamp(s.flavorUserPreampDb, -12.0f, 12.0f);
+                    s.flavorUserPreampDb = 0.0f;
+                }
+                s.eqAutoLoudnessEnabled = true;
+            };
+            migrateV17Slot(cfg.blueScenes[static_cast<size_t>(i)]);
+            migrateV17Slot(cfg.greenScenes[static_cast<size_t>(i)]);
+        }
+        for (auto& slot : cfg.userEqSlots) {
+            if (slot.hasData && std::isfinite(slot.userPreampDb) && std::abs(slot.userPreampDb) >= 0.05f) {
+                slot.eqAutoLoudnessEnabled = false;
+                slot.userPreampDb = std::clamp(slot.userPreampDb, -12.0f, 12.0f);
+            } else {
+                slot.eqAutoLoudnessEnabled = true;
+                slot.userPreampDb = 0.0f;
+            }
+        }
+        migrated = true;
+    }
+
+    // Unconditional invariant on EVERY load (including hand-edited INI):
+    // when eqAutoLoudnessEnabled == true, flavorUserPreampDb MUST be 0.0 dB so no stale offset stacks!
+    auto enforceAutoLoudInvariant = [](SceneProfile& s) noexcept {
+        if (!std::isfinite(s.flavorUserPreampDb)) s.flavorUserPreampDb = 0.0f;
+        s.flavorUserPreampDb = std::clamp(s.flavorUserPreampDb, -12.0f, 12.0f);
+        if (!std::isfinite(s.savedManualPreampDb)) s.savedManualPreampDb = 0.0f;
+        s.savedManualPreampDb = std::clamp(s.savedManualPreampDb, -12.0f, 12.0f);
+        if (s.eqAutoLoudnessEnabled) {
+            if (std::abs(s.flavorUserPreampDb) >= 0.05f) {
+                if (std::abs(s.savedManualPreampDb) < 0.05f) {
+                    s.savedManualPreampDb = s.flavorUserPreampDb;
+                }
+                s.flavorUserPreampDb = 0.0f;
+            }
+        }
+    };
+    for (int i = 0; i < static_cast<int>(SceneSlot::Count); ++i) {
+        enforceAutoLoudInvariant(cfg.blueScenes[static_cast<size_t>(i)]);
+        enforceAutoLoudInvariant(cfg.greenScenes[static_cast<size_t>(i)]);
+    }
+    for (auto& slot : cfg.userEqSlots) {
+        if (!std::isfinite(slot.userPreampDb)) slot.userPreampDb = 0.0f;
+        slot.userPreampDb = std::clamp(slot.userPreampDb, -12.0f, 12.0f);
+        if (slot.eqAutoLoudnessEnabled) slot.userPreampDb = 0.0f;
     }
 
     if (migrated && persistMigration) {

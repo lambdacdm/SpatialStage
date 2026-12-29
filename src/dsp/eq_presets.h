@@ -73,6 +73,7 @@ struct UserEqSlot {
     std::string name;
     bool hasData = false;
     int bandCount = 0;
+    bool eqAutoLoudnessEnabled = true;
     float userPreampDb = 0.0f;
     std::array<PeqBandSpec, kMaxCustomPeqBands> bands{};
 };

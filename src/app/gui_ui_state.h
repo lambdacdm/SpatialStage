@@ -137,11 +137,17 @@ struct UiFrameFingerprint {
     bool spatialEnabled = false;
     bool soundstageAdvOpen = false;
     bool eqMasterBypass = false;
+    bool eqAutoLoudnessEnabled = true;
+    uint32_t flavorUserPreampBits = 0;
     bool hpCalEqEnabled = false;
     bool flavorEqEnabled = false;
     uint32_t flavorProfileEpoch = 0;
     uint32_t hpCalProfileEpoch = 0;
     int eqSubTab = 0;
+    int outputTarget = 0;
+    int levelerStrength = 0;
+    bool personalHearingEnabled = false;
+    uint32_t personalHearingEpoch = 0;
 
     bool operator==(const UiFrameFingerprint&) const noexcept = default;
 };
@@ -159,7 +165,6 @@ struct ProQUiState {
     bool hideHpCurve = false;
     bool hideFlavorCurve = false;
     int hoveredRowBand = -1;
-    int scrollToBand = -1;
     int dragCandidateBand = -1;
     int draggingBand = -1;
     bool dragMoved = false;
@@ -171,6 +176,9 @@ struct ProQUiState {
     float dragStartFreqHz = 1000.0f;
     bool dragLockedX = false;
     int contextBand = -1;
+    int presetLibTab = 0;          // 0 = 音乐, 1 = 电影, 2 = 游戏
+    int presetLibClosedFrame = -10;
+    bool smokeOpenPresetLibOnce = false;
 
     BandEditBuf rowBufs[kMaxCustomPeqBands]{};
     int activeField = -1; // -1=none, 0=freq, 1=gain, 2=Q
@@ -255,9 +263,8 @@ struct EarUiState {
     EarScoreCacheKey scoreCacheKey{};
     HearingScoreResult cachedScore{};
 
-    // 1:1 HP Sound Calibration Modal Wizard & Audition Preview state
+    // 1:1 HP Sound Calibration Modal Wizard state
     // Strictly uses ISO 8253-1 Modified Hughson-Westlake Automated Staircase
-    bool auditionPreviewOn = false;
     HughsonWestlakeStaircase staircase{};
     uint32_t staircaseSeed = 0x51A7E213u;
     float testRefOffsetDb = 0.0f;         // [-18, +6] dB in-app Step 0 volume slider (0 dB = -19 LUFS!)

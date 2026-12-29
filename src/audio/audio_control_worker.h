@@ -86,6 +86,11 @@ public:
     // Stop worker thread, restore Global Mode default device, stop transport & watchdog (idempotent).
     void stop();
 
+    // Bounded fast teardown for Windows WM_ENDSESSION: prioritizes instant OS default-device
+    // & per-app route/registry restoration, falling back to zero-COM registry scrub on timeout.
+    void stopForSystemShutdown(uint32_t maxWaitMs = 2500);
+    bool wasDetachedOnShutdown() const noexcept { return detachedOnShutdown_.load(std::memory_order_acquire); }
+
     // ---- Lock-free / mutex-isolated UI reads ----
     bool pollSnapshot(uint64_t& inOutLastVersion, AudioControlSnapshot& outSnap);
     bool consumePreferenceSync(WorkerPrefSync& outSync);
@@ -146,6 +151,7 @@ private:
     void workerPinExcludedAppsForGlobalMode();
     void workerHandleNewSession(uint32_t pid, const std::wstring& exeHint);
     bool workerSetGlobalSpatialMode(bool enable, bool showOsd);
+    bool workerRestoreGlobalDefaultFast();
     void workerShutdownAudio();
 
     IAudioTransport& transport_;
@@ -202,6 +208,10 @@ private:
     // Default `true` until start() launches thread -> prevents queued leaks / wedged flags in smoke mode!
     std::atomic<bool> controlStop_{true};
     std::atomic<bool> sessionPollQueued_{false};
+    std::atomic<bool> fastOsShutdown_{false};
+    std::atomic<bool> osRoutesRestored_{false};
+    std::atomic<bool> detachedOnShutdown_{false};
+    void* osRestoredEvent_ = nullptr; // Manual-reset Win32 event signaled once OS audio routes are restored
 
     std::shared_ptr<NotifyInbox> inbox_;
 

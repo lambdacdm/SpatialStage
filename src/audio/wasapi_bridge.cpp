@@ -529,9 +529,22 @@ bool WasapiBridge::start(const std::wstring& virtualSinkId, const std::wstring& 
     return true;
 }
 
-void WasapiBridge::stop() {
+void WasapiBridge::signalStop() noexcept {
     stopRequested_.store(true, std::memory_order_release);
     if (stopEvent_) SetEvent(static_cast<HANDLE>(stopEvent_));
+}
+
+bool WasapiBridge::waitInterruptible(uint32_t ms) const noexcept {
+    if (stopRequested_.load(std::memory_order_acquire)) return true;
+    if (stopEvent_) {
+        return WaitForSingleObject(static_cast<HANDLE>(stopEvent_), ms) == WAIT_OBJECT_0;
+    }
+    Sleep(ms);
+    return stopRequested_.load(std::memory_order_acquire);
+}
+
+void WasapiBridge::stop() {
+    signalStop();
     if (captureThread_.joinable()) captureThread_.join();
     if (renderThread_.joinable()) renderThread_.join();
     telemetry_.state.store(static_cast<int>(BridgeState::Stopped), std::memory_order_relaxed);
@@ -586,7 +599,7 @@ void WasapiBridge::captureThreadMain() {
     int backoffMs = 250;
     while (!stopRequested_.load(std::memory_order_acquire)) {
         if (pausedForUnplug_.load(std::memory_order_acquire)) {
-            Sleep(100);
+            waitInterruptible(100);
             continue;
         }
         captureReconnectRequested_.store(false, std::memory_order_release);
@@ -605,7 +618,7 @@ void WasapiBridge::captureThreadMain() {
         if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&enumerator))) ||
             FAILED(enumerator->GetDevice(sinkId.c_str(), &sinkDev))) {
             telemetry_.keepaliveLowPeriodActive.store(0, std::memory_order_relaxed);
-            Sleep(backoffMs);
+            waitInterruptible(static_cast<uint32_t>(backoffMs));
             backoffMs = std::min(backoffMs * 2, 2000);
             continue;
         }
@@ -686,7 +699,7 @@ void WasapiBridge::captureThreadMain() {
             keepaliveClient.Reset();
             if (hKeepaliveEvent) CloseHandle(hKeepaliveEvent);
             telemetry_.keepaliveLowPeriodActive.store(0, std::memory_order_relaxed);
-            Sleep(backoffMs);
+            waitInterruptible(static_cast<uint32_t>(backoffMs));
             backoffMs = std::min(backoffMs * 2, 2000);
             continue;
         }
@@ -739,7 +752,7 @@ void WasapiBridge::captureThreadMain() {
             if (hKeepaliveEvent) CloseHandle(hKeepaliveEvent);
             telemetry_.keepaliveLowPeriodActive.store(0, std::memory_order_relaxed);
             setError("Failed to initialize WASAPI loopback capture on virtual sink.");
-            Sleep(backoffMs);
+            waitInterruptible(static_cast<uint32_t>(backoffMs));
             backoffMs = std::min(backoffMs * 2, 2000);
             continue;
         }
@@ -872,11 +885,11 @@ void WasapiBridge::captureThreadMain() {
                         HANDLE waits[2] = { static_cast<HANDLE>(stopEvent_), hHiResTimer };
                         if (WaitForMultipleObjects(2, waits, FALSE, 20) == WAIT_OBJECT_0) break;
                     } else {
-                        Sleep(1);
+                        if (waitInterruptible(1)) break;
                     }
                 }
             } else {
-                Sleep(1);
+                if (waitInterruptible(1)) break;
             }
         }
 
@@ -891,7 +904,7 @@ void WasapiBridge::captureThreadMain() {
 
         if (needReconnect) {
             telemetry_.deviceRecoveries.fetch_add(1, std::memory_order_relaxed);
-            Sleep(backoffMs);
+            waitInterruptible(static_cast<uint32_t>(backoffMs));
             backoffMs = std::min(backoffMs * 2, 2000);
         }
     }
@@ -931,7 +944,7 @@ void WasapiBridge::renderThreadMain() {
     int backoffMs = 250;
     while (!stopRequested_.load(std::memory_order_acquire)) {
         if (pausedForUnplug_.load(std::memory_order_acquire)) {
-            Sleep(100);
+            waitInterruptible(100);
             continue;
         }
         renderReconnectRequested_.store(false, std::memory_order_release);
@@ -953,7 +966,7 @@ void WasapiBridge::renderThreadMain() {
         if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&enumerator))) ||
             FAILED(enumerator->GetDevice(physId.c_str(), &physDev))) {
             telemetry_.state.store(static_cast<int>(BridgeState::DeviceLost), std::memory_order_relaxed);
-            Sleep(backoffMs);
+            waitInterruptible(static_cast<uint32_t>(backoffMs));
             backoffMs = std::min(backoffMs * 2, 2000);
             continue;
         }
@@ -1031,7 +1044,7 @@ void WasapiBridge::renderThreadMain() {
             ComPtr<IAudioClient3> ac3;
             if (FAILED(physDev->Activate(__uuidof(IAudioClient3), CLSCTX_ALL, nullptr, &ac3)) || !ac3) {
                 telemetry_.state.store(static_cast<int>(BridgeState::DeviceLost), std::memory_order_relaxed);
-                Sleep(backoffMs);
+                waitInterruptible(static_cast<uint32_t>(backoffMs));
                 backoffMs = std::min(backoffMs * 2, 2000);
                 continue;
             }
@@ -1068,7 +1081,7 @@ void WasapiBridge::renderThreadMain() {
             if (FAILED(hrInit) || !ac3) {
                 setError("Failed to initialize physical WASAPI output stream.");
                 telemetry_.state.store(static_cast<int>(BridgeState::DeviceLost), std::memory_order_relaxed);
-                Sleep(backoffMs);
+                waitInterruptible(static_cast<uint32_t>(backoffMs));
                 backoffMs = std::min(backoffMs * 2, 2000);
                 continue;
             }
@@ -1080,7 +1093,7 @@ void WasapiBridge::renderThreadMain() {
                 renderClient.Reset();
                 ac3.Reset();
                 if (hEvent) CloseHandle(hEvent);
-                Sleep(backoffMs);
+                waitInterruptible(static_cast<uint32_t>(backoffMs));
                 backoffMs = std::min(backoffMs * 2, 2000);
                 continue;
             }
@@ -1166,7 +1179,7 @@ void WasapiBridge::renderThreadMain() {
             renderClient.Reset();
             activeClient.Reset();
             CloseHandle(hEvent);
-            Sleep(backoffMs);
+            waitInterruptible(static_cast<uint32_t>(backoffMs));
             backoffMs = std::min(backoffMs * 2, 2000);
             continue;
         }
@@ -1381,7 +1394,7 @@ void WasapiBridge::renderThreadMain() {
         if (needReconnect) {
             telemetry_.deviceRecoveries.fetch_add(1, std::memory_order_relaxed);
             telemetry_.state.store(static_cast<int>(BridgeState::DeviceLost), std::memory_order_relaxed);
-            Sleep(backoffMs);
+            waitInterruptible(static_cast<uint32_t>(backoffMs));
             backoffMs = std::min(backoffMs * 2, 2000);
         }
     }

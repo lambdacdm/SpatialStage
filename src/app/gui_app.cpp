@@ -121,6 +121,7 @@ bool SpatialStageApp::initialize(HWND hwnd, HINSTANCE hInst, float dpiScale,
 
     // 1. Load local config & prepare DSP engine (pure CPU, <10 ms, zero Shell/Audiosrv COM)
     ConfigStore::load(config_, !smokeTestMode_);
+    config_.params.personalHearingAbBypass = false;
 #ifdef SPATIALSTAGE_INTERNAL_AB_BENCH
     if (config_.params.engineMode == EngineMode::WideStage71OBR ||
         config_.params.engineMode == EngineMode::EaryRef) {
@@ -227,6 +228,14 @@ void SpatialStageApp::shutdown() {
     updateChecker_.shutdown();
     autoEqStore_.shutdown();
 
+    WorkerPrefSync prefSync{};
+    if (audioCtrl_.consumePreferenceSync(prefSync)) {
+        if (!prefSync.preferredVirtualId.empty()) config_.preferredVirtualSinkId = prefSync.preferredVirtualId;
+        if (!prefSync.preferredPhysicalId.empty()) config_.preferredPhysicalOutputId = prefSync.preferredPhysicalId;
+        config_.globalSpatialMode = prefSync.globalMode;
+        configDirty_ = true;
+    }
+
     syncActiveParamsToCurrentScene();
     if (!smokeTestMode_ && configDirty_) {
         if (ConfigStore::save(config_, /*writeThrough=*/true)) {
@@ -237,6 +246,36 @@ void SpatialStageApp::shutdown() {
     // Stop MTA AudioControlWorker cleanly AFTER HWND & Tray are already gone
     // -> explorer.exe can NEVER block waiting on our window during cleanup!
     audioCtrl_.stop();
+}
+
+void SpatialStageApp::onSystemShutdown(bool isOsShutdown) {
+    if (shutdownDone_) return;
+    shutdownDone_ = true;
+
+    // 1. Pure in-process detach (< 10 us): NEVER call Shell_NotifyIconW(NIM_DELETE) or DestroyWindow(osd_)
+    //    inside WM_ENDSESSION (synchronous explorer.exe RPC stalls during Windows shutdown!).
+    audioCtrl_.detachWakeCallback();
+    abortHearingTest();
+
+    // 2. Capture any pending worker preferences BEFORE Global Mode teardown resets globalMode=false!
+    WorkerPrefSync prefSync{};
+    if (audioCtrl_.consumePreferenceSync(prefSync)) {
+        if (!prefSync.preferredVirtualId.empty()) config_.preferredVirtualSinkId = prefSync.preferredVirtualId;
+        if (!prefSync.preferredPhysicalId.empty()) config_.preferredPhysicalOutputId = prefSync.preferredPhysicalId;
+        config_.globalSpatialMode = prefSync.globalMode;
+        configDirty_ = true;
+    }
+    syncActiveParamsToCurrentScene();
+
+    // 3. Synchronously restore Global Mode default device + unroute all apps + scrub HKCU registry + WAL!
+    audioCtrl_.stopForSystemShutdown(2500);
+
+    // 4. Persist dirty config atomically (omit write-through under OS shutdown disk contention).
+    if (!smokeTestMode_ && configDirty_) {
+        if (ConfigStore::save(config_, /*writeThrough=*/!isOsShutdown)) {
+            configDirty_ = false;
+        }
+    }
 }
 
 // =============================================================================
@@ -294,6 +333,8 @@ void SpatialStageApp::syncActiveParamsToCurrentScene() noexcept {
         dst.flavorManualModified = savedFlavor.flavorManualModified;
         dst.flavorPeqCount = savedFlavor.flavorPeqCount;
         dst.flavorUserPreampDb = savedFlavor.flavorUserPreampDb;
+        dst.eqAutoLoudnessEnabled = savedFlavor.eqAutoLoudnessEnabled;
+        dst.savedManualPreampDb = savedFlavor.savedManualPreampDb;
         dst.flavorPeq = savedFlavor.flavorPeq;
         dst.eqMasterBypass = savedFlavor.eqMasterBypass;
         return;
@@ -325,7 +366,7 @@ void SpatialStageApp::pushParamsAndSave(bool saveToDisk) {
 
 void SpatialStageApp::abortHearingTest() noexcept {
     engine_.hearingTestMut().stopImmediate();
-    earUi_.auditionPreviewOn = false;
+    config_.params.personalHearingAbBypass = false;
     earUi_.wizardOpen = false;
     earUi_.openWizardRequested = false;
     earUi_.wizardEarInterlude = false;
@@ -346,6 +387,7 @@ void SpatialStageApp::smokeForceGreenMode() noexcept {
 void SpatialStageApp::syncFlavorUiAfterSceneChange() noexcept {
     ui::FormatPreampText(config_.params.flavorUserPreampDb, flavorPreampBuf_, sizeof(flavorPreampBuf_));
     flavorPreampInputActive_ = false;
+    flavorPreampUserEdited_ = false;
     ++flavorPreampEpoch_;
     proQ_.sumCacheValid = false;
     proQ_.focusCacheValid = false;
@@ -360,16 +402,22 @@ void SpatialStageApp::syncFlavorUiAfterSceneChange() noexcept {
 }
 
 void SpatialStageApp::commitPendingFlavorPreampEdit() {
-    if (flavorPreampInputActive_) {
+    if (flavorPreampInputActive_ && flavorPreampUserEdited_) {
         float v = config_.params.flavorUserPreampDb;
-        if (ui::ParsePreampInputText(flavorPreampBuf_, -12.0f, 12.0f, v) &&
-            std::abs(v - config_.params.flavorUserPreampDb) > 0.01f) {
-            config_.params.flavorUserPreampDb = v;
-            if (std::abs(v) >= 0.05f) {
-                config_.params.flavorEqEnabled = true;
-                config_.params.eqMasterBypass = false;
+        if (ui::ParsePreampInputText(flavorPreampBuf_, -12.0f, 12.0f, v)) {
+            auto& p = config_.params;
+            const bool isHt = (p.outputTarget != OutputTarget::Headphones);
+            const bool hpPaused = !isHt && isHeadphoneBound() && p.hpCalEqEnabled &&
+                                  p.hpCalOnlyWhenSpatialOn && !p.spatialEnabled;
+            const bool hpLayerActive = !isHt && isHeadphoneBound() && p.hpCalEqEnabled && !hpPaused;
+            p.eqAutoLoudnessEnabled = false;
+            p.flavorUserPreampDb = v;
+            activeSceneProfileMut().savedManualPreampDb = v;
+            p.eqMasterBypass = false;
+            if (!hpLayerActive && std::abs(v) >= 0.05f) {
+                p.flavorEqEnabled = true;
             }
-            ++config_.params.flavorProfileEpoch;
+            // Do NOT bump ++flavorProfileEpoch: Preamp ramps smoothly without resetting SVF filters!
             eqCaches_.flavorPreampValid = false;
             eqCaches_.combinedPreampValid = false;
             activeSceneProfileMut().flavorManualModified = true;
@@ -383,6 +431,7 @@ void SpatialStageApp::commitPendingFlavorPreampEdit() {
         ui::FormatPreampText(config_.params.flavorUserPreampDb, flavorPreampBuf_, sizeof(flavorPreampBuf_));
     }
     flavorPreampInputActive_ = false;
+    flavorPreampUserEdited_ = false;
     ++flavorPreampEpoch_;
 }
 
@@ -816,6 +865,7 @@ void SpatialStageApp::updateGamePresetStateMachine() {
             eq_presets::applyPresetToPeq(gid, config_.params.flavorPeq, config_.params.flavorPeqCount);
             config_.params.flavorEqEnabled = true;
             config_.params.eqMasterBypass = false;
+            config_.params.eqAutoLoudnessEnabled = true;
             config_.params.flavorUserPreampDb = 0.0f;
             ++config_.params.flavorProfileEpoch;
             gameEqOverlayActive_ = true;
@@ -825,8 +875,9 @@ void SpatialStageApp::updateGamePresetStateMachine() {
             const auto& sp = activeSceneProfile();
             config_.params.flavorEqEnabled = sp.flavorEqEnabled;
             config_.params.eqMasterBypass = sp.eqMasterBypass;
+            config_.params.eqAutoLoudnessEnabled = sp.eqAutoLoudnessEnabled;
             config_.params.flavorPeqCount = std::clamp(sp.flavorPeqCount, 0, kMaxCustomPeqBands);
-            config_.params.flavorUserPreampDb = sp.flavorUserPreampDb;
+            config_.params.flavorUserPreampDb = sp.eqAutoLoudnessEnabled ? 0.0f : sp.flavorUserPreampDb;
             for (int i = 0; i < kMaxCustomPeqBands; ++i) {
                 config_.params.flavorPeq[i] = sp.flavorPeq[static_cast<size_t>(i)];
             }
@@ -914,6 +965,7 @@ void SpatialStageApp::onTrayCommand(UINT cmd) {
 
 // Runs on STA GUI thread (visible AND minimized to tray): ZERO blocking COM calls!
 void SpatialStageApp::tickPeriodic(bool windowVisible) {
+    if (shutdownDone_) return;
     uiWakePosted_.store(false, std::memory_order_release);
 
     audioCtrl_.pollSnapshot(lastReadSnapVersion_, uiSnap_);
@@ -946,11 +998,11 @@ void SpatialStageApp::tickPeriodic(bool windowVisible) {
         configDirty_ = true;
     }
 
-    // Safety watchdog: immediately abort hearing test / audition preview if minimized, unplugged, or Home Theater!
+    // Safety watchdog: immediately abort hearing test if minimized, unplugged, or Home Theater!
     if (!windowVisible || uiSnap_.preferredPhysicalUnplugged ||
         config_.params.outputTarget != OutputTarget::Headphones ||
         activePage_ != AppPage::Hearing) {
-        if (earUi_.wizardOpen || earUi_.auditionPreviewOn || engine_.hearingTest().isActive()) {
+        if (earUi_.wizardOpen || engine_.hearingTest().isActive()) {
             abortHearingTest();
         }
     }
@@ -1029,11 +1081,17 @@ UiFrameFingerprint SpatialStageApp::computeUiFrameFingerprint() const noexcept {
     fp.spatialEnabled = config_.params.spatialEnabled;
     fp.soundstageAdvOpen = soundstageAdvOpen_;
     fp.eqMasterBypass = config_.params.eqMasterBypass;
+    fp.eqAutoLoudnessEnabled = config_.params.eqAutoLoudnessEnabled;
+    fp.flavorUserPreampBits = eq_ui::canonFloatBits(config_.params.flavorUserPreampDb);
     fp.hpCalEqEnabled = config_.params.hpCalEqEnabled;
     fp.flavorEqEnabled = config_.params.flavorEqEnabled;
     fp.flavorProfileEpoch = config_.params.flavorProfileEpoch;
     fp.hpCalProfileEpoch = config_.params.hpCalProfileEpoch;
     fp.eqSubTab = eqSubTab_;
+    fp.outputTarget = static_cast<int>(config_.params.outputTarget);
+    fp.levelerStrength = static_cast<int>(config_.params.levelerStrength);
+    fp.personalHearingEnabled = config_.params.personalHearingEnabled;
+    fp.personalHearingEpoch = config_.params.personalHearingEpoch;
     return fp;
 }
 
@@ -1062,6 +1120,7 @@ bool SpatialStageApp::hasActiveVisualMotion() const noexcept {
 // ROOT FRAME RENDER
 // =============================================================================
 void SpatialStageApp::renderUi(float width, float height) {
+    if (shutdownDone_) return;
     const auto nowTel = std::chrono::steady_clock::now();
     const float telDt = std::clamp(
         std::chrono::duration<float>(nowTel - lastTelTick_).count(), 0.001f, 0.25f);

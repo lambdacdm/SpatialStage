@@ -217,14 +217,6 @@ void SpatialStageApp::renderEarCalibrationSubPage(float width, float height, flo
     const float topCardH = std::max(dp(136.0f), availH - botH - gapY);
 
     const bool isHt = (config_.params.outputTarget != OutputTarget::Headphones);
-    if (earUi_.auditionPreviewOn) {
-        if (isHt || earUi_.wizardOpen || uiSnap_.preferredPhysicalUnplugged) {
-            earUi_.auditionPreviewOn = false;
-            if (!earUi_.wizardOpen) engine_.hearingTestMut().stopImmediate();
-        } else {
-            engine_.hearingTestMut().keepAlive(HearingTestMode::AuditionPreview, 3, 1000.0f, -20.0f, 0.0f);
-        }
-    }
     EarUiState::EarScoreCacheKey scKey{};
     scKey.hasMeasurement = config_.hearingProfile.hasMeasurement;
     for (int i = 0; i < kHearingBands; ++i) {
@@ -789,39 +781,10 @@ void SpatialStageApp::renderEarCalibrationSubPage(float width, float height, flo
         const float lw = leftW - lp * 2.0f;
         float cy = compact ? dp(10.0f) : dp(13.0f);
 
-        // Row 1: Section title + [试听] Audition Preview + [A/B对比] (Master toggle lives in shared top bar!)
+        // Row 1: Clean section title (Master toggle lives in shared top bar; preserve stride for CTA alignment!)
         ImGui::SetCursorPos(ImVec2(lp, cy + dp(2.0f)));
         ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, typo::kSectionHeader);
         ImGui::TextColored(ImVec4(0.96f, 0.97f, 1.0f, 1.0f), "个人听力校准");
-        ImGui::PopFont();
-
-        ImGui::PushFont(fonts_.regular, typo::kCaption);
-        const float abW = dp(64.0f);
-        const float audW = dp(56.0f);
-        const float gapR = dp(6.0f);
-
-        ImGui::SetCursorPos(ImVec2(leftW - lp - abW - audW - gapR, cy + dp(1.0f)));
-        if (isHt) ImGui::BeginDisabled();
-        if (DolbyOutlineButton(earUi_.auditionPreviewOn ? "停止##ear_aud" : "试听##ear_aud",
-                               ImVec2(audW, dp(24.0f)), dpiScale_, earUi_.auditionPreviewOn)) {
-            earUi_.auditionPreviewOn = !earUi_.auditionPreviewOn;
-            if (earUi_.auditionPreviewOn) {
-                engine_.hearingTestMut().keepAlive(HearingTestMode::AuditionPreview, 3, 1000.0f, -20.0f, 0.0f);
-            } else {
-                engine_.hearingTestMut().stopImmediate();
-            }
-        }
-        if (isHt) ImGui::EndDisabled();
-
-        ImGui::SetCursorPos(ImVec2(leftW - lp - abW, cy + dp(1.0f)));
-        const bool abActive = config_.params.personalHearingAbBypass;
-        if (DolbyOutlineButton(abActive ? "原声中##ear_ab" : "A/B对比##ear_ab", ImVec2(abW, dp(24.0f)), dpiScale_, abActive)) {
-            config_.params.personalHearingAbBypass = !config_.params.personalHearingAbBypass;
-            pushParamsAndSave(false);
-        }
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-            DolbyTooltip("临时旁通对比原声", dpiScale_);
-        }
         ImGui::PopFont();
         cy += compact ? dp(28.0f) : dp(31.0f);
 
@@ -833,7 +796,6 @@ void SpatialStageApp::renderEarCalibrationSubPage(float width, float height, flo
                                    ? "重新进行听音校准##ear_wiz"
                                    : "开始听音校准##ear_wiz";
         if (DolbyOutlineButton(ctaLabel, ImVec2(lw, compact ? dp(30.0f) : dp(34.0f)), dpiScale_, true)) {
-            earUi_.auditionPreviewOn = false;
             earUi_.draftThreshL = config_.hearingProfile.rawThreshLDbfs;
             earUi_.draftThreshR = config_.hearingProfile.rawThreshRDbfs;
             earUi_.draftCenterBal = config_.hearingProfile.centerBalanceDb;

@@ -61,7 +61,8 @@ bool DolbyToggle(const char* id, bool* v, const char* txtOn, const char* txtOff,
 
 // Dolby Access ultra-thin vertical EQ slider with hollow ring + solid center dot handle (◎)
 bool DolbyVSlider(const char* id, ImVec2 size, float* v, float vMin, float vMax, float defaultVal, float s,
-                  float step = 0.5f);
+                  float step = 0.5f, bool requireDragNearKnob = false, bool blockWheelDown = false,
+                  bool dimmed = false);
 
 // Sleek thin glowing-track horizontal slider with ◎ ring handle & double-click reset
 bool DolbyHSlider(const char* id, float width, float* v, float vMin, float vMax, float defaultVal, float s);
@@ -108,7 +109,9 @@ bool DolbyPreampBox(const char* id, float* val, float vMin, float vMax,
                     char* buf, size_t bufSize, int resetEpoch,
                     ImFont* monoFont, float s,
                     bool* outIsActive = nullptr, float* outWidth = nullptr,
-                    bool showLabel = true, bool compact = false);
+                    bool showLabel = true, bool compact = false,
+                    bool* outWasEdited = nullptr, bool blockWheelDown = false,
+                    bool dimmed = false);
 
 // Compact IME-safe inline numeric input for Pro-Q Node Inspector ("频率 [ 2012 ] Hz", "增益 [ +2.5 ] dB", "Q [ 0.90 ]").
 // - allowNegative: false rejects +/- for Hz and Q

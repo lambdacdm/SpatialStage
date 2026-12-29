@@ -674,16 +674,23 @@ void SpatialEngine::applyUnifiedPostEqPreamp(float* const* chBufs, int numCh, co
     const bool effectiveFlavorOn = !p.eqMasterBypass && p.flavorEqEnabled &&
                                    (p.flavorPeqCount > 0 || std::abs(flvUserRaw) > 0.01f);
     const bool effectiveHpCalOn = !p.eqMasterBypass && p.hpCalEqEnabled &&
-                                  (p.hpCalPeqCount > 0 || std::abs(hpUserRaw) > 0.01f) &&
+                                  (p.hpCalPeqCount > 0 || std::abs(hpUserRaw) > 0.01f ||
+                                   (!p.eqAutoLoudnessEnabled && std::abs(flvUserRaw) > 0.01f)) &&
                                   !bypassForHt && !pausedForSpatial;
 
     // HearingTest isolation: AuditionPreview & Clinical tones are injected AFTER flavorEq_,
-    // so they never pass through flavorEq_; Clinical tone also excludes user Preamp!
+    // so they never pass through flavorEq_; Clinical audiometry ALWAYS retains Headphone AutoEq
+    // equal-loudness (-19 LUFS calibration invariant) and excludes user Preamp!
     const bool includeFlavor = effectiveFlavorOn && (htRoute == HearingTestRouteState::None);
     const bool includeHp     = effectiveHpCalOn;
+    const bool useAutoLoudness = p.eqAutoLoudnessEnabled || (htRoute == HearingTestRouteState::Clinical);
     float combinedUserPre = 0.0f;
-    if (includeFlavor) combinedUserPre += flvUserRaw;
-    if (includeHp && htRoute != HearingTestRouteState::Clinical) combinedUserPre += hpUserRaw;
+    if ((includeFlavor || includeHp) && htRoute == HearingTestRouteState::None) {
+        combinedUserPre += flvUserRaw;
+    }
+    if (includeHp && htRoute != HearingTestRouteState::Clinical) {
+        combinedUserPre += hpUserRaw;
+    }
     combinedUserPre = std::clamp(combinedUserPre, -12.0f, 12.0f);
     if (combinedUserPre == 0.0f) combinedUserPre = 0.0f;
 
@@ -706,6 +713,7 @@ void SpatialEngine::applyUnifiedPostEqPreamp(float* const* chBufs, int numCh, co
         h = fnvMix(&sampleRate_, sizeof(sampleRate_), h);
         h = fnvMix(&includeFlavor, sizeof(includeFlavor), h);
         h = fnvMix(&includeHp, sizeof(includeHp), h);
+        h = fnvMix(&useAutoLoudness, sizeof(useAutoLoudness), h);
         h = fnvMix(&combinedUserPre, sizeof(combinedUserPre), h);
         h = fnvMix(&flvCnt, sizeof(flvCnt), h);
         h = fnvMix(&hpCnt, sizeof(hpCnt), h);
@@ -720,15 +728,22 @@ void SpatialEngine::applyUnifiedPostEqPreamp(float* const* chBufs, int numCh, co
             h = fnvMix(&gn, sizeof(gn), h);
             h = fnvMix(&qv, sizeof(qv), h);
         };
-        for (int i = 0; i < flvCnt; ++i) hashBand(p.flavorPeq[i]);
-        for (int i = 0; i < hpCnt; ++i)  hashBand(p.hpCalPeq[i]);
+        if (useAutoLoudness) {
+            for (int i = 0; i < flvCnt; ++i) hashBand(p.flavorPeq[i]);
+            for (int i = 0; i < hpCnt; ++i)  hashBand(p.hpCalPeq[i]);
+        }
 
         if (!unifiedPreampHashValid_ || h != unifiedPreampHash_) {
-            EqBank::computeCombinedPeqPreampBreakdown(
-                includeFlavor ? p.flavorPeq : nullptr, flvCnt, 1.0f,
-                includeHp ? p.hpCalPeq : nullptr, hpCnt, hpStr,
-                combinedUserPre, static_cast<double>(sampleRate_),
-                cachedUnifiedAutoDb_, cachedUnifiedTotalDb_);
+            if (useAutoLoudness) {
+                EqBank::computeCombinedPeqPreampBreakdown(
+                    includeFlavor ? p.flavorPeq : nullptr, flvCnt, 1.0f,
+                    includeHp ? p.hpCalPeq : nullptr, hpCnt, hpStr,
+                    combinedUserPre, static_cast<double>(sampleRate_),
+                    cachedUnifiedAutoDb_, cachedUnifiedTotalDb_);
+            } else {
+                cachedUnifiedAutoDb_ = 0.0f;
+                cachedUnifiedTotalDb_ = combinedUserPre;
+            }
             unifiedPreampHash_ = h;
             unifiedPreampHashValid_ = true;
         }

@@ -116,10 +116,10 @@ target_link_libraries(calibrate_modes PRIVATE spatial_dsp)
 add_executable(render_wav_bench tools/render_wav_bench.cpp)
 target_link_libraries(render_wav_bench PRIVATE spatial_dsp)
 
-# Phase 2 Out-of-process crash-proof watchdog (<150 KB, 0% CPU while idle)
+# Phase 2 Out-of-process crash & shutdown watchdog (<150 KB, 0% CPU while idle)
 add_executable(spatial_watchdog WIN32 tools/spatial_watchdog.cpp)
 target_include_directories(spatial_watchdog PRIVATE src)
-target_link_libraries(spatial_watchdog PRIVATE ole32 runtimeobject shell32)
+target_link_libraries(spatial_watchdog PRIVATE ole32 runtimeobject shell32 user32)
 
 # Phase 2/4 Automated drift resampler, Home Theater 7.1, SessionSentinel, AppRouter SEH, UpdateChecker & AutoEqStore test suite
 # NOTE: assets/autoeq_db.rc MUST be attached directly to executables (NEVER a STATIC lib, or MSVC link.exe drops RCDATA 401!)

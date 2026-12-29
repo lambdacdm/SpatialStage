@@ -41,6 +41,10 @@ public:
     void detachShellUi();
     // Call AFTER DestroyWindow() to cleanly tear down audio bridge, restore Global Mode, and stop watchdog.
     void shutdown();
+    // Synchronous bounded teardown for Windows WM_ENDSESSION: restores audio routes & saves config FIRST
+    // with ZERO explorer.exe Shell_NotifyIconW RPC and ZERO blocking WinHTTP joins!
+    void onSystemShutdown(bool isOsShutdown);
+    bool hadDetachedShutdownWorker() const noexcept { return audioCtrl_.wasDetachedOnShutdown(); }
 
     void renderUi(float width, float height);
     void tickPeriodic(bool windowVisible = true);
@@ -64,7 +68,7 @@ public:
     UiFrameFingerprint computeUiFrameFingerprint() const noexcept;
     bool isHearingTestActive() const noexcept {
         return activePage_ == AppPage::Hearing &&
-               (earUi_.wizardOpen || earUi_.auditionPreviewOn || engine_.hearingTest().isActive());
+               (earUi_.wizardOpen || engine_.hearingTest().isActive());
     }
     bool hasActiveVisualMotion() const noexcept;
     bool needsSmoothRefresh() const noexcept { return hasActiveVisualMotion(); }
@@ -73,8 +77,29 @@ public:
     void setEqSubTab(int tab) noexcept { eqSubTab_ = std::clamp(tab, 0, static_cast<int>(EqSubTab::Count) - 1); }
     void smokeSelectHeadphoneByQuery(std::string_view query);
     void smokeRequestOpenHpPopup() noexcept { if (smokeTestMode_) hpUi_.smokeOpenPopupOnce = true; }
+    void smokeRequestOpenPresetLib(int tab = -1) noexcept {
+        if (smokeTestMode_) {
+            proQ_.smokeOpenPresetLibOnce = true;
+            if (tab >= 0 && tab <= 2) proQ_.presetLibTab = tab;
+        }
+    }
     void smokeApplyEqPreset(EqPresetId id) { if (smokeTestMode_) applySceneFlavorPreset(id, false, false); }
     void smokeSetEqMasterOff() { if (smokeTestMode_) setEqMasterOn(false); }
+    void smokeSelectEqBand(int idx) noexcept {
+        if (smokeTestMode_) {
+            proQ_.selectedBand = (idx >= 0 && idx < config_.params.flavorPeqCount) ? idx : -1;
+            ++proQ_.inspectorEpoch;
+        }
+    }
+    void smokeSetEqAutoLoud(bool on, float manualDb = -2.5f) {
+        if (!smokeTestMode_) return;
+        config_.params.eqAutoLoudnessEnabled = on;
+        config_.params.flavorUserPreampDb = on ? 0.0f : manualDb;
+        activeSceneProfileMut().savedManualPreampDb = manualDb;
+        eqCaches_.combinedPreampValid = false;
+        ++flavorPreampEpoch_;
+        engine_.publishParams(config_.params);
+    }
     void smokeOpenSoundstageAdv() noexcept {
         if (smokeTestMode_) {
             activePage_ = AppPage::Soundstage;
@@ -239,6 +264,7 @@ private:
     char flavorPreampBuf_[16] = "0.0";
     int flavorPreampEpoch_ = 0;
     bool flavorPreampInputActive_ = false;
+    bool flavorPreampUserEdited_ = false;
     int appsSubTab_ = 0;
     int eqSubTab_ = 0; // 0 = 曲线 (Stage-B Pro-Q), 1 = 耳机 (Stage-A AutoEq)
     bool soundstageAdvOpen_ = false;

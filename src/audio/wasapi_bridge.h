@@ -29,6 +29,7 @@ public:
     bool start(const std::wstring& virtualSinkId, const std::wstring& physicalOutputId,
                OutputTarget outputTarget = OutputTarget::Headphones) override;
 
+    void signalStop() noexcept override;
     void stop() override;
 
     // Trigger clean reconnect (e.g., after hot-plug DAC replug or WM_POWERBROADCAST resume).
@@ -71,6 +72,7 @@ private:
     void captureThreadMain();
     void renderThreadMain();
     void setError(const std::string& msg);
+    bool waitInterruptible(uint32_t ms) const noexcept;
 
     SpatialEngine& engine_;
     BridgeTelemetry telemetry_;

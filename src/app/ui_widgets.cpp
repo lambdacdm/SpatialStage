@@ -329,7 +329,7 @@ bool DolbyToggle(const char* id, bool* v, const char* txtOn, const char* txtOff,
 }
 
 bool DolbyVSlider(const char* id, ImVec2 size, float* v, float vMin, float vMax, float defaultVal, float s,
-                  float step) {
+                  float step, bool requireDragNearKnob, bool blockWheelDown, bool dimmed) {
     ImGui::PushID(id);
     const ImVec2 p0 = ImGui::GetCursorScreenPos();
     ImGui::InvisibleButton("##vsl", size);
@@ -344,14 +344,20 @@ bool DolbyVSlider(const char* id, ImVec2 size, float* v, float vMin, float vMax,
     const float trackH = std::max(1.0f, trackBot - trackTop);
     const float qStep = (step > 1e-4f) ? step : 0.5f;
 
+    const float curNorm = std::clamp((*v - vMin) / (vMax - vMin), 0.0f, 1.0f);
+    const float curKnobY = trackBot - curNorm * trackH;
+    const float my = ImGui::GetIO().MousePos.y;
+    const bool dragActive = active && ImGui::IsMouseDragging(
+        ImGuiMouseButton_Left, requireDragNearKnob ? std::round(2.0f * s) : 0.0f);
+    const bool clickTrack = hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
+                            (!requireDragNearKnob || std::abs(my - curKnobY) > std::round(12.0f * s));
+
     if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
         if (std::abs(*v - defaultVal) > 1e-5f) {
             *v = defaultVal;
             changed = true;
         }
-    } else if ((active && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 0.0f)) ||
-               (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left))) {
-        const float my = ImGui::GetIO().MousePos.y;
+    } else if (dragActive || clickTrack) {
         const float norm = std::clamp(1.0f - (my - trackTop) / trackH, 0.0f, 1.0f);
         float next = std::round((vMin + norm * (vMax - vMin)) / qStep) * qStep;
         next = std::clamp(next, vMin, vMax);
@@ -361,10 +367,12 @@ bool DolbyVSlider(const char* id, ImVec2 size, float* v, float vMin, float vMax,
         const float wheel = ImGui::GetIO().MouseWheel;
         if (std::abs(wheel) > 0.01f) {
             ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
-            float next = std::clamp(*v + (wheel > 0.0f ? 0.5f : -0.5f), vMin, vMax);
-            next = std::round(next * 10.0f) * 0.1f;
-            if (std::abs(next) < 0.05f && vMin < 0.0f && vMax > 0.0f) next = 0.0f;
-            if (std::abs(next - *v) > 1e-5f) { *v = next; changed = true; }
+            if (!(blockWheelDown && wheel < 0.0f)) {
+                float next = std::clamp(*v + (wheel > 0.0f ? 0.5f : -0.5f), vMin, vMax);
+                next = std::round(next * 10.0f) * 0.1f;
+                if (std::abs(next) < 0.05f && vMin < 0.0f && vMax > 0.0f) next = 0.0f;
+                if (std::abs(next - *v) > 1e-5f) { *v = next; changed = true; }
+            }
         }
     }
 
@@ -384,24 +392,27 @@ bool DolbyVSlider(const char* id, ImVec2 size, float* v, float vMin, float vMax,
                     ApplyStyleAlpha(IM_COL32(150, 172, 206, 145)), std::max(1.0f, 1.2f * s));
     }
 
+    const bool mutedVis = dis || dimmed;
     if (std::abs(knobY - zeroY) > 1.0f) {
         dl->AddRectFilled(ImVec2(cx - railHalf, std::min(knobY, zeroY)),
                           ImVec2(cx + railHalf, std::max(knobY, zeroY)),
-                          ApplyStyleAlpha(dis ? IM_COL32(120, 134, 158, 175) : IM_COL32(38, 216, 246, 235)), railHalf);
+                          ApplyStyleAlpha(mutedVis ? IM_COL32(120, 134, 158, 175) : IM_COL32(38, 216, 246, 235)), railHalf);
     }
 
     const float outerR = (active ? 9.8f : (hovered ? 9.2f : 8.2f)) * s;
     const float coreR  = 3.2f * s;
     if ((active || hovered) && !dis) {
-        dl->AddCircleFilled(ImVec2(cx, knobY), outerR + 4.2f * s, IM_COL32(38, 216, 246, 36), 28);
+        dl->AddCircleFilled(ImVec2(cx, knobY), outerR + 4.2f * s,
+                            dimmed ? IM_COL32(170, 188, 214, 28) : IM_COL32(38, 216, 246, 36), 28);
     }
     dl->AddCircleFilled(ImVec2(cx, knobY), outerR, ApplyStyleAlpha(IM_COL32(15, 21, 34, 244)), 28);
     dl->AddCircle(ImVec2(cx, knobY), outerR,
-                  ApplyStyleAlpha(dis ? IM_COL32(120, 134, 158, 170) : ((active || hovered) ? kColCyanBright : IM_COL32(118, 168, 206, 235))),
+                  ApplyStyleAlpha(mutedVis ? ((active || hovered) && !dis ? IM_COL32(168, 184, 210, 210) : IM_COL32(120, 134, 158, 170))
+                                           : ((active || hovered) ? kColCyanBright : IM_COL32(118, 168, 206, 235))),
                   28, 1.7f * s);
     dl->AddCircleFilled(ImVec2(cx, knobY), coreR,
-                        ApplyStyleAlpha(dis ? IM_COL32(130, 144, 168, 180)
-                                            : ((active || hovered || std::abs(*v) > 0.05f) ? kColCyan : IM_COL32(152, 188, 216, 235))),
+                        ApplyStyleAlpha(mutedVis ? IM_COL32(130, 144, 168, 180)
+                                                 : ((active || hovered || std::abs(*v) > 0.05f) ? kColCyan : IM_COL32(152, 188, 216, 235))),
                         20);
 
     if (changed) ImGui::MarkItemEdited(ImGui::GetItemID());
@@ -928,7 +939,8 @@ bool DolbyPreampBox(const char* id, float* val, float vMin, float vMax,
                     char* buf, size_t bufSize, int resetEpoch,
                     ImFont* monoFont, float s,
                     bool* outIsActive, float* outWidth,
-                    bool showLabel, bool compact) {
+                    bool showLabel, bool compact,
+                    bool* outWasEdited, bool blockWheelDown, bool dimmed) {
     ImGui::PushID(id);
     const bool dis = IsDisabledStyle();
     const float capH = std::round((compact ? 27.0f : 34.0f) * s);
@@ -964,11 +976,12 @@ bool DolbyPreampBox(const char* id, float* val, float vMin, float vMax,
     const bool nonZero = (std::abs(*val) >= 0.05f);
 
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    const ImU32 accent = nonZero ? kColCyan : IM_COL32(132, 160, 198, 220);
+    const bool showCyan = !dimmed && !dis;
+    const ImU32 accent = (showCyan && nonZero) ? kColCyan : IM_COL32(126, 144, 174, 185);
     const ImU32 capBg = (wasActive || capHov) ? IM_COL32(22, 34, 52, 222) : IM_COL32(14, 20, 32, 185);
     const ImU32 capBd = wasActive ? kColCyan
-                                  : (capHov ? IM_COL32(38, 216, 246, 165)
-                                            : (nonZero ? IM_COL32(38, 216, 246, 125) : kColHairlineMid));
+                                  : (capHov ? (showCyan ? IM_COL32(38, 216, 246, 165) : IM_COL32(162, 180, 208, 155))
+                                            : ((showCyan && nonZero) ? IM_COL32(38, 216, 246, 125) : kColHairlineMid));
     const float r = std::round(7.5f * s);
     dl->AddRectFilled(p0, p1, ApplyStyleAlpha(capBg), r);
     dl->AddRect(p0, p1, ApplyStyleAlpha(capBd), r, 0, wasActive ? 1.35f : 1.05f);
@@ -980,11 +993,12 @@ bool DolbyPreampBox(const char* id, float* val, float vMin, float vMax,
     }
     dl->AddRectFilled(boxP0, boxP1, ApplyStyleAlpha(IM_COL32(7, 11, 20, 242)), std::round(5.0f * s));
     const ImU32 boxBd = wasActive ? kColCyanBright
-                                  : (boxHov ? IM_COL32(38, 216, 246, 205) : IM_COL32(130, 156, 194, 130));
+                                  : (boxHov ? (showCyan ? IM_COL32(38, 216, 246, 205) : IM_COL32(162, 180, 208, 165))
+                                            : IM_COL32(120, 140, 172, dimmed ? 100 : 130));
     dl->AddRect(boxP0, boxP1, ApplyStyleAlpha(boxBd), std::round(5.0f * s), 0, wasActive ? 1.5f : 1.05f);
     dl->AddLine(ImVec2(boxP0.x + std::round(5.0f * s), boxP1.y - 1.0f),
                 ImVec2(boxP1.x - std::round(5.0f * s), boxP1.y - 1.0f),
-                ApplyStyleAlpha(wasActive ? kColCyanBright : ((accent & 0x00FFFFFFu) | (165u << 24))),
+                ApplyStyleAlpha(wasActive ? kColCyanBright : ((accent & 0x00FFFFFFu) | ((dimmed ? 115u : 165u) << 24))),
                 std::max(1.1f, 1.35f * s));
 
     if (showLabel) {
@@ -992,7 +1006,8 @@ bool DolbyPreampBox(const char* id, float* val, float vMin, float vMax,
                     ApplyStyleAlpha(lblHov ? kColTextPrimary : kColTextSecondary), "Preamp");
     }
     if (compact) ImGui::PushFont(nullptr, typo::kAxisTick);
-    dl->AddText(ImVec2(boxP1.x + gap2, cy - unitTs.y * 0.5f), ApplyStyleAlpha(kColTextSecondary), "dB");
+    dl->AddText(ImVec2(boxP1.x + gap2, cy - unitTs.y * 0.5f),
+                ApplyStyleAlpha(dimmed ? kColTextMuted : kColTextSecondary), "dB");
     if (compact) ImGui::PopFont();
 
     if (!wasActive) {
@@ -1004,7 +1019,10 @@ bool DolbyPreampBox(const char* id, float* val, float vMin, float vMax,
     ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0, 0, 0, 0));
     ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, ImVec4(0, 0, 0, 0));
     ImGui::PushStyleColor(ImGuiCol_FrameBgActive, ImVec4(0, 0, 0, 0));
-    ImGui::PushStyleColor(ImGuiCol_Text, nonZero ? ImVec4(0.30f, 0.92f, 1.0f, 1.0f) : ImVec4(0.96f, 0.98f, 1.0f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_Text,
+                          wasActive ? ImVec4(0.96f, 0.98f, 1.0f, 1.0f)
+                                    : (dimmed ? ImVec4(0.62f, 0.69f, 0.80f, 0.92f)
+                                              : (nonZero ? ImVec4(0.30f, 0.92f, 1.0f, 1.0f) : ImVec4(0.96f, 0.98f, 1.0f, 1.0f))));
     ImGui::PushStyleColor(ImGuiCol_TextSelectedBg, ImVec4(0.15f, 0.85f, 0.96f, 0.35f));
     const float padV = std::max(1.0f, (boxH - ImGui::GetTextLineHeight()) * 0.5f);
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(std::round((compact ? 4.0f : 5.0f) * s), padV));
@@ -1015,8 +1033,20 @@ bool DolbyPreampBox(const char* id, float* val, float vMin, float vMax,
                                       ImGuiInputTextFlags_CallbackCharFilter;
     const bool enterPressed = ImGui::InputText("##pre_in", buf, bufSize, flags, preampCharFilterCallback);
     const bool isActive = !dis && ImGui::IsItemActive();
+    const bool isEdited = !dis && ImGui::IsItemEdited();
     const bool deactivatedAfterEdit = !dis && ImGui::IsItemDeactivatedAfterEdit();
     preampActiveTracker.record(inputId, isActive, curFrame, resetEpoch);
+
+    static std::unordered_map<ImGuiID, bool> s_preampSessionEdited;
+    if (!wasActive) {
+        s_preampSessionEdited[inputId] = isEdited;
+    } else if (isEdited) {
+        s_preampSessionEdited[inputId] = true;
+    }
+    const bool sessionEdited = s_preampSessionEdited[inputId] || isEdited || deactivatedAfterEdit;
+    if (!isActive) {
+        s_preampSessionEdited[inputId] = false;
+    }
 
     ImGui::PopStyleVar();
     ImGui::PopStyleColor(5);
@@ -1025,11 +1055,13 @@ bool DolbyPreampBox(const char* id, float* val, float vMin, float vMax,
     bool changed = false;
     const bool escCancelled = ImGui::IsKeyPressed(ImGuiKey_Escape, false);
     if (!dis && wasActive && (enterPressed || deactivatedAfterEdit) && !escCancelled) {
-        float nextVal = *val;
-        if (ParsePreampInputText(buf, vMin, vMax, nextVal)) {
-            if (std::abs(nextVal - *val) > 0.01f) {
-                *val = nextVal;
-                changed = true;
+        if (sessionEdited) {
+            float nextVal = *val;
+            if (ParsePreampInputText(buf, vMin, vMax, nextVal)) {
+                if (std::abs(nextVal - *val) > 0.01f) {
+                    *val = nextVal;
+                    changed = true;
+                }
             }
         }
         FormatPreampText(*val, buf, bufSize);
@@ -1051,13 +1083,15 @@ bool DolbyPreampBox(const char* id, float* val, float vMin, float vMax,
         ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
         const float wheel = ImGui::GetIO().MouseWheel;
         if (std::abs(wheel) > 0.01f) {
-            float nextVal = std::clamp(*val + (wheel > 0.0f ? 0.5f : -0.5f), vMin, vMax);
-            nextVal = std::round(nextVal * 10.0f) * 0.1f;
-            if (std::abs(nextVal) < 0.05f) nextVal = 0.0f;
-            if (std::abs(nextVal - *val) > 0.01f) {
-                *val = nextVal;
-                FormatPreampText(*val, buf, bufSize);
-                changed = true;
+            if (!(blockWheelDown && wheel < 0.0f)) {
+                float nextVal = std::clamp(*val + (wheel > 0.0f ? 0.5f : -0.5f), vMin, vMax);
+                nextVal = std::round(nextVal * 10.0f) * 0.1f;
+                if (std::abs(nextVal) < 0.05f) nextVal = 0.0f;
+                if (std::abs(nextVal - *val) > 0.01f) {
+                    *val = nextVal;
+                    FormatPreampText(*val, buf, bufSize);
+                    changed = true;
+                }
             }
         }
     }
@@ -1067,6 +1101,7 @@ bool DolbyPreampBox(const char* id, float* val, float vMin, float vMax,
     ImGui::Dummy(ImVec2(capW, capH));
 
     if (outIsActive) *outIsActive = isActive;
+    if (outWasEdited) *outWasEdited = sessionEdited;
     ImGui::PopID();
     return changed;
 }

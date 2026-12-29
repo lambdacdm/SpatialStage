@@ -34,7 +34,6 @@ static const char* kFreqFullLabels[kHearingBands] = {
 void SpatialStageApp::renderHearingTestWizardModal() {
     if (earUi_.openWizardRequested) {
         earUi_.openWizardRequested = false;
-        earUi_.auditionPreviewOn = false;
         earUi_.wizardOpen = true;
         ImGui::OpenPopup("##hearing_cal_modal");
     }
