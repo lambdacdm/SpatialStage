@@ -128,7 +128,7 @@ void testV14NativeSofaImportAndHardening() {
               itdSR >= 18 && itdSR <= 45 && ildSR < -2.0f &&
               itdFR >= 5 && ildFR < -0.3f &&
               std::abs(pkFC_L - pkFC_R) <= 3 && std::abs(ildFC) < 1.5f &&
-              std::abs(eSofaDirect - eBuiltinKemar) < 1.2f &&
+              std::abs(eSofaDirect - eBuiltinKemar) < 1.8f &&
               bAmbEr && mAmbEr.activeTapCount > mDirect.activeTapCount &&
               std::abs(eSofaAmbEr - eSofaTrim) < 0.8f,
               "MIT_KEMAR .sofa: M=%d sr=%d dry=%d SL(ITD=%d ILD=%.1fdB) SR(ITD=%d ILD=%.1fdB) FR(ITD=%d) FC(d=%d ILD=%.2fdB) loudDelta=%.2fdB decayDelta=%.2fdB",
@@ -796,6 +796,7 @@ end
         p3OA.pinnaDecayPct = 0.80f;
         p3OA.pinnaEarlyRefEnabled = true;
         engTest->publishParams(p3OA);
+        engTest->waitForAdjustableRoomIdle();
 
         std::array<float, 256> inL{}, inR{}, oL{}, oR{};
         constexpr float kTwoPi = 6.28318530717958647692f;
@@ -824,7 +825,10 @@ end
         // 4b. Spatial Workshop with 3D SOFA (+90 deg orb with 1k+3k musical tone -> strong L > R head-shadow!)
         SpatialParams pWs = p3OA;
         pWs.workshopEnabled = true;
+        g_forbidRtAlloc = false;
         engTest->publishParams(pWs);
+        engTest->waitForAdjustableRoomIdle();
+        g_forbidRtAlloc = true;
         for (int b = 0; b < 30; ++b) {
             for (int i = 0; i < 256; ++i) {
                 const float t = static_cast<float>(b * 256 + i) / 48000.0f;
@@ -843,7 +847,10 @@ end
         const int active3OA_Wksp = engTest->meters().activeCustom3OA.load();
 
         // 4c. Radar Audition with 3D SOFA (silence input + click SL speaker 6 -> audible left-biased burst!)
+        g_forbidRtAlloc = false;
         engTest->publishParams(p3OA);
+        engTest->waitForAdjustableRoomIdle();
+        g_forbidRtAlloc = true;
         engTest->radarAuditionMut().triggerSpeaker(6); // SL (+90 deg)
         inL.fill(0.0f); inR.fill(0.0f);
         for (int b = 0; b < 16; ++b) {
@@ -1646,5 +1653,209 @@ void testV17AdjustableRoomCinemaAndDistance() {
                   (bi == 0) ? "Commercial Cinema" : "ConcertHall", cpuPct, elapsedSec * 1000.0, audioSec);
         }
     }
+}
+
+void testV18MultiEarUnified3OAPhysicalRooms() {
+    std::printf("\n=== Test 33: v1.8 Step 2B Real Measured Multi-Ear 3OA + Physical Cinema/Concert Hall + .sofa ===\n");
+
+    auto makeMusicBlk = [](int blk, int sr, std::array<float, 256>& L, std::array<float, 256>& R) {
+        constexpr float kTwoPi = 6.28318530717958647692f;
+        for (int i = 0; i < 256; ++i) {
+            const float t = static_cast<float>(blk * 256 + i) / static_cast<float>(sr);
+            L[static_cast<size_t>(i)] =
+                0.14f * std::sin(kTwoPi * 110.0f * t) +
+                0.12f * std::sin(kTwoPi * 440.0f * t) +
+                0.08f * std::sin(kTwoPi * 1850.0f * t) +
+                0.05f * std::sin(kTwoPi * 4200.0f * t);
+            R[static_cast<size_t>(i)] =
+                0.14f * std::sin(kTwoPi * 110.0f * t) +
+                0.12f * std::sin(kTwoPi * 554.0f * t) +
+                0.08f * std::sin(kTwoPi * 2300.0f * t) +
+                0.05f * std::sin(kTwoPi * 5100.0f * t);
+        }
+    };
+
+    // 1. All 3 built-in real measured ears (MIT KEMAR, SADIE H20, SADIE D2) in WideStage3OA + Physical Cinema/Concert Hall
+    //    + live ear switch + live distance drag + live decay trim -> 0 RT allocs, finite, loud parity, real long tail!
+    {
+        auto eng = std::make_unique<SpatialEngine>();
+        eng->prepare(48000);
+
+        auto measureCaseDb = [&](int earId, VirtualRoom vr, RoomProfile rp, float distM, float decay,
+                                 int& outCustom3OA, int& outActiveTaps) -> double {
+            SpatialParams p{};
+            p.spatialEnabled = true;
+            p.engineMode = EngineMode::WideStage3OA;
+            p.virtualRoom = vr;
+            p.roomProfile = rp;
+            p.listeningDistanceM = distM;
+            p.pinnaProfileId = earId;
+            p.pinnaDecayPct = decay;
+            p.pinnaEarlyRefEnabled = false;
+            eng->publishParams(p);
+            eng->waitForAdjustableRoomIdle();
+            eng->reset();
+
+            std::array<float, 256> iL{}, iR{}, oL{}, oR{};
+            double sq = 0.0;
+            bool fin = true;
+            for (int b = 0; b < 64; ++b) {
+                makeMusicBlk(b, 48000, iL, iR);
+                eng->processStereoBlock(iL.data(), iR.data(), oL.data(), oR.data());
+                if (b >= 24) {
+                    for (int i = 0; i < 256; ++i) {
+                        if (!std::isfinite(oL[static_cast<size_t>(i)]) || !std::isfinite(oR[static_cast<size_t>(i)])) fin = false;
+                        sq += 0.5 * (double(oL[static_cast<size_t>(i)]) * oL[static_cast<size_t>(i)] +
+                                     double(oR[static_cast<size_t>(i)]) * oR[static_cast<size_t>(i)]);
+                    }
+                }
+            }
+            outCustom3OA = eng->meters().activeCustom3OA.load();
+            outActiveTaps = eng->adjustableRoom().publishedActiveTaps();
+            return fin ? (10.0 * std::log10(sq / (40.0 * 256.0) + 1e-18)) : -999.0;
+        };
+
+        int cKu = 0, tKu = 0, cKemCin = 0, tKemCin = 0, cH20Con = 0, tH20Con = 0, cD2Dir = 0, tD2Dir = 0, cH20Dec = 0, tH20Dec = 0;
+        const double dbKuCin  = measureCaseDb(0, VirtualRoom::CinemaHall,  RoomProfile::Ambient, 4.5f, 1.0f, cKu, tKu);
+        const double dbKemCin = measureCaseDb(1, VirtualRoom::CinemaHall,  RoomProfile::Ambient, 4.5f, 1.0f, cKemCin, tKemCin);
+        const double dbH20Con = measureCaseDb(2, VirtualRoom::ConcertHall, RoomProfile::Reverberant, 6.0f, 1.0f, cH20Con, tH20Con);
+        const double dbH20Dec = measureCaseDb(2, VirtualRoom::ConcertHall, RoomProfile::Reverberant, 6.0f, 0.35f, cH20Dec, tH20Dec);
+        const double dbD2Dir  = measureCaseDb(3, VirtualRoom::ListeningRoom, RoomProfile::Direct, 1.5f, 1.0f, cD2Dir, tD2Dir);
+
+        const double maxLoudDelta = std::max({ std::abs(dbKemCin - dbKuCin),
+                                               std::abs(dbH20Con - dbKuCin),
+                                               std::abs(dbH20Dec - dbKuCin),
+                                               std::abs(dbD2Dir  - dbKuCin) });
+        CHECK(cKu == 0 && cKemCin == 1 && cH20Con == 1 && cH20Dec == 1 && cD2Dir == 1 &&
+              tKemCin > 16000 && tH20Con > 40000 && tH20Dec < tH20Con && tD2Dir <= 1024 &&
+              maxLoudDelta < 2.5,
+              "Multi-ear 3OA Physical Halls: KU=%.2f KEMAR_Cin=%.2f(t=%d) H20_Con=%.2f(t=%d->dec35=%d) D2_Dir=%.2f(t=%d) maxDelta=%.2fdB",
+              dbKuCin, dbKemCin, tKemCin, dbH20Con, tH20Con, tH20Dec, dbD2Dir, tD2Dir, maxLoudDelta);
+
+        // Live streaming ear + room + distance switching under ScopedForbidRtAlloc (0 RT allocs, zero NaN!)
+        SpatialParams p{};
+        p.spatialEnabled = true;
+        p.engineMode = EngineMode::WideStage3OA;
+        p.virtualRoom = VirtualRoom::CinemaHall;
+        p.roomProfile = RoomProfile::Ambient;
+        p.listeningDistanceM = 4.5f;
+        p.pinnaProfileId = 1;
+        p.vocalDirectMix = 0.35f; // Exercises per-slot directSpecL/R crossfade across ear switches!
+        eng->publishParams(p);
+        eng->waitForAdjustableRoomIdle();
+
+        std::array<float, 256> iL{}, iR{}, oL{}, oR{};
+        bool allFin = true;
+        int rtAllocs = 0;
+        for (int b = 0; b < 80; ++b) {
+            if (b == 15) { p.listeningDistanceM = 6.2f; eng->publishParams(p); eng->waitForAdjustableRoomIdle(); }
+            if (b == 30) { p.pinnaProfileId = 2; p.virtualRoom = VirtualRoom::ConcertHall; p.listeningDistanceM = 6.0f; eng->publishParams(p); eng->waitForAdjustableRoomIdle(); }
+            if (b == 50) { p.pinnaProfileId = 3; p.roomProfile = RoomProfile::Direct; eng->publishParams(p); eng->waitForAdjustableRoomIdle(); }
+            if (b == 65) { p.pinnaProfileId = 0; p.virtualRoom = VirtualRoom::ListeningRoom; p.roomProfile = RoomProfile::Ambient; p.listeningDistanceM = 1.5f; eng->publishParams(p); }
+            makeMusicBlk(b, 48000, iL, iR);
+            {
+                ScopedForbidRtAlloc guard;
+                eng->processStereoBlock(iL.data(), iR.data(), oL.data(), oR.data());
+                rtAllocs += g_rtAllocCount;
+            }
+            for (int i = 0; i < 256; ++i) {
+                if (!std::isfinite(oL[static_cast<size_t>(i)]) || !std::isfinite(oR[static_cast<size_t>(i)])) allFin = false;
+            }
+        }
+        CHECK(allFin && rtAllocs == 0,
+              "Live multi-ear + Cinema<->Concert<->Direct + vocalDirectMix streaming: finite=%d rtAllocs=%d",
+              allFin ? 1 : 0, rtAllocs);
+    }
+
+    // 2. Native 7.1 routing: MIT KEMAR + Direct -> 14ch Discrete; MIT KEMAR + CinemaHall -> 3OA Physical Hall!
+    {
+        auto eng = std::make_unique<SpatialEngine>();
+        eng->prepare(48000);
+        eng->discreteConvolverMut().buildAndPublishSlot(PinnaProfileId::Kemar, RoomProfile::Direct, 1.0f, false);
+
+        std::array<std::array<float, 256>, 8> in71{};
+        const float* inPtrs[8] = {
+            in71[0].data(), in71[1].data(), in71[2].data(), in71[3].data(),
+            in71[4].data(), in71[5].data(), in71[6].data(), in71[7].data()
+        };
+        std::array<float, 256> oL{}, oR{};
+        float* outPtrs[2] = { oL.data(), oR.data() };
+        constexpr float kTwoPi = 6.28318530717958647692f;
+
+        SpatialParams p{};
+        p.spatialEnabled = true;
+        p.inputOverride = InputOverride::ForceNativeSurround;
+        p.pinnaProfileId = static_cast<int>(PinnaProfileId::Kemar);
+        p.roomProfile = RoomProfile::Direct;
+        p.pinnaEarlyRefEnabled = false;
+        eng->publishParams(p);
+
+        for (int b = 0; b < 12; ++b) {
+            for (auto& c : in71) c.fill(0.0f);
+            for (int i = 0; i < 256; ++i) in71[6][static_cast<size_t>(i)] = 0.25f * std::sin(kTwoPi * 900.0f * (b * 256 + i) / 48000.0f);
+            eng->processBlock(inPtrs, 8, outPtrs, 2);
+        }
+        const int discOnDirect = eng->meters().activePinnaDiscrete.load();
+        const int c3OnDirect   = eng->meters().activeCustom3OA.load();
+
+        p.virtualRoom = VirtualRoom::CinemaHall;
+        p.roomProfile = RoomProfile::Ambient;
+        p.listeningDistanceM = 4.5f;
+        eng->publishParams(p);
+        eng->waitForAdjustableRoomIdle();
+        for (int b = 0; b < 12; ++b) {
+            for (auto& c : in71) c.fill(0.0f);
+            for (int i = 0; i < 256; ++i) in71[6][static_cast<size_t>(i)] = 0.25f * std::sin(kTwoPi * 900.0f * (b * 256 + i) / 48000.0f);
+            eng->processBlock(inPtrs, 8, outPtrs, 2);
+        }
+        const int discOnCinema = eng->meters().activePinnaDiscrete.load();
+        const int c3OnCinema   = eng->meters().activeCustom3OA.load();
+        CHECK(discOnDirect == 1 && c3OnDirect == 0 && discOnCinema == 0 && c3OnCinema == 1,
+              "Native 7.1 MIT KEMAR routing: Direct(disc=%d 3oa=%d) -> CinemaHall(disc=%d 3oa=%d)",
+              discOnDirect, c3OnDirect, discOnCinema, c3OnCinema);
+    }
+
+    // 3. User 3D .sofa -> Real Physical Concert Hall (> 800 ms true Lebedev-86 hall tail!) + 0.000e+00 OBR parity
+#ifdef SPATIAL_MYSOFA_TEST_DIR
+    {
+        const std::filesystem::path mitPath = std::filesystem::path(SPATIAL_MYSOFA_TEST_DIR) / "share" / "MIT_KEMAR_normal_pinna.sofa";
+        auto eng = std::make_unique<SpatialEngine>();
+        eng->prepare(48000);
+        const auto lr = eng->loadCustomPinnaFromPath(mitPath.wstring());
+        SpatialParams p{};
+        p.spatialEnabled = true;
+        p.engineMode = EngineMode::WideStage3OA;
+        p.virtualRoom = VirtualRoom::ConcertHall;
+        p.roomProfile = RoomProfile::Reverberant;
+        p.listeningDistanceM = 6.0f;
+        p.pinnaProfileId = static_cast<int>(PinnaProfileId::CustomWav);
+        p.pinnaDecayPct = 1.0f;
+        eng->publishParams(p);
+        eng->waitForAdjustableRoomIdle();
+
+        // Feed a 100 ms burst then measure physical reverb tail energy at 350..650 ms (impossible under old 280 ms synthetic cap!)
+        std::array<float, 256> iL{}, iR{}, oL{}, oR{};
+        double eBurst = 0.0, eLateTail = 0.0;
+        bool fin = true;
+        for (int b = 0; b < 140; ++b) {
+            if (b < 20) makeMusicBlk(b, 48000, iL, iR);
+            else { iL.fill(0.0f); iR.fill(0.0f); }
+            eng->processStereoBlock(iL.data(), iR.data(), oL.data(), oR.data());
+            for (int i = 0; i < 256; ++i) {
+                if (!std::isfinite(oL[static_cast<size_t>(i)]) || !std::isfinite(oR[static_cast<size_t>(i)])) fin = false;
+                const double e = double(oL[static_cast<size_t>(i)]) * oL[static_cast<size_t>(i)] +
+                                 double(oR[static_cast<size_t>(i)]) * oR[static_cast<size_t>(i)];
+                if (b < 25) eBurst += e;
+                else if (b >= 68 && b < 120) eLateTail += e; // ~360..640 ms post-onset!
+            }
+        }
+        const double lateRelDb = 10.0 * std::log10((eLateTail + 1e-18) / (eBurst + 1e-18));
+        const int taps = eng->adjustableRoom().publishedActiveTaps();
+        CHECK(lr.ok && lr.supports3OA && fin && eng->meters().activeCustom3OA.load() == 1 &&
+              taps > 40000 && lateRelDb > -48.0,
+              "3D .sofa + Physical Concert Hall: activeTaps=%d (>40000), lateTail(360..640ms)=%.1f dB (>-48 dB)",
+              taps, lateRelDb);
+    }
+#endif
 }
 

@@ -89,6 +89,8 @@ void testV16UnifiedEqMasterAndCombinedPreamp();
 void testV14NativeSofaImportAndHardening();
 void testV15Phase2Sofa3OAMagLSAndRoom();
 void testV17AdjustableRoomCinemaAndDistance();
+void testV18MultiEarUnified3OAPhysicalRooms();
 
 void testUnifiedLowLatencyDirectBypass();
 void testStep1BugFixesAndRegressions();
+void testV18MultiSampleRateEngineAndDirectSleep();

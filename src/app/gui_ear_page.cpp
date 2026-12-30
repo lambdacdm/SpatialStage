@@ -95,26 +95,20 @@ void SpatialStageApp::rebuildActivePinnaSlot(bool publishParams, RoomProfile* ov
         return;
     }
     PinnaSlotMetrics m{};
+    // For 3OA-capable ears, Discrete71Convolver only handles Direct anechoic 7.1/2.0 rendering;
+    // ALL wet rooms, Cinema Hall, Concert Hall & 3OA rendering run asynchronously in AdjustableRoom3OADecoder!
+    const RoomProfile discRoom = isPinna3OACapable(pid) ? RoomProfile::Direct : targetRoom;
+    const bool discEr = isPinna3OACapable(pid) ? false : config_.params.pinnaEarlyRefEnabled;
     if (engine_.discreteConvolverMut().buildAndPublishSlot(
-            pid, targetRoom,
+            pid, discRoom,
             config_.params.pinnaDecayPct,
-            config_.params.pinnaEarlyRefEnabled, &m,
+            discEr, &m,
             targetVr, targetDist)) {
         earUi_.pinnaMetrics = m;
         earUi_.lastBuiltPinnaRoom = targetRoom;
         earUi_.lastBuiltPinnaVirtualRoom = targetVr;
         earUi_.lastBuiltPinnaDistanceM = targetDist;
         earUi_.lastPinnaRebuildTime = std::chrono::steady_clock::now();
-    }
-    if (pid == PinnaProfileId::CustomWav && engine_.customSofa3OA().supports3OA()) {
-        CustomSofa3OAMetrics c3m{};
-        if (engine_.customSofa3OAMut().buildAndPublishSlot(
-                targetRoom,
-                config_.params.pinnaDecayPct,
-                config_.params.pinnaEarlyRefEnabled, &c3m,
-                targetVr, targetDist)) {
-            earUi_.custom3OAMetrics = c3m;
-        }
     }
     if (publishParams) {
         engine_.publishParams(config_.params);
@@ -156,6 +150,7 @@ bool SpatialStageApp::openPinnaWavFileDialog() {
     config_.pinnaCustomWavPath = wpath;
     config_.pinnaCustomWavName = res.displayName;
     earUi_.customSupports3OA = res.supports3OA;
+    earUi_.custom3OAMetrics.sphereCoveragePct = res.sphereCoveragePct;
     config_.params.pinnaProfileId = static_cast<int>(PinnaProfileId::CustomWav);
     rebuildActivePinnaSlot(false);
     pushParamsAndSave(true);
@@ -421,6 +416,7 @@ void SpatialStageApp::renderEarCalibrationSubPage(float width, float height, flo
         return freqs;
     }();
 
+    const int curSr = std::max(8000, engine_.sampleRate());
     EarUiState::EarCurveCacheKey curveKey{};
     for (int i = 0; i < kHearingBands; ++i) {
         curveKey.leftBits[static_cast<size_t>(i)] = eq_ui::canonFloatBits(config_.params.personalLeftDb[i]);
@@ -428,13 +424,15 @@ void SpatialStageApp::renderEarCalibrationSubPage(float width, float height, flo
     }
     curveKey.strengthBits = eq_ui::canonFloatBits(effStrength);
     curveKey.balanceBits = eq_ui::canonFloatBits(balDb);
+    curveKey.sampleRate = curSr;
     if (!earUi_.curveCacheValid || !(earUi_.curveCacheKey == curveKey)) {
+        const double srD = static_cast<double>(curSr);
         for (int i = 0; i < kPts; ++i) {
             const float f = kEarCurveFreqs[static_cast<size_t>(i)];
             earUi_.curveDbL[static_cast<size_t>(i)] =
-                PersonalHearingEq::evalCurveDb(config_.params.personalLeftDb, effStrength, f, 48000.0, balL);
+                PersonalHearingEq::evalCurveDb(config_.params.personalLeftDb, effStrength, f, srD, balL);
             earUi_.curveDbR[static_cast<size_t>(i)] =
-                PersonalHearingEq::evalCurveDb(config_.params.personalRightDb, effStrength, f, 48000.0, balR);
+                PersonalHearingEq::evalCurveDb(config_.params.personalRightDb, effStrength, f, srD, balR);
         }
         earUi_.curveCacheKey = curveKey;
         earUi_.curveCacheValid = true;
@@ -943,12 +941,11 @@ void SpatialStageApp::renderEarCalibrationSubPage(float width, float height, flo
     ImGui::BeginChild("##ear_right_card", ImVec2(rightW, botH), ImGuiChildFlags_None,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     {
-        const int curPinna = config_.params.pinnaProfileId;
+        const int curPinna = std::clamp(config_.params.pinnaProfileId, 0, static_cast<int>(PinnaProfileId::Count) - 1);
+        const auto curPinnaEnum = static_cast<PinnaProfileId>(curPinna);
         const bool hasLocalFile = engine_.discreteConvolver().hasCustomWav();
-        const bool nonDefaultActive = (curPinna != static_cast<int>(PinnaProfileId::ObrDefault));
-        const bool active3OA = (curPinna == static_cast<int>(PinnaProfileId::CustomWav)) &&
-                               earUi_.customSupports3OA &&
-                               (engine_.meters().activeCustom3OA.load(std::memory_order_relaxed) != 0);
+        const bool nonDefaultActive = (curPinnaEnum != PinnaProfileId::ObrDefault);
+        const bool active3OA = nonDefaultActive && isPinna3OACapable(curPinnaEnum);
 
         const float rp = compact ? dp(13.0f) : dp(16.0f);
         const float rw = rightW - rp * 2.0f;
@@ -963,7 +960,7 @@ void SpatialStageApp::renderEarCalibrationSubPage(float width, float height, flo
 
         ImGui::PushFont(fonts_.regular, typo::kCaption);
         const char* activeTag = !nonDefaultActive ? "OBR 3OA 原生"
-                              : (active3OA ? "3D 球谐 MagLS"
+                              : (active3OA ? "3D 全景声 · 物理房间"
                                            : (earUi_.pinnaMetrics.isDryHrir ? "14ch 离散干声" : "14ch 房间 BRIR"));
         const float tagW = ImGui::CalcTextSize(activeTag).x;
         ImGui::SetCursorPos(ImVec2(rightW - rp - tagW, cy + dp(4.0f)));
@@ -984,14 +981,14 @@ void SpatialStageApp::renderEarCalibrationSubPage(float width, float height, flo
         }
         cy += rowBtnH + rowGapP;
 
-        // Row 3: 3-column Built-in Discrete Ear-Model row
+        // Row 3: 3-column Built-in Real Measured 3OA+14ch Ear-Model row (tight labels for 1020x670!)
         const float gap3 = dp(6.0f);
         const float col3W = std::floor((rw - gap3 * 2.0f) / 3.0f);
-        static constexpr const char* kBuiltin3Lbls[3] = { "MIT KEMAR", "SADIE II", "SONICOM" };
+        static constexpr const char* kBuiltin3Lbls[3] = { "MIT KEMAR", "SADIE H20", "SADIE D2" };
         static constexpr const char* kBuiltin3Tips[3] = {
-            "锐利前后定位 · 仅 7.1 / 2.0",
-            "开阔自然 · 仅 7.1 / 2.0",
-            "现代紧凑耳廓 · 仅 7.1 / 2.0"
+            "MIT 实测标准耳廓 · 锐利前后定位 · 支持全景声与物理大厅",
+            "约克大学真人实测耳廓 · 自然开阔外化 · 支持全景声与物理大厅",
+            "约克大学头躯实测模型 · 强侧向对比与宏阔纵深 · 支持全景声与物理大厅"
         };
         for (int i = 0; i < 3; ++i) {
             const int pidInt = i + 1;
@@ -1137,8 +1134,8 @@ void SpatialStageApp::renderEarCalibrationSubPage(float width, float height, flo
         } else if (!decayEnabled) {
             std::snprintf(decBuf, sizeof(decBuf), "干声直通");
         } else {
-            const int sr = active3OA ? earUi_.custom3OAMetrics.sampleRate : earUi_.pinnaMetrics.sampleRate;
-            const int taps = active3OA ? earUi_.custom3OAMetrics.roomActiveTaps : earUi_.pinnaMetrics.activeTapCount;
+            const int sr = active3OA ? engine_.sampleRate() : earUi_.pinnaMetrics.sampleRate;
+            const int taps = active3OA ? engine_.adjustableRoom().publishedActiveTaps() : earUi_.pinnaMetrics.activeTapCount;
             const float activeMs = (sr > 0) ? (static_cast<float>(taps) * 1000.0f / static_cast<float>(sr)) : 0.0f;
             std::snprintf(decBuf, sizeof(decBuf), "%.0f%% (%.0fms)", config_.params.pinnaDecayPct * 100.0f, activeMs);
         }

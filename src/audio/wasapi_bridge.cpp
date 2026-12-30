@@ -23,8 +23,6 @@ namespace spatial {
 
 namespace {
 
-constexpr int kInternalSampleRate = 48000;
-
 inline int normalizeCaptureChannels(int rawCh) noexcept {
     if (rawCh >= 8) return 8;
     if (rawCh == 6) return 6;
@@ -63,15 +61,15 @@ DWORD channelMaskFor(int channels, bool use51SurroundMask = false) noexcept {
     return (1u << std::min(channels, 18)) - 1u;
 }
 
-WAVEFORMATEXTENSIBLE makeExtensible48kFormat(int channels, int bitsPerSample, int validBits,
-                                             bool isFloat, bool use51SurroundMask = false) noexcept {
+WAVEFORMATEXTENSIBLE makeExtensibleFormat(int sampleRate, int channels, int bitsPerSample, int validBits,
+                                          bool isFloat, bool use51SurroundMask = false) noexcept {
     WAVEFORMATEXTENSIBLE wfx{};
     wfx.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
     wfx.Format.nChannels = static_cast<WORD>(channels);
-    wfx.Format.nSamplesPerSec = kInternalSampleRate;
+    wfx.Format.nSamplesPerSec = static_cast<DWORD>(sampleRate);
     wfx.Format.wBitsPerSample = static_cast<WORD>(bitsPerSample);
     wfx.Format.nBlockAlign = static_cast<WORD>(channels * (bitsPerSample / 8));
-    wfx.Format.nAvgBytesPerSec = kInternalSampleRate * wfx.Format.nBlockAlign;
+    wfx.Format.nAvgBytesPerSec = static_cast<DWORD>(sampleRate) * wfx.Format.nBlockAlign;
     wfx.Format.cbSize = sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX);
     wfx.Samples.wValidBitsPerSample = static_cast<WORD>(validBits);
     wfx.dwChannelMask = channelMaskFor(channels, use51SurroundMask);
@@ -79,20 +77,20 @@ WAVEFORMATEXTENSIBLE makeExtensible48kFormat(int channels, int bitsPerSample, in
     return wfx;
 }
 
-WAVEFORMATEX makeLegacyPcm48kFormat(int channels, int bitsPerSample) noexcept {
+WAVEFORMATEX makeLegacyPcmFormat(int sampleRate, int channels, int bitsPerSample) noexcept {
     WAVEFORMATEX wfx{};
     wfx.wFormatTag = WAVE_FORMAT_PCM;
     wfx.nChannels = static_cast<WORD>(channels);
-    wfx.nSamplesPerSec = kInternalSampleRate;
+    wfx.nSamplesPerSec = static_cast<DWORD>(sampleRate);
     wfx.wBitsPerSample = static_cast<WORD>(bitsPerSample);
     wfx.nBlockAlign = static_cast<WORD>(channels * (bitsPerSample / 8));
-    wfx.nAvgBytesPerSec = kInternalSampleRate * wfx.nBlockAlign;
+    wfx.nAvgBytesPerSec = static_cast<DWORD>(sampleRate) * wfx.nBlockAlign;
     wfx.cbSize = 0;
     return wfx;
 }
 
-WAVEFORMATEXTENSIBLE makeFloat48kFormat(int channels) {
-    return makeExtensible48kFormat(channels, 32, 32, true, false);
+WAVEFORMATEXTENSIBLE makeFloatFormat(int sampleRate, int channels) noexcept {
+    return makeExtensibleFormat(sampleRate, channels, 32, 32, true, false);
 }
 
 struct ExclusiveCandidate {
@@ -106,10 +104,10 @@ struct ExclusiveCandidate {
     }
 };
 
-bool classifyDeviceFormat48k(const WAVEFORMATEX* wf, size_t blobBytes, int desiredCh,
-                             ExclusiveCandidate& outCand) noexcept {
+bool classifyDeviceFormat(const WAVEFORMATEX* wf, size_t blobBytes, int targetSampleRate, int desiredCh,
+                          ExclusiveCandidate& outCand) noexcept {
     if (!wf || blobBytes < sizeof(WAVEFORMATEX)) return false;
-    if (wf->nSamplesPerSec != static_cast<DWORD>(kInternalSampleRate)) return false;
+    if (wf->nSamplesPerSec != static_cast<DWORD>(targetSampleRate)) return false;
     if (wf->nChannels != static_cast<WORD>(desiredCh)) return false;
 
     if (wf->wFormatTag == WAVE_FORMAT_EXTENSIBLE && blobBytes >= sizeof(WAVEFORMATEXTENSIBLE)) {
@@ -178,7 +176,7 @@ struct ExclusiveOpenResult {
 //  - Passes ppClosestMatch == nullptr to IsFormatSupported(EXCLUSIVE)
 //  - Uses fresh IMMDevice::Activate on AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED retry
 //  - Rejects Exclusive if 2x ping-pong buffer latency is slower than Shared IAudioClient3 minP!
-ExclusiveOpenResult tryOpenExclusiveOutput(IMMDevice* physDev, int desiredCh, int sharedMinP) {
+ExclusiveOpenResult tryOpenExclusiveOutput(IMMDevice* physDev, int targetSampleRate, int desiredCh, int sharedMinP) {
     ExclusiveOpenResult res{};
 
     // 1. Inspect hardware volume/mute support on this physical DAC (ear-safety!)
@@ -204,8 +202,8 @@ ExclusiveOpenResult tryOpenExclusiveOutput(IMMDevice* physDev, int desiredCh, in
             if (SUCCEEDED(store->GetValue(kPkeyAudioEngineDeviceFormat, &pv)) &&
                 pv.vt == VT_BLOB && pv.blob.pBlobData) {
                 ExclusiveCandidate devCand{};
-                if (classifyDeviceFormat48k(reinterpret_cast<const WAVEFORMATEX*>(pv.blob.pBlobData),
-                                            pv.blob.cbSize, desiredCh, devCand)) {
+                if (classifyDeviceFormat(reinterpret_cast<const WAVEFORMATEX*>(pv.blob.pBlobData),
+                                         pv.blob.cbSize, targetSampleRate, desiredCh, devCand)) {
                     cands.push_back(devCand);
                 }
             }
@@ -217,14 +215,14 @@ ExclusiveOpenResult tryOpenExclusiveOutput(IMMDevice* physDev, int desiredCh, in
         ExclusiveCandidate c{};
         c.format = fmt;
         c.isExtensible = true;
-        c.wfe = makeExtensible48kFormat(desiredCh, bits, valid, isFloat, mask51Sur);
+        c.wfe = makeExtensibleFormat(targetSampleRate, desiredCh, bits, valid, isFloat, mask51Sur);
         cands.push_back(c);
     };
     auto addLegacy = [&](BridgeOutputFormat fmt, int bits) {
         ExclusiveCandidate c{};
         c.format = fmt;
         c.isExtensible = false;
-        c.wfLegacy = makeLegacyPcm48kFormat(desiredCh, bits);
+        c.wfLegacy = makeLegacyPcmFormat(targetSampleRate, desiredCh, bits);
         cands.push_back(c);
     };
 
@@ -297,7 +295,7 @@ ExclusiveOpenResult tryOpenExclusiveOutput(IMMDevice* physDev, int desiredCh, in
         if (SUCCEEDED(hrSz) && alignedFrames > 0) {
             const REFERENCE_TIME hnsAligned = static_cast<REFERENCE_TIME>(
                 std::llround(10000000.0 * static_cast<double>(alignedFrames) /
-                             static_cast<double>(kInternalSampleRate)));
+                             static_cast<double>(targetSampleRate)));
             hrInit = physDev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, &ac);
             if (SUCCEEDED(hrInit) && ac) {
                 hrInit = ac->Initialize(AUDCLNT_SHAREMODE_EXCLUSIVE, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
@@ -321,8 +319,9 @@ ExclusiveOpenResult tryOpenExclusiveOutput(IMMDevice* physDev, int desiredCh, in
 
     // SlowerThanShared guard (Red Team #1 [MAJOR #8]):
     // Exclusive Event-Driven mode is double-buffered (2 * bufFrames). If 2 * bufFrames is worse than
-    // Shared IAudioClient3 minP (+ 1 ms tolerance), prefer Shared rather than running a slower Exclusive stream!
-    if (sharedMinP > 0 && static_cast<int>(2u * bufFrames) > sharedMinP + 48) {
+    // Shared IAudioClient3 minP (+ 1 ms tolerance scaled by SR), prefer Shared!
+    const int slowerTol = std::max(48, scaleFramesFrom48k(48, targetSampleRate));
+    if (sharedMinP > 0 && static_cast<int>(2u * bufFrames) > sharedMinP + slowerTol) {
         ac.Reset();
         res.lastHr = S_FALSE;
         res.fallbackReason = ExclusiveFallbackReason::SlowerThanShared;
@@ -497,27 +496,32 @@ bool WasapiBridge::start(const std::wstring& virtualSinkId, const std::wstring& 
         }
     }
 
-    if (engine_.sampleRate() != kInternalSampleRate) {
-        engine_.prepare(kInternalSampleRate);
-    }
+    // STA thread ALWAYS prepares engine_ to the sanitized physical DAC sample rate BEFORE calling start()!
+    // Never mutate SpatialEngine::prepare() from MTA here (eliminates STA <-> MTA data races!).
+    const int bridgeSr = sanitizeBridgeSampleRate(engine_.sampleRate());
     engine_.reset();
 
     int outCh = 2;
     if (outputTarget == OutputTarget::HomeTheater51 && physCh >= 6) outCh = 6;
     else if (outputTarget == OutputTarget::HomeTheater71 && physCh >= 8) outCh = 8;
 
+    telemetry_.activeSampleRate.store(bridgeSr, std::memory_order_relaxed);
     telemetry_.captureChannels.store(sinkCh, std::memory_order_relaxed);
     telemetry_.renderChannels.store(outCh, std::memory_order_relaxed);
 
-    // Prepare SPSC ring (16384 frames = 341 ms headroom, zero RT allocations)
-    spscRing_.prepare(16384, sinkCh);
-    resampler_.prepare(kInternalSampleRate, sinkCh, 1024);
+    // Prepare SPSC ring (~341 ms headroom across 44.1..192 kHz, zero RT allocations)
+    const int ringCap = (bridgeSr > 96000) ? 65536 : ((bridgeSr > 48000) ? 32768 : 16384);
+    spscRing_.prepare(ringCap, sinkCh);
+    resampler_.prepare(bridgeSr, sinkCh,
+                       scaleFramesFrom48k(1024, bridgeSr),
+                       scaleFramesFrom48k(640, bridgeSr), 0);
 
     {
         std::lock_guard<std::mutex> lk(cfgMu_);
         virtualId_ = virtualSinkId;
         physicalId_ = physicalOutputId;
         outputTarget_ = outputTarget;
+        bridgeSampleRate_ = bridgeSr;
         lastError_.clear();
     }
 
@@ -615,10 +619,14 @@ void WasapiBridge::captureThreadMain() {
         const bool lowLatCapture = (activeProf != BridgeLatencyProfile::Standard);
 
         std::wstring sinkId;
+        int sr = 48000;
         {
             std::lock_guard<std::mutex> lk(cfgMu_);
             sinkId = virtualId_;
+            sr = bridgeSampleRate_;
         }
+        const int maxCapClamp = std::max(960, scaleFramesFrom48k(960, sr));
+        const int defEst10ms = scaleFramesFrom48k(480, sr);
 
         ComPtr<IMMDeviceEnumerator> enumerator;
         ComPtr<IMMDevice> sinkDev;
@@ -639,29 +647,29 @@ void WasapiBridge::captureThreadMain() {
         HANDLE hKeepaliveEvent = nullptr;
         UINT32 keepaliveBufFrames = 0;
         bool usingEventKeepalive = false;
-        int initEstCapP = 480;
-        int eventKeepaliveMinP = 480;
+        int initEstCapP = defEst10ms;
+        int eventKeepaliveMinP = defEst10ms;
 
         if (SUCCEEDED(sinkDev->Activate(__uuidof(IAudioClient3), CLSCTX_ALL, nullptr, &keepaliveClient)) && keepaliveClient) {
             WAVEFORMATEX* kaFmt = nullptr;
             if (SUCCEEDED(keepaliveClient->GetMixFormat(&kaFmt)) && kaFmt) {
-                UINT32 defP = 480, fundP = 480, minP = 480, maxP = 480;
+                UINT32 defP = static_cast<UINT32>(defEst10ms), fundP = defP, minP = defP, maxP = defP;
                 const bool gotPer = SUCCEEDED(keepaliveClient->GetSharedModeEnginePeriod(kaFmt, &defP, &fundP, &minP, &maxP));
                 if (gotPer && kaFmt->nSamplesPerSec > 0) {
                     initEstCapP = std::clamp(
-                        static_cast<int>(std::llround(static_cast<double>(defP) * kInternalSampleRate / kaFmt->nSamplesPerSec)),
-                        128, 960);
+                        static_cast<int>(std::llround(static_cast<double>(defP) * sr / kaFmt->nSamplesPerSec)),
+                        128, maxCapClamp);
                 }
 
                 HRESULT hrKa = E_FAIL;
-                if (lowLatCapture && gotPer && kaFmt->nSamplesPerSec == static_cast<DWORD>(kInternalSampleRate) &&
+                if (lowLatCapture && gotPer && kaFmt->nSamplesPerSec == static_cast<DWORD>(sr) &&
                     minP > 0 && minP < defP) {
                     hrKa = keepaliveClient->InitializeSharedAudioStream(AUDCLNT_STREAMFLAGS_EVENTCALLBACK, minP, kaFmt, nullptr);
                     if (SUCCEEDED(hrKa)) {
                         hKeepaliveEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
                         if (hKeepaliveEvent && SUCCEEDED(keepaliveClient->SetEventHandle(hKeepaliveEvent))) {
                             usingEventKeepalive = true;
-                            eventKeepaliveMinP = std::clamp(static_cast<int>(minP), 64, 960);
+                            eventKeepaliveMinP = std::clamp(static_cast<int>(minP), 64, maxCapClamp);
                         } else {
                             hrKa = E_FAIL;
                             if (hKeepaliveEvent) { CloseHandle(hKeepaliveEvent); hKeepaliveEvent = nullptr; }
@@ -712,7 +720,7 @@ void WasapiBridge::captureThreadMain() {
         }
 
         int sinkCh = 2;
-        int sinkSr = 48000;
+        int sinkSr = sr;
         WAVEFORMATEX* mixFmt = nullptr;
         if (SUCCEEDED(capClient->GetMixFormat(&mixFmt)) && mixFmt) {
             sinkCh = normalizeCaptureChannels(static_cast<int>(mixFmt->nChannels));
@@ -720,10 +728,10 @@ void WasapiBridge::captureThreadMain() {
             CoTaskMemFree(mixFmt);
         }
         telemetry_.captureChannels.store(sinkCh, std::memory_order_relaxed);
-        WAVEFORMATEXTENSIBLE capFmt = makeFloat48kFormat(sinkCh);
+        WAVEFORMATEXTENSIBLE capFmt = makeFloatFormat(sr, sinkCh);
 
         DWORD capFlags = AUDCLNT_STREAMFLAGS_LOOPBACK;
-        if (sinkSr != kInternalSampleRate) {
+        if (sinkSr != sr) {
             capFlags |= AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
         }
         HRESULT hrInit = capClient->Initialize(AUDCLNT_SHAREMODE_SHARED, capFlags,
@@ -741,7 +749,7 @@ void WasapiBridge::captureThreadMain() {
         if (FAILED(hrInit)) {
             capClient.Reset();
             if (SUCCEEDED(sinkDev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, &capClient)) && capClient) {
-                capFmt = makeFloat48kFormat(2);
+                capFmt = makeFloatFormat(sr, 2);
                 sinkCh = 2;
                 telemetry_.captureChannels.store(2, std::memory_order_relaxed);
                 hrInit = capClient->Initialize(AUDCLNT_SHAREMODE_SHARED, capFlags,
@@ -763,7 +771,7 @@ void WasapiBridge::captureThreadMain() {
             continue;
         }
 
-        pktTracker.reset(initEstCapP);
+        pktTracker.reset(initEstCapP, sr);
         telemetry_.capturePeriodFrames.store(pktTracker.dominant(), std::memory_order_relaxed);
         capturePeriodEpoch_.fetch_add(1, std::memory_order_release);
 
@@ -832,7 +840,7 @@ void WasapiBridge::captureThreadMain() {
                     const int64_t pushUs = qpcToMicros(qpcNow, qpf);
                     lastCapturePushUs_.store(pushUs, std::memory_order_release);
                     lastPullUs = pushUs;
-                    if (numFrames >= 64 && numFrames <= 960) {
+                    if (static_cast<int>(numFrames) >= 64 && static_cast<int>(numFrames) <= maxCapClamp) {
                         recentCapFrames = static_cast<int>(numFrames);
                     }
                 }
@@ -862,7 +870,7 @@ void WasapiBridge::captureThreadMain() {
                             elapsedUs = static_cast<double>(std::max<int64_t>(0, qpcToMicros(qpcNow, qpf) - lastPullUs));
                         }
                         const double expectedPeriodUs =
-                            (1000000.0 * static_cast<double>(recentCapFrames)) / static_cast<double>(kInternalSampleRate);
+                            (1000000.0 * static_cast<double>(recentCapFrames)) / static_cast<double>(sr);
                         const double remUs = expectedPeriodUs - elapsedUs;
                         if (remUs > 1500.0) {
                             const double sleepUs = std::clamp(remUs - 1000.0, 500.0, 8000.0);
@@ -880,7 +888,7 @@ void WasapiBridge::captureThreadMain() {
                     LARGE_INTEGER due = lowLatCapture ? due500us : due1500us;
                     if (packetsPulled == 1 && lastPacketFrames > 0) {
                         const double pktMs = (1000.0 * static_cast<double>(lastPacketFrames)) /
-                                             static_cast<double>(kInternalSampleRate);
+                                             static_cast<double>(sr);
                         const double marginMs = lowLatCapture ? 1.5 : 3.0;
                         const double minUs = lowLatCapture ? 500.0 : 1500.0;
                         const double maxUs = lowLatCapture ? 8000.0 : 7500.0;
@@ -938,14 +946,27 @@ void WasapiBridge::renderThreadMain() {
         outPtrs[c] = outPlanar[c].data();
     }
 
-    constexpr int kStageCap = 4096; // Upgraded from 2048 -> 4096 to prevent overflow on large Shared bursts
-    std::array<std::array<float, kStageCap>, kMaxCh> stageBuf{};
+    int sr = 48000;
+    {
+        std::lock_guard<std::mutex> lk(cfgMu_);
+        sr = bridgeSampleRate_;
+    }
+    const int stageCap = (sr > 96000) ? 16384 : ((sr > 48000) ? 8192 : 4096);
+    const int stageMask = stageCap - 1;
+    std::array<std::vector<float>, kMaxCh> stageBuf{};
+    const float* stagePtrs[kMaxCh]{};
+    for (int c = 0; c < kMaxCh; ++c) {
+        stageBuf[static_cast<size_t>(c)].assign(static_cast<size_t>(stageCap), 0.0f);
+        stagePtrs[c] = stageBuf[static_cast<size_t>(c)].data();
+    }
     int stageRead = 0;
     int stageWrite = 0;
     int stageCount = 0;
 
     DeferredAutoBackoff autoBackoff;
     PcmFormatPacker pcmPacker;
+    const int defRen10ms = scaleFramesFrom48k(480, sr);
+    const UINT32 sharedPadBumpFrames = static_cast<UINT32>(scaleFramesFrom48k(64, sr));
 
     int backoffMs = 250;
     while (!stopRequested_.load(std::memory_order_acquire)) {
@@ -983,8 +1004,8 @@ void WasapiBridge::renderThreadMain() {
         else if (target == OutputTarget::HomeTheater71) desiredOutCh = 8;
 
         int devMixCh = 2;
-        int devMixSr = 48000;
-        UINT32 sharedDefP = 480, sharedFundP = 480, sharedMinP = 480, sharedMaxP = 480;
+        int devMixSr = sr;
+        UINT32 sharedDefP = static_cast<UINT32>(defRen10ms), sharedFundP = sharedDefP, sharedMinP = sharedDefP, sharedMaxP = sharedDefP;
         bool gotSharedPeriod = false;
         {
             ComPtr<IAudioClient3> probeShared;
@@ -996,10 +1017,10 @@ void WasapiBridge::renderThreadMain() {
                     CoTaskMemFree(devMix);
                 }
                 if (desiredOutCh > devMixCh) desiredOutCh = 2;
-                WAVEFORMATEXTENSIBLE tmpFmt = makeFloat48kFormat(desiredOutCh);
+                WAVEFORMATEXTENSIBLE tmpFmt = makeFloatFormat(sr, desiredOutCh);
                 gotSharedPeriod = SUCCEEDED(probeShared->GetSharedModeEnginePeriod(
                     &tmpFmt.Format, &sharedDefP, &sharedFundP, &sharedMinP, &sharedMaxP));
-                if (!gotSharedPeriod) { sharedMinP = 480; sharedDefP = 480; }
+                if (!gotSharedPeriod) { sharedMinP = static_cast<UINT32>(defRen10ms); sharedDefP = sharedMinP; }
             }
         }
         telemetry_.renderChannels.store(desiredOutCh, std::memory_order_relaxed);
@@ -1023,7 +1044,7 @@ void WasapiBridge::renderThreadMain() {
                 exclReason = ExclusiveFallbackReason::VoiceOrSharedBlocked;
             } else {
                 ExclusiveOpenResult ex = tryOpenExclusiveOutput(
-                    physDev.Get(), desiredOutCh, gotSharedPeriod ? static_cast<int>(sharedMinP) : 480);
+                    physDev.Get(), sr, desiredOutCh, gotSharedPeriod ? static_cast<int>(sharedMinP) : defRen10ms);
                 exclReason = ex.fallbackReason;
                 exclLastHr = ex.lastHr;
                 if (ex.client && ex.renderClient && ex.hEvent) {
@@ -1062,16 +1083,16 @@ void WasapiBridge::renderThreadMain() {
             const bool rawOk = SUCCEEDED(ac3->SetClientProperties(&props));
             telemetry_.renderRawMode.store(rawOk ? 1 : 0, std::memory_order_relaxed);
 
-            WAVEFORMATEXTENSIBLE renFmt = makeFloat48kFormat(desiredOutCh);
+            WAVEFORMATEXTENSIBLE renFmt = makeFloatFormat(sr, desiredOutCh);
             HRESULT hrInit = E_FAIL;
             bool usedLowPeriod = false;
-            if (devMixSr == kInternalSampleRate && gotSharedPeriod) {
+            if (devMixSr == sr && gotSharedPeriod) {
                 hrInit = ac3->InitializeSharedAudioStream(AUDCLNT_STREAMFLAGS_EVENTCALLBACK, sharedMinP, &renFmt.Format, nullptr);
                 usedLowPeriod = SUCCEEDED(hrInit);
             }
             if (FAILED(hrInit)) {
                 // Fresh Activate after failed InitializeSharedAudioStream!
-                if (devMixSr == kInternalSampleRate && gotSharedPeriod) {
+                if (devMixSr == sr && gotSharedPeriod) {
                     ac3.Reset();
                     if (SUCCEEDED(physDev->Activate(__uuidof(IAudioClient3), CLSCTX_ALL, nullptr, &ac3)) && ac3) {
                         ac3->SetClientProperties(&props);
@@ -1108,7 +1129,7 @@ void WasapiBridge::renderThreadMain() {
             activeClient = ac3;
             activeFmt = BridgeOutputFormat::Float32;
             sharedTargetPad = static_cast<UINT32>(computeSharedRenderTargetPad(
-                activeProf, actualRenP, static_cast<int>(bufFrames), usedLowPeriod));
+                activeProf, actualRenP, static_cast<int>(bufFrames), usedLowPeriod, sr));
 
             {
                 BYTE* p = nullptr;
@@ -1131,9 +1152,9 @@ void WasapiBridge::renderThreadMain() {
         // Configure exact watermark plan & PCM packer
         uint32_t seenCapEpoch = capturePeriodEpoch_.load(std::memory_order_acquire);
         int curCapP = telemetry_.capturePeriodFrames.load(std::memory_order_relaxed);
-        WatermarkPlan wmPlan = computeWatermarkPlan(activeProf, curCapP, actualRenP, kBlk, fastCapturePoll);
-        autoBackoff.reset();
-        pcmPacker.prepare(kInternalSampleRate, activeFmt, useSwVolume);
+        WatermarkPlan wmPlan = computeWatermarkPlan(activeProf, curCapP, actualRenP, kBlk, fastCapturePoll, sr);
+        autoBackoff.reset(sr);
+        pcmPacker.prepare(sr, activeFmt, useSwVolume);
 
         resampler_.setTargetFillBounds(wmPlan.baseTargetFrames, wmPlan.minFloorFrames, wmPlan.lockBiasFrames);
         resampler_.reset();
@@ -1243,7 +1264,7 @@ void WasapiBridge::renderThreadMain() {
                     sharedRenderCallbacks > 16 &&
                     padding == 0 &&
                     (sharedRenderCallbacks - lastSharedPadBumpCb) >= 32) {
-                    sharedTargetPad = std::min<UINT32>(bufFrames, sharedTargetPad + 64u);
+                    sharedTargetPad = std::min<UINT32>(bufFrames, sharedTargetPad + sharedPadBumpFrames);
                     lastSharedPadBumpCb = sharedRenderCallbacks;
                     telemetry_.renderBufferFrames.store(static_cast<int>(sharedTargetPad), std::memory_order_relaxed);
                 }
@@ -1258,7 +1279,7 @@ void WasapiBridge::renderThreadMain() {
                 const int newCapP = telemetry_.capturePeriodFrames.load(std::memory_order_relaxed);
                 if (newCapP != curCapP) {
                     curCapP = newCapP;
-                    const WatermarkPlan nextPlan = computeWatermarkPlan(activeProf, curCapP, actualRenP, kBlk, fastCapturePoll);
+                    const WatermarkPlan nextPlan = computeWatermarkPlan(activeProf, curCapP, actualRenP, kBlk, fastCapturePoll, sr);
                     const int desiredTarget = std::min(nextPlan.baseTargetFrames + autoBackoff.backoffFrames(),
                                                        nextPlan.standardTargetFrames);
                     if (nextPlan.baseTargetFrames != wmPlan.baseTargetFrames ||
@@ -1282,7 +1303,7 @@ void WasapiBridge::renderThreadMain() {
                 LARGE_INTEGER qpcNow{};
                 QueryPerformanceCounter(&qpcNow);
                 const int64_t nowUs = qpcToMicros(qpcNow, qpf);
-                const double capMs = 1000.0 * static_cast<double>(curCapP) / static_cast<double>(kInternalSampleRate);
+                const double capMs = 1000.0 * static_cast<double>(curCapP) / static_cast<double>(sr);
                 const int newBackoff = autoBackoff.evaluate(
                     nowUs,
                     lastCapturePushUs_.load(std::memory_order_acquire),
@@ -1298,7 +1319,7 @@ void WasapiBridge::renderThreadMain() {
             }
 
             // Guard against oversized Shared burst exceeding staging capacity
-            if (static_cast<int>(framesToWrite) > kStageCap - kBlk) {
+            if (static_cast<int>(framesToWrite) > stageCap - kBlk) {
                 needReconnect = true;
                 break;
             }
@@ -1318,7 +1339,7 @@ void WasapiBridge::renderThreadMain() {
                     for (int c = 0; c < desiredOutCh; ++c) {
                         stageBuf[static_cast<size_t>(c)][static_cast<size_t>(w)] = outPlanar[static_cast<size_t>(c)][static_cast<size_t>(i)];
                     }
-                    stageWrite = (w + 1) & (kStageCap - 1);
+                    stageWrite = (w + 1) & stageMask;
                 }
                 stageCount += kBlk;
                 dspFramesProcessed += kBlk;
@@ -1332,13 +1353,13 @@ void WasapiBridge::renderThreadMain() {
                                            lastCapturePushUs_.load(std::memory_order_acquire),
                                            telemetry_.deviceRecoveries.load(std::memory_order_relaxed));
                 } else if (resampler_.state() == DriftFsmState::Locked && dspFramesProcessed > 0) {
-                    autoBackoff.onLockedTick(static_cast<double>(dspFramesProcessed) / static_cast<double>(kInternalSampleRate));
+                    autoBackoff.onLockedTick(static_cast<double>(dspFramesProcessed) / static_cast<double>(sr));
                 }
             }
 
             if (dspFramesProcessed > 0 && qpf.QuadPart > 0) {
                 const double elapsedSec = static_cast<double>(t1.QuadPart - t0.QuadPart) / static_cast<double>(qpf.QuadPart);
-                const double budgetSec  = static_cast<double>(dspFramesProcessed) / static_cast<double>(kInternalSampleRate);
+                const double budgetSec  = static_cast<double>(dspFramesProcessed) / static_cast<double>(sr);
                 const double instPct = (elapsedSec / budgetSec) * 100.0;
                 smoothedCpuPct = 0.94 * smoothedCpuPct + 0.06 * instPct;
                 telemetry_.dspCpuPct.store(static_cast<float>(smoothedCpuPct), std::memory_order_relaxed);
@@ -1352,8 +1373,8 @@ void WasapiBridge::renderThreadMain() {
                 break;
             }
 
-            pcmPacker.packFromStageRing(
-                stageBuf, stageRead, desiredOutCh, static_cast<int>(framesToWrite),
+            pcmPacker.packFromStageRingPtrs(
+                stagePtrs, stageMask, stageRead, desiredOutCh, static_cast<int>(framesToWrite),
                 outBytes,
                 swVolumeGain_.load(std::memory_order_relaxed),
                 swVolumeMuted_.load(std::memory_order_relaxed));
@@ -1369,7 +1390,7 @@ void WasapiBridge::renderThreadMain() {
 
             // Honest Little's Law latency breakdown (includes Exclusive 2x ping-pong & loopback capture!)
             const LatencyBreakdown lb = computeLatencyBreakdown(
-                kInternalSampleRate,
+                sr,
                 resampler_.targetFillFrames(),
                 kBlk,
                 actualRenP,

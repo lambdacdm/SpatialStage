@@ -1845,8 +1845,10 @@ int main(int argc, char** argv) {
         { "testV15Phase2Sofa3OAMagLSAndRoom", testV15Phase2Sofa3OAMagLSAndRoom },
         { "testV16UnifiedEqMasterAndCombinedPreamp", testV16UnifiedEqMasterAndCombinedPreamp },
         { "testV17AdjustableRoomCinemaAndDistance", testV17AdjustableRoomCinemaAndDistance },
+        { "testV18MultiEarUnified3OAPhysicalRooms", testV18MultiEarUnified3OAPhysicalRooms },
         { "testUnifiedLowLatencyDirectBypass", testUnifiedLowLatencyDirectBypass },
         { "testStep1BugFixesAndRegressions", testStep1BugFixesAndRegressions },
+        { "testV18MultiSampleRateEngineAndDirectSleep", testV18MultiSampleRateEngineAndDirectSleep },
     };
 
     int ran = 0;

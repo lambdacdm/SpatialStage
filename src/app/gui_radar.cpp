@@ -37,14 +37,17 @@ bool SpatialStageApp::drawSpatialRadar(float width, float height) {
     const bool isHt = (config_.params.outputTarget != OutputTarget::Headphones);
     const bool isStereo20 = !isNative && !isHt && (config_.params.engineMode == EngineMode::VirtualStereo20);
     const int curPinnaId = std::clamp(config_.params.pinnaProfileId, 0, static_cast<int>(PinnaProfileId::Count) - 1);
-    const bool isWetBrirActive = !isHt && (curPinnaId != static_cast<int>(PinnaProfileId::ObrDefault)) && !earUi_.pinnaMetrics.isDryHrir;
+    const auto curPinna = static_cast<PinnaProfileId>(curPinnaId);
+    const bool pinna3OA = isPinna3OACapable(curPinna);
+    const bool isWetBrirActive = !isHt && (curPinna != PinnaProfileId::ObrDefault) && !pinna3OA && !earUi_.pinnaMetrics.isDryHrir;
     const bool isCustom3OA = !isNative && !isHt &&
-                             (curPinnaId == static_cast<int>(PinnaProfileId::CustomWav)) &&
-                             earUi_.customSupports3OA &&
+                             (curPinna != PinnaProfileId::ObrDefault) &&
+                             pinna3OA &&
                              (config_.params.engineMode == EngineMode::WideStage3OA);
     const bool discretePinnaActive = !isHt &&
-                                     (curPinnaId != static_cast<int>(PinnaProfileId::ObrDefault)) &&
-                                     !isCustom3OA;
+                                     (curPinna != PinnaProfileId::ObrDefault) &&
+                                     !isCustom3OA &&
+                                     (!pinna3OA || (config_.params.roomProfile == RoomProfile::Direct && !config_.params.pinnaEarlyRefEnabled));
     const bool isContinuous3OA = !isNative && !isHt &&
                                  (config_.params.engineMode == EngineMode::WideStage3OA) &&
                                  !discretePinnaActive;

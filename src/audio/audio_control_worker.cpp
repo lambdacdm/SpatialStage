@@ -1,4 +1,5 @@
 #include "audio/audio_control_worker.h"
+#include "audio/bridge_low_latency.h"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -49,6 +50,8 @@ void AudioControlWorker::start(const AudioControlInitConfig& initCfg, WakeUiCall
     wOutputTarget_ = initCfg.outputTarget;
     wAutoRouteApps_ = initCfg.autoRouteApps;
     wGameProfiles71_ = initCfg.gameProfiles71;
+    wEngineSampleRate_ = sanitizeBridgeSampleRate(initCfg.initialEngineSampleRate);
+    wPendingEngineSampleRate_ = 0;
     wOsdEnabled_ = initCfg.osdEnabled;
     wStartInGlobalMode_ = initCfg.startInGlobalMode;
     wSmokeTestMode_ = initCfg.smokeTestMode;
@@ -159,6 +162,7 @@ bool AudioControlWorker::consumePreferenceSync(WorkerPrefSync& outSync) {
     outSync = pendingPrefSync_;
     // Reset sticky one-shot flags atomically so future Global Mode toggles never re-trigger stale fallbacks!
     pendingPrefSync_.forceHeadphones = false;
+    pendingPrefSync_.lastPhysicalSampleRate = 0;
     prefSyncDirty_ = false;
     return true;
 }
@@ -212,6 +216,8 @@ void AudioControlWorker::publishSnapshotFromWorker() {
         sharedSnap_.probingDevices = wProbingDevices_;
         sharedSnap_.preInstallSnapValid = wPreInstallSnap_.valid;
         sharedSnap_.routerPolicyDegraded = router_.isPolicyDegraded();
+        sharedSnap_.pendingEngineSampleRate = wPendingEngineSampleRate_;
+        sharedSnap_.activeEngineSampleRate = wEngineSampleRate_;
         sharedSnap_.routerPolicyReason = router_.policyDegradedReason();
         sharedSnap_.statusToastMsg = wStatusToastMsg_;
     }
@@ -232,7 +238,8 @@ void AudioControlWorker::requestGlobalSpatialMode(bool enable, bool showOsd) {
 void AudioControlWorker::setOutputTarget(OutputTarget target) {
     postControlTask([this, target]() {
         wOutputTarget_ = target;
-        if (!wPreferredPhysicalUnplugged_ && !wActiveVirtualId_.empty() && !wActivePhysicalId_.empty()) {
+        if (wPendingEngineSampleRate_ == 0 && !wPreferredPhysicalUnplugged_ &&
+            !wActiveVirtualId_.empty() && !wActivePhysicalId_.empty()) {
             transport_.start(wActiveVirtualId_, wActivePhysicalId_, wOutputTarget_);
         }
     });
@@ -374,7 +381,36 @@ void AudioControlWorker::onPowerResume() {
         inbox_->devicesDirty.store(true, std::memory_order_release);
         inbox_->sessionsDirty.store(true, std::memory_order_release);
     }
-    postControlTask([this]() { transport_.requestReconnect(); });
+    postControlTask([this]() {
+        if (wPendingEngineSampleRate_ == 0) {
+            transport_.requestReconnect();
+        }
+    });
+}
+
+void AudioControlWorker::confirmEngineSampleRateReady(int sampleRate) {
+    const int cleanSr = sanitizeBridgeSampleRate(sampleRate);
+    postControlTask([this, cleanSr]() {
+        wEngineSampleRate_ = cleanSr;
+        if (wPendingEngineSampleRate_ == cleanSr) {
+            wPendingEngineSampleRate_ = 0;
+            if (!wPreferredPhysicalUnplugged_ && !wActiveVirtualId_.empty() && !wActivePhysicalId_.empty()) {
+                if (!wGlobalModeRunning_ || wPreflight_.virtualSinkIsPostVolume) {
+                    AudioDeviceManager::ensureSinkUnityVolume(wActiveVirtualId_);
+                }
+                transport_.start(wActiveVirtualId_, wActivePhysicalId_, wOutputTarget_);
+                if (wGlobalModeRunning_ && !wPreflight_.virtualSinkIsPostVolume) {
+                    devMgr_.startVolumeMirror(wActiveVirtualId_, wActivePhysicalId_);
+                } else {
+                    devMgr_.stopVolumeMirror();
+                }
+            }
+            publishSnapshotFromWorker();
+        } else if (wPendingEngineSampleRate_ != 0) {
+            // Physical DAC changed again while STA was preparing the previous SR -> re-notify STA with latest target!
+            publishSnapshotFromWorker();
+        }
+    });
 }
 
 // =============================================================================
@@ -738,15 +774,17 @@ void AudioControlWorker::workerRefreshEndpoints(bool restartBridgeIfChanged, boo
     const int nextVirtCh = nextVirtEp ? nextVirtEp->channels : 0;
     const int nextPhysCh = nextPhysEp ? nextPhysEp->channels : 0;
     const int nextPhysSr = nextPhysEp ? nextPhysEp->sampleRate : 0;
+    const int targetEngineSr = sanitizeBridgeSampleRate(nextPhysSr > 0 ? nextPhysSr : wEngineSampleRate_);
 
     // Compare strictly against previously enumerated (id, channels, sampleRate) — NEVER telemetry fallbacks —
     // so live 2.0 <-> 7.1 or DAC format changes cleanly rebuild spscRing_/bridge without infinite restart loops!
     const bool formatChanged =
         (wActiveVirtualCh_ != 0 && nextVirtCh != wActiveVirtualCh_) ||
         (wActivePhysicalCh_ != 0 && nextPhysCh != wActivePhysicalCh_) ||
-        (wActivePhysicalSr_ != 0 && nextPhysSr != wActivePhysicalSr_);
+        (wActivePhysicalSr_ != 0 && nextPhysSr != wActivePhysicalSr_) ||
+        (targetEngineSr != wEngineSampleRate_);
     const bool changed = (nextVirt != wActiveVirtualId_) || (nextPhys != wActivePhysicalId_) ||
-                         formatChanged || !transport_.isRunning();
+                         formatChanged || (!transport_.isRunning() && wPendingEngineSampleRate_ == 0);
     if (controlStop_.load(std::memory_order_acquire)) return;
     if (restartBridgeIfChanged && changed && !nextVirt.empty() && !nextPhys.empty()) {
         if (nextVirt != wActiveVirtualId_ && !wActiveVirtualId_.empty()) {
@@ -763,6 +801,26 @@ void AudioControlWorker::workerRefreshEndpoints(bool restartBridgeIfChanged, boo
         wActivePhysicalCh_ = nextPhysCh;
         wActivePhysicalSr_ = nextPhysSr;
 
+        if (targetEngineSr != wEngineSampleRate_) {
+            // STA-owned sample-rate handshake: synchronously join WASAPI RT threads BEFORE requesting
+            // STA engine_.prepare(targetEngineSr) -> ZERO cross-thread UAF or concurrent prepare()!
+            transport_.stop();
+            wPendingEngineSampleRate_ = targetEngineSr;
+            {
+                std::lock_guard<std::mutex> lk(prefSyncMu_);
+                pendingPrefSync_.preferredVirtualId = wPreferredVirtualId_;
+                pendingPrefSync_.preferredPhysicalId = wPreferredPhysicalId_;
+                pendingPrefSync_.globalMode = wAudioInitialized_ ? wGlobalModeRunning_ : wStartInGlobalMode_;
+                pendingPrefSync_.lastPhysicalSampleRate = targetEngineSr;
+                if (forceHp) pendingPrefSync_.forceHeadphones = true;
+                prefSyncDirty_ = true;
+            }
+            wProbingDevices_ = false;
+            publishSnapshotFromWorker();
+            return;
+        }
+
+        wPendingEngineSampleRate_ = 0;
         if (!wGlobalModeRunning_ || wPreflight_.virtualSinkIsPostVolume) {
             AudioDeviceManager::ensureSinkUnityVolume(wActiveVirtualId_);
         }
@@ -779,6 +837,7 @@ void AudioControlWorker::workerRefreshEndpoints(bool restartBridgeIfChanged, boo
         pendingPrefSync_.preferredVirtualId = wPreferredVirtualId_;
         pendingPrefSync_.preferredPhysicalId = wPreferredPhysicalId_;
         pendingPrefSync_.globalMode = wAudioInitialized_ ? wGlobalModeRunning_ : wStartInGlobalMode_;
+        if (targetEngineSr > 0) pendingPrefSync_.lastPhysicalSampleRate = targetEngineSr;
         if (forceHp) pendingPrefSync_.forceHeadphones = true;
         prefSyncDirty_ = true;
     }

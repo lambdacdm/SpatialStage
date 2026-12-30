@@ -43,6 +43,7 @@ set(SPATIAL_DSP_SOURCES
     src/dsp/autoeq_calibrator.cpp
     src/dsp/personal_hearing.cpp
     src/dsp/sofa_loader.cpp
+    src/dsp/builtin_pinna_assets.cpp
     src/dsp/discrete_pinna.cpp
     src/dsp/custom_sofa_3oa.cpp
     src/dsp/workshop_sandbox.cpp
@@ -67,7 +68,7 @@ endif()
 
 add_library(spatial_dsp STATIC ${SPATIAL_DSP_SOURCES})
 target_include_directories(spatial_dsp PUBLIC src)
-target_link_libraries(spatial_dsp PUBLIC obr pffft lua54_sandbox PRIVATE mysofa_static)
+target_link_libraries(spatial_dsp PUBLIC obr pffft lua54_sandbox PRIVATE mysofa_static zlib_inflate_static)
 if(SPATIALSTAGE_INTERNAL_AB_BENCH)
     target_compile_definitions(spatial_dsp PUBLIC SPATIALSTAGE_INTERNAL_AB_BENCH)
 endif()
@@ -124,6 +125,9 @@ target_link_libraries(calibrate_modes PRIVATE spatial_dsp)
 
 add_executable(render_wav_bench tools/render_wav_bench.cpp)
 target_link_libraries(render_wav_bench PRIVATE spatial_dsp)
+
+add_executable(bake_builtin_hrirs tools/bake_builtin_hrirs.cpp)
+target_link_libraries(bake_builtin_hrirs PRIVATE spatial_dsp)
 
 # Phase 2 Out-of-process crash & shutdown watchdog (<150 KB, 0% CPU while idle)
 add_executable(spatial_watchdog WIN32 tools/spatial_watchdog.cpp)

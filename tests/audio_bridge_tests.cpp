@@ -1937,6 +1937,143 @@ static void testStep1ConfigMigrationSaveOrderRegression() {
 
     std::filesystem::remove(iniPath, ec);
 }
+
+static void testStep2MultiSampleRateBridgeAndConfig() {
+    std::printf("\n=== Test: Step 2C Multi-Sample-Rate Bridge Math, Resampler Soak & Config Persistence ===\n");
+    // 1. Sample rate sanitizer
+    CHECK(sanitizeBridgeSampleRate(44100) == 44100 &&
+          sanitizeBridgeSampleRate(48000) == 48000 &&
+          sanitizeBridgeSampleRate(88200) == 88200 &&
+          sanitizeBridgeSampleRate(96000) == 96000 &&
+          sanitizeBridgeSampleRate(176400) == 176400 &&
+          sanitizeBridgeSampleRate(192000) == 192000 &&
+          sanitizeBridgeSampleRate(0) == 48000 &&
+          sanitizeBridgeSampleRate(22050) == 48000 &&
+          sanitizeBridgeSampleRate(384000) == 48000,
+          "sanitizeBridgeSampleRate accepts {44.1,48,88.2,96,176.4,192} kHz and clamps unsupported SRs to 48 kHz");
+
+    // 2. Exact integer identity at 48 kHz + proportional scaling across 44.1 / 96 / 192 kHz
+    const auto wp48  = computeWatermarkPlan(BridgeLatencyProfile::LowLatency, 480, 144, 256, true, 48000);
+    const auto wp48d = computeWatermarkPlan(BridgeLatencyProfile::LowLatency, 480, 144, 256, true);
+    const auto wp96  = computeWatermarkPlan(BridgeLatencyProfile::LowLatency, 960, 288, 256, true, 96000);
+    const auto wp192 = computeWatermarkPlan(BridgeLatencyProfile::LowLatency, 1920, 576, 256, true, 192000);
+    const auto wp44  = computeWatermarkPlan(BridgeLatencyProfile::LowLatency, 441, 132, 256, true, 44100);
+    const auto std48 = computeWatermarkPlan(BridgeLatencyProfile::Standard, 480, 480, 256, false, 48000);
+    const auto std96 = computeWatermarkPlan(BridgeLatencyProfile::Standard, 960, 960, 256, false, 96000);
+    CHECK(wp48.baseTargetFrames == wp48d.baseTargetFrames &&
+          wp48.minFloorFrames == wp48d.minFloorFrames &&
+          wp48.standardTargetFrames == wp48d.standardTargetFrames &&
+          std48.baseTargetFrames == 1072 && std48.minFloorFrames == 640 &&
+          std96.baseTargetFrames >= 2000 && std96.minFloorFrames == 1280 &&
+          wp96.baseTargetFrames > wp48.baseTargetFrames &&
+          wp192.baseTargetFrames > wp96.baseTargetFrames &&
+          std::abs(wp44.baseTargetFrames * 1000.0 / 44100.0 - wp48.baseTargetFrames * 1000.0 / 48000.0) < 1.5,
+          "WatermarkPlan: 48k exact (%d/%d), 96k (%d), 192k (%d), 44.1k (%d), std48=%d std96=%d",
+          wp48.baseTargetFrames, wp48.minFloorFrames, wp96.baseTargetFrames, wp192.baseTargetFrames,
+          wp44.baseTargetFrames, std48.baseTargetFrames, std96.baseTargetFrames);
+
+    // 3. DominantPacketTracker, DeferredAutoBackoff & SharedRenderTargetPad @ 96 kHz
+    DominantPacketTracker pkt96;
+    pkt96.reset(960, 96000);
+    for (int i = 0; i < 10; ++i) pkt96.push(960);
+    const int pad96 = computeSharedRenderTargetPad(BridgeLatencyProfile::LowLatency, 672, 1476, true, 96000);
+    DeferredAutoBackoff bo96;
+    bo96.reset(96000);
+    bo96.onLockedTick(0.8);
+    bo96.onLockedTick(0.8);
+    bo96.onUnderrun(5000000, 4995000, 0);
+    const int bump96 = bo96.evaluate(5005000, 5004000, 0, false, 10.0, 900, 2200);
+    const auto lb96 = computeLatencyBreakdown(96000, 960, 256, 288, 576, true, 960, 960, true);
+    CHECK(pkt96.dominant() == 960 && pad96 == 672 + 128 && bump96 == 128 &&
+          std::abs(lb96.dspAlgoMs - 10.0f) < 0.05f &&
+          std::abs(lb96.renderBufferMs - 4.5f) < 0.05f &&
+          std::abs(lb96.captureLoopbackMs - 5.25f) < 0.05f,
+          "96 kHz tracker=%d pad=%d backoff=+%d lat(cap=%.2f ren=%.2f algo=%.1f ms)",
+          pkt96.dominant(), pad96, bump96, lb96.captureLoopbackMs, lb96.renderBufferMs, lb96.dspAlgoMs);
+
+    // 4. KaiserDriftResampler multi-SR soak at 44.1 kHz, 96 kHz, 192 kHz (+150 ppm skew + 10 ms packets)
+    for (int sr : { 44100, 96000, 192000 }) {
+        const int ringCap = (sr > 128000) ? 65536 : ((sr > 64000) ? 32768 : 16384);
+        const int pktFrames = static_cast<int>(std::lround(sr * 0.010)); // 10 ms loopback packet
+        const int targetFill = scaleFramesFrom48k(768, sr);
+        MultiChannelSpscRing ring;
+        ring.prepare(ringCap, 2);
+        KaiserDriftResampler resamp;
+        resamp.prepare(sr, 2, targetFill);
+        DriftTelemetry tel{};
+
+        constexpr double ppmSkew = +150.0;
+        const double inputRateFactor = 1.0 + ppmSkew * 1e-6;
+        double prodAccum = 0.0;
+        uint64_t prodSample = 0;
+        std::vector<float> burst(static_cast<size_t>(pktFrames * 2), 0.0f);
+        std::vector<float> outL(256), outR(256);
+        float* outPtrs[2] = { outL.data(), outR.data() };
+
+        const int totalBlocks = static_cast<int>(std::lround(38.0 * sr / 256.0));
+        const int settledStart = static_cast<int>(std::lround(28.0 * sr / 256.0));
+        bool anyNan = false;
+        double ppmSum = 0.0;
+        int ppmCnt = 0;
+        for (int b = 0; b < totalBlocks; ++b) {
+            prodAccum += 256.0 * inputRateFactor;
+            while (prodAccum >= static_cast<double>(pktFrames)) {
+                for (int i = 0; i < pktFrames; ++i) {
+                    const float s = 0.5f * static_cast<float>(
+                        std::sin(6.283185307179586 * 1000.0 * static_cast<double>(prodSample) / sr));
+                    burst[static_cast<size_t>(2 * i)] = s;
+                    burst[static_cast<size_t>(2 * i + 1)] = -s;
+                    ++prodSample;
+                }
+                ring.pushInterleaved(burst.data(), pktFrames, 2);
+                prodAccum -= static_cast<double>(pktFrames);
+            }
+            resamp.pullPlanar(ring, outPtrs, 256, &tel);
+            for (int i = 0; i < 256; ++i) {
+                if (!std::isfinite(outL[static_cast<size_t>(i)]) || !std::isfinite(outR[static_cast<size_t>(i)])) {
+                    anyNan = true;
+                }
+            }
+            if (b >= settledStart) {
+                ppmSum += resamp.currentPpm();
+                ++ppmCnt;
+            }
+        }
+        const double avgPpm = ppmSum / std::max(ppmCnt, 1);
+        const double ppmErr = std::abs(avgPpm - ppmSkew);
+        CHECK(!anyNan && resamp.state() == DriftFsmState::Locked && ppmErr < 15.0 &&
+              tel.underruns.load() == 0 && tel.overruns.load() == 0,
+              "KaiserDriftResampler @ %d Hz (+150 ppm): locked=%d avgPpm=%+.1f (err=%.1f <15) ur=%llu or=%llu nan=%d",
+              sr, resamp.state() == DriftFsmState::Locked ? 1 : 0, avgPpm, ppmErr,
+              static_cast<unsigned long long>(tel.underruns.load()),
+              static_cast<unsigned long long>(tel.overruns.load()), anyNan ? 1 : 0);
+    }
+
+    // 5. ConfigStore lastPhysicalSampleRate round-trip & invalid SR sanitization
+    const std::filesystem::path tmpDir = std::filesystem::temp_directory_path();
+    const std::wstring iniPath = (tmpDir / L"spatialstage_test_step2_sr.ini").wstring();
+    std::error_code ec;
+    std::filesystem::remove(iniPath, ec);
+    {
+        AppConfig cfg{};
+        ConfigStore::initDefaultScenes(cfg);
+        cfg.lastPhysicalSampleRate = 96000;
+        CHECK(ConfigStore::saveToPath(iniPath, cfg, false), "ConfigStore save lastPhysicalSampleRate=96000");
+        AppConfig rt{};
+        CHECK(ConfigStore::loadFromPath(iniPath, rt, false) && rt.lastPhysicalSampleRate == 96000,
+              "ConfigStore round-trip lastPhysicalSampleRate=%d (expected 96000)", rt.lastPhysicalSampleRate);
+    }
+    {
+        std::ofstream f(std::filesystem::path(iniPath), std::ios::trunc);
+        f << "dspTuningVersion=17\nlastPhysicalSampleRate=32000\n";
+    }
+    {
+        AppConfig bad{};
+        CHECK(ConfigStore::loadFromPath(iniPath, bad, false) && bad.lastPhysicalSampleRate == 48000,
+              "ConfigStore sanitizes unsupported lastPhysicalSampleRate=32000 -> %d", bad.lastPhysicalSampleRate);
+    }
+    std::filesystem::remove(iniPath, ec);
+}
 #endif
 
 int main() {
@@ -1958,6 +2095,7 @@ int main() {
     testShutdownRecoveryAndRegistryHardening();
     testConfigStoreV17AutoLoudnessAndMigration();
     testStep1ConfigMigrationSaveOrderRegression();
+    testStep2MultiSampleRateBridgeAndConfig();
 #endif
 
     std::printf("\n============================================\n");

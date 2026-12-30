@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "dsp/builtin_pinna_assets.h"
 #include "dsp/cinema_room_asset.h"
 #include "dsp/concert_room_asset.h"
 #include "obr/ambisonic_binaural_decoder/resampler.h"
@@ -22,6 +23,48 @@ constexpr int kNumSH = AdjustableRoom3OADecoder::kNumSH;
 constexpr int kFrontalQ[6] = { 0, 3, 6, 8, 13, 15 };
 const double kFrontalY[6] = {
     1.0, 1.0, -0.5, std::sqrt(0.75), -std::sqrt(3.0 / 8.0), std::sqrt(5.0 / 8.0)
+};
+
+constexpr double kInv2n1[kNumSH] = {
+    1.0,
+    1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0,
+    1.0 / 5.0, 1.0 / 5.0, 1.0 / 5.0, 1.0 / 5.0, 1.0 / 5.0,
+    1.0 / 7.0, 1.0 / 7.0, 1.0 / 7.0, 1.0 / 7.0, 1.0 / 7.0, 1.0 / 7.0, 1.0 / 7.0
+};
+
+// Exact diagonal ACN/SN3D O(3) parity masks for axis-aligned shoebox reflections:
+// Y_q(R * u) = mask[q] * Y_q(u) to machine precision!
+constexpr float kMirrorX[kNumSH] = {
+    +1, +1, +1, -1, -1, +1, +1, -1, +1, +1, -1, +1, +1, -1, +1, -1
+};
+constexpr float kMirrorY[kNumSH] = {
+    +1, -1, +1, +1, -1, -1, +1, +1, +1, -1, -1, -1, +1, +1, +1, +1
+};
+constexpr float kMirrorZ[kNumSH] = {
+    +1, +1, -1, +1, +1, -1, +1, -1, +1, +1, -1, +1, -1, +1, -1, +1
+};
+
+struct SimpleLpf2 {
+    double b0 = 1.0, b1 = 0.0, b2 = 0.0, a1 = 0.0, a2 = 0.0;
+    double z1 = 0.0, z2 = 0.0;
+    void setLowPass(double fs, double fc, double Q = 0.7071) noexcept {
+        const double w0 = kTwoPi * std::clamp(fc, 20.0, fs * 0.45) / fs;
+        const double cw = std::cos(w0), sw = std::sin(w0);
+        const double alpha = sw / (2.0 * std::max(Q, 0.25));
+        const double a0 = 1.0 + alpha;
+        b0 = ((1.0 - cw) * 0.5) / a0;
+        b1 = (1.0 - cw) / a0;
+        b2 = b0;
+        a1 = (-2.0 * cw) / a0;
+        a2 = (1.0 - alpha) / a0;
+        z1 = z2 = 0.0;
+    }
+    inline double tick(double x) noexcept {
+        const double y = b0 * x + z1;
+        z1 = b1 * x - a1 * y + z2;
+        z2 = b2 * x - a2 * y;
+        return y;
+    }
 };
 
 // Compute exact full-spectrum BS.1770-4 * IEC 60268-1 horizontal-equator Parseval quadratic form
@@ -66,10 +109,6 @@ void computeQuadraticBs1770AndFrontal(
     std::vector<double> pDR(static_cast<size_t>(half + 1), 0.0);
     std::vector<double> pRR(static_cast<size_t>(half + 1), 0.0);
 
-    // Exact analytical Horizontal-Equator (el = 0 deg, 360-deg azimuth average) Parseval identity:
-    //   (1/2pi) int |sum_q Y_q(phi,0) H_q(f)|^2 dphi
-    //     = |H0 - 0.5*H6|^2 + 0.5*|H1 - sqrt(3/8)*H11|^2 + 0.5*|H3 - sqrt(3/8)*H13|^2
-    //       + (3/8)*(|H4|^2 + |H8|^2) + (5/16)*(|H9|^2 + |H15|^2)
     constexpr double kSqrt3Over8 = 0.61237243569579452455;
     std::vector<float> spDAll[kNumSH], spRAll[kNumSH];
     auto accumEar = [&](const std::array<std::vector<float>, kNumSH>& dEar,
@@ -137,13 +176,11 @@ void computeQuadraticBs1770AndFrontal(
     accumEar(dirL, roomL);
     accumEar(dirR, roomR);
 
-    // Free transient horizontal FFT arrays early before frontal 0-deg computation
     for (int q = 0; q < kNumSH; ++q) {
         spDAll[q].clear(); spDAll[q].shrink_to_fit();
         spRAll[q].clear(); spRAll[q].shrink_to_fit();
     }
 
-    // Exact full-spectrum BS.1770-4 * IEC 60268-1 music-weighted log-frequency integration (df/f = 1/k)
     constexpr double kDbShelf = 3.999843853973347;
     constexpr double kF0Shelf = 1681.974450955533;
     constexpr double kQShelf  = 0.7071752369554196;
@@ -182,7 +219,6 @@ void computeQuadraticBs1770AndFrontal(
     outEDR = eDR * invW;
     outERR = eRR * invW;
 
-    // Frontal 0-deg binaural sum (0.5*(L+R)) for exact 200-4000 Hz 1/f vocal Gram & 60 Hz signed LF gain
     std::vector<float> frontD(static_cast<size_t>(nFft), 0.0f);
     std::vector<float> frontR(static_cast<size_t>(nFft), 0.0f);
     for (int fi = 0; fi < 6; ++fi) {
@@ -244,6 +280,263 @@ void computeQuadraticBs1770AndFrontal(
     outLfRoomProj = rRe60 * refC + rIm60 * refS;
 }
 
+// Measure frontal 0-deg direct ear timing & 60 Hz LF gain (with 200-500 Hz speaker-HPF guard).
+void measureDryEarFrontalMetrics(const std::array<std::vector<float>, kNumSH>& dirL,
+                                 const std::array<std::vector<float>, kNumSH>& dirR,
+                                 int sampleRate,
+                                 int& outPeakDelay, int& outLfDelay,
+                                 float& outLfGain, float& outVocalGain) {
+    const int nFrames = static_cast<int>(std::min(dirL[0].size(), dirR[0].size()));
+    const double fs = static_cast<double>(std::clamp(sampleRate, 22050, 192000));
+    if (nFrames <= 0) {
+        outPeakDelay = 64; outLfDelay = 64; outLfGain = 0.60f; outVocalGain = 0.60f;
+        return;
+    }
+
+    std::vector<double> ir0(static_cast<size_t>(nFrames), 0.0);
+    int pkIdx = 0;
+    double pkAbs = 0.0;
+    for (int n = 0; n < nFrames; ++n) {
+        double v = 0.0;
+        for (int fi = 0; fi < 6; ++fi) {
+            const size_t q = static_cast<size_t>(kFrontalQ[fi]);
+            v += kFrontalY[fi] * 0.5 * (double(dirL[q][static_cast<size_t>(n)]) +
+                                        double(dirR[q][static_cast<size_t>(n)]));
+        }
+        ir0[static_cast<size_t>(n)] = v;
+        if (std::abs(v) > pkAbs) { pkAbs = std::abs(v); pkIdx = n; }
+    }
+
+    auto dftAt = [&](double hz, double& re, double& im) {
+        re = im = 0.0;
+        const double w = kTwoPi * hz / fs;
+        for (int n = 0; n < nFrames; ++n) {
+            const double a = w * static_cast<double>(n);
+            re += ir0[static_cast<size_t>(n)] * std::cos(a);
+            im -= ir0[static_cast<size_t>(n)] * std::sin(a);
+        }
+    };
+
+    double re60 = 0.0, im60 = 0.0, re80 = 0.0, im80 = 0.0;
+    dftAt(60.0, re60, im60);
+    dftAt(80.0, re80, im80);
+    const double mag60 = std::hypot(re60, im60);
+
+    constexpr double kRefFreqs[6] = { 200.0, 250.0, 300.0, 350.0, 420.0, 500.0 };
+    double refSq = 0.0;
+    for (double rf : kRefFreqs) {
+        double rr = 0.0, ri = 0.0;
+        dftAt(rf, rr, ri);
+        refSq += rr * rr + ri * ri;
+    }
+    const double rms200_500 = std::sqrt(refSq / 6.0);
+    const bool lfRolledOff = (rms200_500 > 1e-4) && (mag60 < 0.35 * rms200_500);
+
+    outPeakDelay = std::clamp(pkIdx, 0, 3800);
+    double dPhi = std::atan2(im80, re80) - std::atan2(im60, re60);
+    while (dPhi > kPi)  dPhi -= kTwoPi;
+    while (dPhi < -kPi) dPhi += kTwoPi;
+    const double gdSamples = -dPhi * fs / (kTwoPi * 20.0);
+    const bool gdOutlier = !std::isfinite(gdSamples) ||
+                           (std::abs(gdSamples - static_cast<double>(outPeakDelay)) > 0.005 * fs);
+    if (lfRolledOff || gdOutlier) {
+        outLfDelay = outPeakDelay;
+        double rRef = re60, iRef = im60, refHz = 60.0;
+        if (lfRolledOff) { dftAt(200.0, rRef, iRef); refHz = 200.0; }
+        const double rot = kTwoPi * refHz * static_cast<double>(outLfDelay) / fs;
+        const double alRe = rRef * std::cos(rot) - iRef * std::sin(rot);
+        const double pol = (alRe < 0.0) ? -1.0 : 1.0;
+        outLfGain = static_cast<float>(pol * std::clamp(lfRolledOff ? rms200_500 : mag60, 0.25, 2.0));
+    } else {
+        outLfDelay = std::clamp(static_cast<int>(std::lround(gdSamples)), 0, 3800);
+        const double rot = kTwoPi * 60.0 * static_cast<double>(outLfDelay) / fs;
+        const double alRe = re60 * std::cos(rot) - im60 * std::sin(rot);
+        const double pol = (alRe < 0.0) ? -1.0 : 1.0;
+        outLfGain = static_cast<float>(pol * std::clamp(mag60, 0.20, 2.5));
+    }
+
+    int nFft = 1024;
+    while (nFft < nFrames && nFft < 32768) nFft <<= 1;
+    const int half = nFft / 2;
+    const double binHz = fs / static_cast<double>(nFft);
+    RealFFT fft;
+    fft.prepare(nFft);
+    std::vector<float> tb(static_cast<size_t>(nFft), 0.0f), sp(static_cast<size_t>(nFft), 0.0f);
+    for (int n = 0; n < std::min(nFrames, nFft); ++n) tb[static_cast<size_t>(n)] = static_cast<float>(ir0[static_cast<size_t>(n)]);
+    fft.forward(tb.data(), sp.data());
+    const int k200 = std::clamp(static_cast<int>(std::ceil(200.0 / binHz)), 1, half - 1);
+    const int k4000 = std::clamp(static_cast<int>(std::floor(4000.0 / binHz)), k200, half - 1);
+    double num = 0.0, den = 0.0;
+    for (int k = k200; k <= k4000; ++k) {
+        const double wt = 1.0 / std::max(static_cast<double>(k) * binHz, 200.0);
+        const double re = sp[static_cast<size_t>(2 * k)];
+        const double im = sp[static_cast<size_t>(2 * k + 1)];
+        num += wt * (re * re + im * im);
+        den += wt;
+    }
+    outVocalGain = (den > 1e-12 && num > 1e-20)
+        ? static_cast<float>(std::clamp(std::sqrt(num / den), 0.05, 4.0))
+        : 0.60f;
+}
+
+// Compute 2048-pt 3OA isotropic diffuse-field power spectrum P_DF(k).
+std::vector<double> compute3OADiffusePower2048(const std::array<std::vector<float>, kNumSH>& shL,
+                                               const std::array<std::vector<float>, kNumSH>& shR) {
+    constexpr int kN = 2048;
+    constexpr int kHalf = kN / 2;
+    RealFFT fft;
+    fft.prepare(kN);
+    std::vector<float> tb(kN, 0.0f), sp(kN, 0.0f);
+    std::vector<double> P(kHalf + 1, 0.0);
+    auto accum = [&](const std::array<std::vector<float>, kNumSH>& s) {
+        for (int q = 0; q < kNumSH; ++q) {
+            std::fill(tb.begin(), tb.end(), 0.0f);
+            const size_t nC = std::min(s[static_cast<size_t>(q)].size(), static_cast<size_t>(kN));
+            if (nC > 0) std::memcpy(tb.data(), s[static_cast<size_t>(q)].data(), sizeof(float) * nC);
+            fft.forward(tb.data(), sp.data());
+            const double w = 0.5 * kInv2n1[q];
+            P[0] += w * double(sp[0]) * sp[0];
+            P[kHalf] += w * double(sp[1]) * sp[1];
+            for (int k = 1; k < kHalf; ++k) {
+                const double re = sp[static_cast<size_t>(2 * k)];
+                const double im = sp[static_cast<size_t>(2 * k + 1)];
+                P[static_cast<size_t>(k)] += w * (re * re + im * im);
+            }
+        }
+    };
+    accum(shL);
+    accum(shR);
+    return P;
+}
+
+// Build causal 128-tap minimum-phase diffuse-field ear transfer W_DF(f) = clamp(sqrt(P_ear / P_ku100), 0.5, 2.0)
+// (1/3-octave smoothed). Returns false when ear is already DF-matched to KU100 within +/-0.35 dB (skip filter!).
+bool buildMinPhaseDiffuseTransfer(const std::vector<double>& earP,
+                                  const std::vector<double>& ku100P,
+                                  int sampleRate,
+                                  std::vector<float>& outFir128) {
+    constexpr int kN = 2048;
+    constexpr int kHalf = kN / 2;
+    constexpr int kFirLen = 128;
+    if (earP.size() < kHalf + 1 || ku100P.size() < kHalf + 1) return false;
+
+    const double fs = static_cast<double>(std::clamp(sampleRate, 22050, 192000));
+    const double binHz = fs / static_cast<double>(kN);
+    const double octHalf = std::pow(2.0, 1.0 / 6.0); // +/- 1/6 oct = 1/3 oct window
+
+    // Match overall 500-2000 Hz anchor so W_DF captures purely spectral tilt/coloration (not scalar gain)
+    double earMid = 0.0, kuMid = 0.0;
+    const int k500 = std::clamp(static_cast<int>(std::ceil(500.0 / binHz)), 1, kHalf - 1);
+    const int k2000 = std::clamp(static_cast<int>(std::floor(2000.0 / binHz)), k500, kHalf - 1);
+    for (int k = k500; k <= k2000; ++k) {
+        earMid += earP[static_cast<size_t>(k)];
+        kuMid += ku100P[static_cast<size_t>(k)];
+    }
+    const double normScale = (earMid > 1e-18 && kuMid > 1e-18) ? (kuMid / earMid) : 1.0;
+
+    std::vector<double> logMag(kHalf + 1, 0.0);
+    double maxAbsDb = 0.0;
+    for (int k = 1; k < kHalf; ++k) {
+        const double f = static_cast<double>(k) * binHz;
+        const double fEval = std::clamp(f, 80.0, std::min(16000.0, fs * 0.42));
+        const int kLo = std::clamp(static_cast<int>(std::floor(fEval / octHalf / binHz)), 1, kHalf - 1);
+        const int kHi = std::clamp(static_cast<int>(std::ceil(fEval * octHalf / binHz)), kLo, kHalf - 1);
+        double pE = 0.0, pK = 0.0;
+        for (int j = kLo; j <= kHi; ++j) {
+            pE += earP[static_cast<size_t>(j)];
+            pK += ku100P[static_cast<size_t>(j)];
+        }
+        const double ratio = std::clamp(std::sqrt(((pE * normScale) + 1e-18) / (pK + 1e-18)), 0.5, 2.0);
+        const double db = 20.0 * std::log10(ratio);
+        maxAbsDb = std::max(maxAbsDb, std::abs(db));
+        logMag[static_cast<size_t>(k)] = std::log(ratio);
+    }
+    if (maxAbsDb < 0.35) return false; // Already DF-matched to KU100!
+    logMag[0] = logMag[1];
+    logMag[kHalf] = logMag[kHalf - 1];
+
+    RealFFT fft;
+    fft.prepare(kN);
+    std::vector<float> spec(kN, 0.0f), cep(kN, 0.0f), minLog(kN, 0.0f), minSpec(kN, 0.0f), minTime(kN, 0.0f);
+    spec[0] = static_cast<float>(logMag[0]);
+    spec[1] = static_cast<float>(logMag[kHalf]);
+    for (int k = 1; k < kHalf; ++k) {
+        spec[static_cast<size_t>(2 * k)] = static_cast<float>(logMag[static_cast<size_t>(k)]);
+        spec[static_cast<size_t>(2 * k + 1)] = 0.0f;
+    }
+    fft.inverse(spec.data(), cep.data());
+    for (int n = 1; n < kHalf; ++n) cep[static_cast<size_t>(n)] *= 2.0f;
+    for (int n = kHalf + 1; n < kN; ++n) cep[static_cast<size_t>(n)] = 0.0f;
+    fft.forward(cep.data(), minLog.data());
+
+    minSpec[0] = static_cast<float>(std::exp(double(minLog[0])));
+    minSpec[1] = static_cast<float>(std::exp(double(minLog[1])));
+    for (int k = 1; k < kHalf; ++k) {
+        const double mag = std::exp(double(minLog[static_cast<size_t>(2 * k)]));
+        const double ph = double(minLog[static_cast<size_t>(2 * k + 1)]);
+        minSpec[static_cast<size_t>(2 * k)]     = static_cast<float>(mag * std::cos(ph));
+        minSpec[static_cast<size_t>(2 * k + 1)] = static_cast<float>(mag * std::sin(ph));
+    }
+    fft.inverse(minSpec.data(), minTime.data());
+
+    outFir128.assign(kFirLen, 0.0f);
+    for (int n = 0; n < kFirLen; ++n) {
+        float w = 1.0f;
+        if (n >= kFirLen - 24) {
+            const float u = static_cast<float>(kFirLen - 1 - n) / 24.0f;
+            w = 0.5f - 0.5f * std::cos(static_cast<float>(kPi) * u);
+        }
+        outFir128[static_cast<size_t>(n)] = minTime[static_cast<size_t>(n)] * w;
+    }
+    return true;
+}
+
+// Fast overlap-add FFT convolution of a 16-ch 3OA IR with a <=256-tap causal FIR (using 4096-pt RealFFT).
+void convolve16ChWithFirFast(RealFFT& fft4096,
+                             std::array<std::vector<float>, kNumSH>& io,
+                             const std::vector<float>& fir) {
+    constexpr int kN = 4096;
+    const int firLen = static_cast<int>(fir.size());
+    if (firLen <= 0 || firLen > 512) return;
+    const int hop = kN - firLen + 1;
+    const int half = kN / 2;
+
+    std::vector<float> hTime(kN, 0.0f), hSpec(kN, 0.0f);
+    std::memcpy(hTime.data(), fir.data(), sizeof(float) * static_cast<size_t>(firLen));
+    fft4096.forward(hTime.data(), hSpec.data());
+
+    std::vector<float> xTime(kN, 0.0f), xSpec(kN, 0.0f), ySpec(kN, 0.0f), yTime(kN, 0.0f);
+    for (int q = 0; q < kNumSH; ++q) {
+        auto& v = io[static_cast<size_t>(q)];
+        const int nLen = static_cast<int>(v.size());
+        if (nLen <= 0) continue;
+        std::vector<float> out(static_cast<size_t>(nLen), 0.0f);
+        for (int pos = 0; pos < nLen; pos += hop) {
+            std::fill(xTime.begin(), xTime.end(), 0.0f);
+            const int chunk = std::min(hop, nLen - pos);
+            std::memcpy(xTime.data(), v.data() + pos, sizeof(float) * static_cast<size_t>(chunk));
+            fft4096.forward(xTime.data(), xSpec.data());
+
+            ySpec[0] = xSpec[0] * hSpec[0];
+            ySpec[1] = xSpec[1] * hSpec[1];
+            for (int k = 1; k < half; ++k) {
+                const float xr = xSpec[static_cast<size_t>(2 * k)];
+                const float xi = xSpec[static_cast<size_t>(2 * k + 1)];
+                const float hr = hSpec[static_cast<size_t>(2 * k)];
+                const float hi = hSpec[static_cast<size_t>(2 * k + 1)];
+                ySpec[static_cast<size_t>(2 * k)]     = xr * hr - xi * hi;
+                ySpec[static_cast<size_t>(2 * k + 1)] = xr * hi + xi * hr;
+            }
+            fft4096.inverse(ySpec.data(), yTime.data());
+            const int copyN = std::min(kN, nLen - pos);
+            for (int i = 0; i < copyN; ++i) {
+                out[static_cast<size_t>(pos + i)] += yTime[static_cast<size_t>(i)];
+            }
+        }
+        v = std::move(out);
+    }
+}
+
 // Smooth raised-cosine temporal split of an OBR room BRIR into pure direct [0..s1] + pure room [s0..end].
 void splitObrDirectAndRoom(const obr::AudioBuffer& src, int sampleRate,
                            std::array<std::vector<float>, kNumSH>& outDir,
@@ -274,47 +567,53 @@ void splitObrDirectAndRoom(const obr::AudioBuffer& src, int sampleRate,
     }
 }
 
-// Resample 16-ch 48 kHz room-only IR via obr::Resampler with exact sh_hrir_creator.cc filter gain compensation!
-void resample16ChFrom48k(const std::array<std::vector<float>, kNumSH>& in48,
-                         int targetSampleRate,
-                         int maxOutFrames,
-                         std::array<std::vector<float>, kNumSH>& out) {
-    if (targetSampleRate == 48000) {
+// Resample 16-ch IR from srcSampleRate -> targetSampleRate via obr::Resampler with +256 zero pad
+// and exact sh_hrir_creator.cc impulse gain compensation (srcSampleRate / targetSampleRate)!
+void resample16Ch(const std::array<std::vector<float>, kNumSH>& inSrc,
+                  int srcSampleRate,
+                  int targetSampleRate,
+                  int maxOutFrames,
+                  std::array<std::vector<float>, kNumSH>& out) {
+    if (srcSampleRate == targetSampleRate || !obr::Resampler::AreSampleRatesSupported(srcSampleRate, targetSampleRate)) {
         for (int q = 0; q < kNumSH; ++q) {
-            const int n = std::min(static_cast<int>(in48[static_cast<size_t>(q)].size()), maxOutFrames);
-            out[static_cast<size_t>(q)].assign(in48[static_cast<size_t>(q)].begin(),
-                                               in48[static_cast<size_t>(q)].begin() + n);
+            const int n = std::min(static_cast<int>(inSrc[static_cast<size_t>(q)].size()), maxOutFrames);
+            out[static_cast<size_t>(q)].assign(inSrc[static_cast<size_t>(q)].begin(),
+                                               inSrc[static_cast<size_t>(q)].begin() + n);
         }
         return;
     }
 
-    const size_t inFrames = in48[0].size();
-    obr::AudioBuffer inBuf(static_cast<size_t>(kNumSH), inFrames);
+    const size_t inFrames = inSrc[0].size();
+    const size_t padFrames = inFrames + 256u;
+    obr::AudioBuffer inBuf(static_cast<size_t>(kNumSH), padFrames);
+    inBuf.Clear();
     for (int q = 0; q < kNumSH; ++q) {
         std::memcpy(inBuf[static_cast<size_t>(q)].begin(),
-                    in48[static_cast<size_t>(q)].data(),
-                    sizeof(float) * inFrames);
+                    inSrc[static_cast<size_t>(q)].data(),
+                    sizeof(float) * std::min(inFrames, inSrc[static_cast<size_t>(q)].size()));
     }
 
     obr::Resampler resampler;
     resampler.ResetState();
-    resampler.SetRateAndNumChannels(48000, targetSampleRate, static_cast<size_t>(kNumSH));
-    const size_t outFramesRaw = resampler.GetNextOutputLength(inFrames);
+    resampler.SetRateAndNumChannels(srcSampleRate, targetSampleRate, static_cast<size_t>(kNumSH));
+    const size_t outFramesRaw = resampler.GetNextOutputLength(padFrames);
     obr::AudioBuffer outBuf(static_cast<size_t>(kNumSH), outFramesRaw);
     resampler.Process(inBuf, &outBuf);
 
-    // Exact sh_hrir_creator.cc filter gain compensation (48000 / targetSampleRate)
-    const float gainComp = 48000.0f / static_cast<float>(targetSampleRate);
-    const int nKeep = std::min(static_cast<int>(outFramesRaw), maxOutFrames);
-    const bool truncated = (static_cast<int>(outFramesRaw) > maxOutFrames);
-    const int fadeN = truncated ? std::min(nKeep / 4, std::max(64, targetSampleRate / 20)) : 0; // 50 ms taper if capped @ 192k
+    const float gainComp = static_cast<float>(srcSampleRate) / static_cast<float>(targetSampleRate);
+    const int expectedFrames = static_cast<int>(std::ceil(
+        static_cast<double>(inFrames) * static_cast<double>(targetSampleRate) / static_cast<double>(srcSampleRate))) + 32;
+    const int nKeep = std::min({ static_cast<int>(outFramesRaw), expectedFrames, maxOutFrames });
+    const bool truncated = (expectedFrames > maxOutFrames);
+    const int fadeN = truncated ? std::min(nKeep / 4, std::max(64, targetSampleRate / 20)) : 0;
 
     for (int q = 0; q < kNumSH; ++q) {
         auto& dst = out[static_cast<size_t>(q)];
         dst.resize(static_cast<size_t>(nKeep));
         const auto ch = outBuf[static_cast<size_t>(q)];
         for (int n = 0; n < nKeep; ++n) {
-            dst[static_cast<size_t>(n)] = ch[static_cast<size_t>(n)] * gainComp;
+            const float v = ch[static_cast<size_t>(n)] * gainComp;
+            dst[static_cast<size_t>(n)] = std::isfinite(v) ? v : 0.0f;
         }
         if (fadeN > 0) {
             const int start = nKeep - fadeN;
@@ -326,7 +625,7 @@ void resample16ChFrom48k(const std::array<std::vector<float>, kNumSH>& in48,
     }
 }
 
-// Compute active non-silent partition count inside [startSample .. startSample + maxParts*partSize) (-75 dB floor).
+// Compute active non-silent partition count inside [startSample .. startSample + maxParts*partSize) (-96 dB floor).
 int computeActivePartitionsRange(const std::array<std::vector<float>, kNumSH>& shL,
                                  const std::array<std::vector<float>, kNumSH>& shR,
                                  int startSample, int partSize, int maxParts, int minParts) {
@@ -341,7 +640,7 @@ int computeActivePartitionsRange(const std::array<std::vector<float>, kNumSH>& s
     if (maxLen <= startSample || peak <= 1e-9f) return minParts;
     const int avail = maxLen - startSample;
     const int rawParts = std::clamp((avail + partSize - 1) / partSize, minParts, maxParts);
-    const float thresh = peak * 1.585e-5f; // -96 dB below full-IR peak (keeps full smooth cosine end-fade intact!)
+    const float thresh = peak * 1.585e-5f;
     for (int p = rawParts - 1; p >= minParts; --p) {
         const int s0 = startSample + p * partSize;
         const int s1 = s0 + partSize;
@@ -357,6 +656,182 @@ int computeActivePartitionsRange(const std::array<std::vector<float>, kNumSH>& s
         }
     }
     return minParts;
+}
+
+// Synthesize continuous ear-specific 1st+2nd-order physical shoebox mirror early reflections
+// directly on `dEar` (exact O(3) diagonal ACN/SN3D reflections + 1-pole air absorption LPF)
+// and blend seamlessly into continuous W_DF-adapted `physRoom` over physical mixing time [tMix0..tMix1].
+void blendEarEarlyReflectionsIntoPhysicalRoom(
+    const std::array<std::vector<float>, kNumSH>& dEarL,
+    const std::array<std::vector<float>, kNumSH>& dEarR,
+    std::array<std::vector<float>, kNumSH>& physRoomL,
+    std::array<std::vector<float>, kNumSH>& physRoomR,
+    VirtualRoom vroom, int sampleRate, int dEarPeak) {
+    const double fs = static_cast<double>(std::clamp(sampleRate, 22050, 192000));
+    const int dryLen = static_cast<int>(std::min(dEarL[0].size(), dEarR[0].size()));
+    const int roomLen = static_cast<int>(std::min(physRoomL[0].size(), physRoomR[0].size()));
+    if (dryLen <= 0 || roomLen <= dEarPeak + 64) return;
+
+    const double mix0Ms = (vroom == VirtualRoom::ConcertHall) ? 46.0
+                        : ((vroom == VirtualRoom::CinemaHall) ? 38.0 : 20.0);
+    const double mix1Ms = (vroom == VirtualRoom::ConcertHall) ? 72.0
+                        : ((vroom == VirtualRoom::CinemaHall) ? 62.0 : 35.0);
+    const double delayScale = (vroom == VirtualRoom::ConcertHall) ? 2.15
+                            : ((vroom == VirtualRoom::CinemaHall) ? 1.80 : 1.00);
+
+    const int mix0 = std::clamp(dEarPeak + static_cast<int>(std::lround(mix0Ms * 0.001 * fs)), 0, roomLen);
+    const int mix1 = std::clamp(dEarPeak + static_cast<int>(std::lround(mix1Ms * 0.001 * fs)), mix0 + 1, roomLen);
+    const int erBufLen = std::min(roomLen, mix1 + 64);
+
+    struct ShoeboxTap { float delayMs; float gain; uint8_t maskBits; float lpfAlpha; };
+    // maskBits: bit0=mirrorX, bit1=mirrorY, bit2=mirrorZ (exact 1st + 2nd order shoebox image sources!)
+    static constexpr ShoeboxTap kTaps[10] = {
+        {  7.4f, +0.24f, 0b010, 0.58f }, // Side wall (Y)
+        {  9.8f, -0.21f, 0b100, 0.54f }, // Ceiling/Floor (Z)
+        { 12.6f, +0.18f, 0b001, 0.50f }, // Front/Rear wall (X)
+        { 15.5f, -0.16f, 0b011, 0.46f }, // Side + Rear corner (XY)
+        { 18.2f, +0.14f, 0b110, 0.43f }, // Side + Ceiling (YZ)
+        { 21.4f, -0.12f, 0b101, 0.40f }, // Rear + Ceiling (XZ)
+        { 24.3f, +0.11f, 0b010, 0.37f }, // 2nd-order Side
+        { 27.6f, -0.10f, 0b111, 0.34f }, // Trihedral corner (XYZ)
+        { 30.8f, +0.09f, 0b001, 0.31f }, // 2nd-order Front/Rear
+        { 33.9f, -0.08f, 0b110, 0.28f }, // 2nd-order Side+Ceiling
+    };
+
+    std::array<std::vector<float>, kNumSH> erL{}, erR{};
+    for (int q = 0; q < kNumSH; ++q) {
+        erL[static_cast<size_t>(q)].assign(static_cast<size_t>(erBufLen), 0.0f);
+        erR[static_cast<size_t>(q)].assign(static_cast<size_t>(erBufLen), 0.0f);
+    }
+
+    for (const auto& t : kTaps) {
+        const int dOff = static_cast<int>(std::lround(t.delayMs * delayScale * 0.001 * fs));
+        if (dOff >= erBufLen) continue;
+        for (int q = 0; q < kNumSH; ++q) {
+            float mSign = 1.0f;
+            if (t.maskBits & 1u) mSign *= kMirrorX[q];
+            if (t.maskBits & 2u) mSign *= kMirrorY[q];
+            if (t.maskBits & 4u) mSign *= kMirrorZ[q];
+            const float g = t.gain * mSign;
+            const auto& sL = dEarL[static_cast<size_t>(q)];
+            const auto& sR = dEarR[static_cast<size_t>(q)];
+            auto& dstL = erL[static_cast<size_t>(q)];
+            auto& dstR = erR[static_cast<size_t>(q)];
+            float lpL = 0.0f, lpR = 0.0f;
+            const float a = t.lpfAlpha;
+            const int nMax = std::min(dryLen, erBufLen - dOff);
+            for (int n = 0; n < nMax; ++n) {
+                lpL += a * (sL[static_cast<size_t>(n)] - lpL);
+                lpR += a * (sR[static_cast<size_t>(n)] - lpR);
+                dstL[static_cast<size_t>(dOff + n)] += lpL * g;
+                dstR[static_cast<size_t>(dOff + n)] += lpR * g;
+            }
+        }
+    }
+
+    // Match early-reflection isotropic energy to physRoom's early window [tStart..mix1] for a seamless boundary!
+    const int winStart = std::clamp(dEarPeak + static_cast<int>(std::lround(5.0 * 0.001 * fs)), 0, erBufLen);
+    double eEr = 0.0, ePhys = 0.0;
+    for (int q = 0; q < kNumSH; ++q) {
+        const double wq = kInv2n1[q];
+        for (int n = winStart; n < mix1; ++n) {
+            const double el = erL[static_cast<size_t>(q)][static_cast<size_t>(n)];
+            const double er = erR[static_cast<size_t>(q)][static_cast<size_t>(n)];
+            const double pl = physRoomL[static_cast<size_t>(q)][static_cast<size_t>(n)];
+            const double pr = physRoomR[static_cast<size_t>(q)][static_cast<size_t>(n)];
+            eEr += wq * (el * el + er * er);
+            ePhys += wq * (pl * pl + pr * pr);
+        }
+    }
+    const float erMatch = (eEr > 1e-18 && ePhys > 1e-18)
+        ? static_cast<float>(std::clamp(std::sqrt(ePhys / eEr), 0.25, 3.0))
+        : 1.0f;
+
+    // Smooth raised-cosine mixing-time blend: 65% ear-convolved shoebox ER + 35% physical room before mix0,
+    // transitioning smoothly across [mix0..mix1] to 100% continuous physical hall!
+    constexpr float kEarlyEarShare = 0.65f;
+    const float invSpan = 1.0f / static_cast<float>(std::max(1, mix1 - mix0));
+    for (int q = 0; q < kNumSH; ++q) {
+        auto& pL = physRoomL[static_cast<size_t>(q)];
+        auto& pR = physRoomR[static_cast<size_t>(q)];
+        const auto& eL = erL[static_cast<size_t>(q)];
+        const auto& eR = erR[static_cast<size_t>(q)];
+        for (int n = 0; n < mix1; ++n) {
+            float earW = kEarlyEarShare;
+            if (n >= mix0) {
+                const float u = static_cast<float>(n - mix0) * invSpan;
+                earW = kEarlyEarShare * 0.5f * (1.0f + std::cos(static_cast<float>(kPi) * u));
+            }
+            const float physW = 1.0f - earW;
+            pL[static_cast<size_t>(n)] = physW * pL[static_cast<size_t>(n)] + earW * (eL[static_cast<size_t>(n)] * erMatch);
+            pR[static_cast<size_t>(n)] = physW * pR[static_cast<size_t>(n)] + earW * (eR[static_cast<size_t>(n)] * erMatch);
+        }
+    }
+}
+
+// Frequency-dependent continuous room decay trimming (250 Hz LF/HF split, 30 ms half-Hann end fade).
+void applyContinuousRoomDecayTrim(std::array<std::vector<float>, kNumSH>& roomL,
+                                  std::array<std::vector<float>, kNumSH>& roomR,
+                                  int sampleRate, int protectEnd, int decayPctQ) {
+    if (decayPctQ >= 100) return;
+    const double fs = static_cast<double>(std::clamp(sampleRate, 22050, 192000));
+    const int maxLen = static_cast<int>(std::min(roomL[0].size(), roomR[0].size()));
+    const int safeProt = std::clamp(protectEnd, 0, maxLen);
+    if (maxLen <= safeProt + 128) return;
+
+    const double dec = std::clamp(static_cast<double>(decayPctQ) * 0.01, 0.20, 1.0);
+    const int tailSpan = maxLen - safeProt;
+    const int minTail = static_cast<int>(std::lround(fs * 0.040));
+    const int targetTail = std::clamp(static_cast<int>(std::lround(double(tailSpan) * dec)),
+                                      std::min(tailSpan, minTail), tailSpan);
+    const int newEnd = std::min(maxLen, safeProt + targetTail);
+    const int fadeLen = std::min(std::max(128, static_cast<int>(std::lround(fs * 0.030))),
+                                 std::max(1, targetTail / 2));
+
+    const double tauLf = std::max(0.016, (static_cast<double>(targetTail) / fs) * 0.42);
+    const double tauHf = std::max(0.020, (static_cast<double>(targetTail) / fs) * 0.50);
+
+    auto trimEar = [&](std::array<std::vector<float>, kNumSH>& ear) {
+        for (int q = 0; q < kNumSH; ++q) {
+            auto& ch = ear[static_cast<size_t>(q)];
+            SimpleLpf2 lfSplit;
+            lfSplit.setLowPass(fs, 250.0, 0.7071);
+            const int len = static_cast<int>(ch.size());
+            for (int n = 0; n < std::min(len, newEnd); ++n) {
+                const double x = static_cast<double>(ch[static_cast<size_t>(n)]);
+                const double lf = lfSplit.tick(x);
+                const double hf = x - lf;
+                if (n <= safeProt) continue;
+                const double dtSec = static_cast<double>(n - safeProt) / fs;
+                const double wLf = std::exp(-dtSec / tauLf);
+                const double wHf = std::exp(-dtSec / tauHf);
+                double endFade = 1.0;
+                if (n > newEnd - fadeLen) {
+                    const double u = static_cast<double>(newEnd - n) / static_cast<double>(fadeLen);
+                    endFade = 0.5 - 0.5 * std::cos(kPi * std::clamp(u, 0.0, 1.0));
+                }
+                ch[static_cast<size_t>(n)] = static_cast<float>((lf * wLf + hf * wHf) * endFade);
+            }
+            if (len > newEnd) ch.resize(static_cast<size_t>(newEnd));
+        }
+    };
+    trimEar(roomL);
+    trimEar(roomR);
+}
+
+// Integer-shift a 16-ch IR by `shiftSamples` (positive = delay, negative = advance) cleanly preserving length.
+void shift16Ch(const std::array<std::vector<float>, kNumSH>& src, int shiftSamples,
+               std::array<std::vector<float>, kNumSH>& dst) {
+    for (int q = 0; q < kNumSH; ++q) {
+        const auto& s = src[static_cast<size_t>(q)];
+        const int n = static_cast<int>(s.size());
+        auto& d = dst[static_cast<size_t>(q)];
+        d.assign(static_cast<size_t>(n), 0.0f);
+        for (int i = 0; i < n; ++i) {
+            const int j = i - shiftSamples;
+            if (j >= 0 && j < n) d[static_cast<size_t>(i)] = s[static_cast<size_t>(j)];
+        }
+    }
 }
 
 }  // namespace
@@ -420,8 +895,13 @@ void AdjustableRoom3OADecoder::shutdown() {
     workerRunning_ = false;
 }
 
+void AdjustableRoom3OADecoder::setCustomDryEar3OA(std::shared_ptr<const DryEar3OASnapshot> snap, uint32_t epoch) {
+    std::lock_guard<std::mutex> lk(reqMu_);
+    customDryEar_ = std::move(snap);
+    customDryEarEpoch_ = epoch;
+}
+
 void AdjustableRoom3OADecoder::prepare(int sampleRate, const Obr3OAPool& obrPool, float obrRefAmbientEnergy) {
-    // 1. Stop & join any existing worker cleanly (zero concurrent mutation!)
     shutdown();
 
     const int clampedSr = std::clamp(sampleRate, 22050, 192000);
@@ -430,11 +910,11 @@ void AdjustableRoom3OADecoder::prepare(int sampleRate, const Obr3OAPool& obrPool
     obrRefAmbEnergy_ = std::max(obrRefAmbientEnergy, 1e-6f);
     obrDirectPeakDelay_ = obrPool.measuredDirectPeakDelay();
     publishedPeakDelaySamples_.store(obrDirectPeakDelay_, std::memory_order_release);
+    publishedActiveTaps_.store(kTailStartSample, std::memory_order_release);
     obrLowFreqDelay_ = obrPool.measuredLowFreqDelay();
     obrDirectLowFreqGain_ = obrPool.roomCal(RoomProfile::Direct).frontalLowFreqGain;
     obrDirectVocalGain_ = obrPool.roomCal(RoomProfile::Direct).frontalVocalGain;
 
-    // Pre-size Stage 2 tailFdl from max(Cinema, Concert) so lazy ConcertHall load NEVER reallocates RT buffers!
     const int maxAssetFrames48k = std::max(cinema_asset::kNumFrames, concert_asset::kNumFrames);
     const int scaledMaxFrames = (sampleRate_ == 48000)
         ? maxAssetFrames48k
@@ -443,27 +923,35 @@ void AdjustableRoom3OADecoder::prepare(int sampleRate, const Obr3OAPool& obrPool
     const int tailFrames = std::max(0, scaledMaxFrames - kTailStartSample);
     const int neededTailParts = std::clamp((tailFrames + kTailBlockSize - 1) / kTailBlockSize, 1, kHardMaxTailParts);
     maxTailParts_ = neededTailParts;
-    directNumParts_ = (sampleRate_ > 96000) ? 4 : ((sampleRate_ > 48000) ? 2 : 1);
 
-    // 2. Full invalidation on sample-rate or tail-depth change (prevents 48k->96k stale/null tail bugs!)
     if (srChanged || neededTailParts > allocatedMaxTailParts_) {
         poolAllocated_.store(false, std::memory_order_release);
         baseAssetsLoaded_ = false;
         cinemaBaseLoaded_ = false;
         concertBaseLoaded_ = false;
+        dynCacheValid_ = false;
         allocatedMaxTailParts_ = 0;
         for (int k = 0; k < kNumSlots; ++k) slots_[static_cast<size_t>(k)].reset();
         rt_.reset();
+        ku100DfPower_.clear();
         for (int q = 0; q < kNumSH; ++q) {
             obrDirTimeL_[static_cast<size_t>(q)].clear();
             obrDirTimeR_[static_cast<size_t>(q)].clear();
-            staticDirectSpecL_[static_cast<size_t>(q)].reset();
-            staticDirectSpecR_[static_cast<size_t>(q)].reset();
+            obrAmbRoomTimeL_[static_cast<size_t>(q)].clear();
+            obrAmbRoomTimeR_[static_cast<size_t>(q)].clear();
+            obrRevRoomTimeL_[static_cast<size_t>(q)].clear();
+            obrRevRoomTimeR_[static_cast<size_t>(q)].clear();
+            cinRoomTimeL_[static_cast<size_t>(q)].clear();
+            cinRoomTimeR_[static_cast<size_t>(q)].clear();
+            conRoomTimeL_[static_cast<size_t>(q)].clear();
+            conRoomTimeR_[static_cast<size_t>(q)].clear();
         }
-        for (auto& b : bases_) {
+        auto clearBase = [](PrecomputedBase& b) {
             b.dirNumParts = 2;
             b.headRoomNumParts = kHeadParts;
             b.tailNumParts = 0;
+            b.tailBankSlot = -1;
+            b.tailBankId = 0;
             for (int q = 0; q < kNumSH; ++q) {
                 b.dirSpecL[static_cast<size_t>(q)].reset();
                 b.dirSpecR[static_cast<size_t>(q)].reset();
@@ -472,18 +960,29 @@ void AdjustableRoom3OADecoder::prepare(int sampleRate, const Obr3OAPool& obrPool
                 b.tailSpecL[static_cast<size_t>(q)].reset();
                 b.tailSpecR[static_cast<size_t>(q)].reset();
             }
+        };
+        for (auto& b : bases_) clearBase(b);
+        clearBase(dynBase_);
+        for (auto& tb : dynTailBanks_) {
+            tb.id = 0;
+            tb.numParts = 0;
+            for (int q = 0; q < kNumSH; ++q) {
+                tb.specL[static_cast<size_t>(q)].reset();
+                tb.specR[static_cast<size_t>(q)].reset();
+            }
         }
     } else if (poolAllocated_.load(std::memory_order_acquire) && rt_) {
         for (int k = 0; k < kNumSlots; ++k) {
             if (slots_[static_cast<size_t>(k)]) {
                 slots_[static_cast<size_t>(k)]->owned.store(false, std::memory_order_relaxed);
+                slots_[static_cast<size_t>(k)]->slotGen = 0;
             }
-            slotGen_[static_cast<size_t>(k)] = 0;
         }
         rt_->rtCurSlot = -1;
         rt_->rtPrevSlot = -1;
         rt_->rtStagedSlot = -1;
-        rt_->rtTailBase = -1;
+        rt_->rtTailBankSlot = -1;
+        rt_->rtTailBankId = 0;
         rt_->tailStageState = TailStageState::Idle;
         rt_->tailStageReady = false;
         rt_->rtFadeTotal = std::clamp(sampleRate_ / 100, 64, kTailBlockSize);
@@ -491,13 +990,13 @@ void AdjustableRoom3OADecoder::prepare(int sampleRate, const Obr3OAPool& obrPool
         resetRtState();
     }
 
-    // 3. Reset request queue & start lightweight sleeping worker (0 audio RAM until first adjustable request!)
     {
         std::lock_guard<std::mutex> lk(reqMu_);
         stopWorker_ = false;
         reqSeq_ = 0;
         doneSeq_ = 0;
-        lastReqKey_ = kInvalidReqKey;
+        hasLastReqKey_ = false;
+        lastReqKey_ = AdjustableRoomSpecKey{};
         latestReq_ = BuildRequest{};
     }
     cancelRequested_.store(false, std::memory_order_release);
@@ -513,29 +1012,40 @@ void AdjustableRoom3OADecoder::markNativeOrBypassed() noexcept {
     desiredIsNative_.store(true, std::memory_order_release);
 }
 
-void AdjustableRoom3OADecoder::requestBuildAsync(VirtualRoom room, RoomProfile profile, float distanceM) noexcept {
+void AdjustableRoom3OADecoder::requestBuildAsync(VirtualRoom room, RoomProfile profile, float distanceM,
+                                                 int earId, uint32_t earEpoch,
+                                                 float decayPct, bool earlyRefOn) noexcept {
     if (!workerRunning_) return;
-    if (isNativeObrRoomPath(room, profile, distanceM)) {
+    if (earId == 0 && isNativeObrRoomPath(room, profile, distanceM)) {
         desiredIsNative_.store(true, std::memory_order_release);
         return;
     }
-    const int distCm = quantizeListeningDistanceCm(room, distanceM);
-    const uint64_t key = makeReqKey(room, profile, distCm);
+
+    AdjustableRoomSpecKey key{};
+    key.earId = std::clamp(earId, 0, 4);
+    key.earEpoch = (key.earId == 4) ? earEpoch : 0u;
+    key.room = room;
+    key.profile = profile;
+    key.distCm = quantizeListeningDistanceCm(room, distanceM);
+    key.decayPctQ = (key.earId == 0) ? 100 : std::clamp(static_cast<int>(std::lround(decayPct * 100.0f)), 20, 100);
+    key.earlyRefOn = (key.earId == 0) ? false : earlyRefOn;
+
     const bool wasNative = desiredIsNative_.exchange(false, std::memory_order_acq_rel);
 
     bool notify = false;
     {
         std::lock_guard<std::mutex> lk(reqMu_);
         if (stopWorker_) return;
-        if (key == lastReqKey_ && !wasNative) {
+        if (hasLastReqKey_ && key == lastReqKey_ && !wasNative) {
             return;
         }
         const uint64_t nextGen = ++reqSeq_;
-        if (wasNative && key != lastReqKey_) {
+        if (wasNative && (!hasLastReqKey_ || !(key == lastReqKey_))) {
             entryMinGen_.store(nextGen, std::memory_order_release);
         }
+        hasLastReqKey_ = true;
         lastReqKey_ = key;
-        latestReq_ = BuildRequest{ room, profile, distCm, nextGen };
+        latestReq_ = BuildRequest{ key, nextGen };
         notify = true;
     }
     if (notify) {
@@ -549,7 +1059,7 @@ void AdjustableRoom3OADecoder::waitForIdle() {
 }
 
 // =============================================================================
-// Worker Thread (Lazy Asset Load + Pre-FFT + <0.15 ms Head Drag Blending!)
+// Worker Thread (Lazy Asset Load + Pre-FFT + Multi-Ear Assembly + <0.15 ms Drag!)
 // =============================================================================
 void AdjustableRoom3OADecoder::workerLoop() {
     while (true) {
@@ -566,10 +1076,14 @@ void AdjustableRoom3OADecoder::workerLoop() {
             bool ready = ensureBaseAssetsLoadedLocked();
             if (ready) {
                 ensurePoolAllocatedLocked();
-                if (req.room == VirtualRoom::CinemaHall) {
-                    ready = ensureCinemaBaseLoadedLocked();
-                } else if (req.room == VirtualRoom::ConcertHall) {
-                    ready = ensureConcertBaseLoadedLocked();
+                if (req.key.earId == 0) {
+                    if (req.key.room == VirtualRoom::CinemaHall) {
+                        ready = ensureCinemaBaseLoadedLocked();
+                    } else if (req.key.room == VirtualRoom::ConcertHall) {
+                        ready = ensureConcertBaseLoadedLocked();
+                    }
+                } else {
+                    ready = ensureDynBaseLoadedLocked(req.key);
                 }
                 if (ready &&
                     !cancelRequested_.load(std::memory_order_acquire) &&
@@ -585,6 +1099,31 @@ void AdjustableRoom3OADecoder::workerLoop() {
         }
         idleCv_.notify_all();
     }
+}
+
+int AdjustableRoom3OADecoder::claimDynTailBankLocked(int avoidBankSlot) noexcept {
+    auto isReferenced = [&](int bankSlot) noexcept -> bool {
+        for (int k = 0; k < kNumSlots; ++k) {
+            if (!slots_[static_cast<size_t>(k)]) continue;
+            if (slots_[static_cast<size_t>(k)]->owned.load(std::memory_order_acquire) &&
+                slots_[static_cast<size_t>(k)]->tailBankSlot == bankSlot) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    // Pass 1: find an unreferenced dynamic tail bank avoiding `avoidBankSlot`
+    for (int i = 0; i < kNumDynTailBanks; ++i) {
+        const int bs = kNumBases + i;
+        if (bs == avoidBankSlot) continue;
+        if (!isReferenced(bs)) return i;
+    }
+    // Pass 2: allow `avoidBankSlot` if unreferenced
+    if (avoidBankSlot >= kNumBases && avoidBankSlot < kNumBases + kNumDynTailBanks && !isReferenced(avoidBankSlot)) {
+        return avoidBankSlot - kNumBases;
+    }
+    return -1;
 }
 
 void AdjustableRoom3OADecoder::prepBaseLocked(int bIdx,
@@ -606,6 +1145,15 @@ void AdjustableRoom3OADecoder::prepBaseLocked(int bIdx,
     // ALWAYS slice Stage 2 tail at exact kTailStartSample = 4096 (NEVER from pruned headRoomNumParts!)
     base.tailNumParts = computeActivePartitionsRange(
         bRoomL, bRoomR, kTailStartSample, kTailBlockSize, maxTailParts_, 0);
+    base.tailBankSlot = (base.tailNumParts > 0) ? bIdx : -1;
+    base.tailBankId = (base.tailNumParts > 0) ? static_cast<uint64_t>(bIdx + 1) : 0ULL;
+    base.peakDelaySamples = obrDirectPeakDelay_;
+    base.lowFreqDelaySamples = obrLowFreqDelay_;
+    base.directLowFreqGain = obrDirectLowFreqGain_;
+    base.directVocalGain = obrDirectVocalGain_;
+    base.roomActiveTaps = (base.tailNumParts > 0)
+        ? (kTailStartSample + base.tailNumParts * kTailBlockSize)
+        : (base.headRoomNumParts * kBlockSize);
 
     AlignedBuf padHead;
     padHead.allocate(kFftSize);
@@ -681,35 +1229,15 @@ bool AdjustableRoom3OADecoder::ensureBaseAssetsLoadedLocked() {
         obrDirTimeR_[static_cast<size_t>(q)].assign((*dR)[static_cast<size_t>(q)].begin(),
                                                     (*dR)[static_cast<size_t>(q)].begin() + dFrames);
     }
-
-    // Pre-FFT static OBR Direct spectrum ONCE
-    directNumParts_ = std::clamp((dFrames + kBlockSize - 1) / kBlockSize, 1, kMaxDirectParts);
-    AlignedBuf pad;
-    pad.allocate(kFftSize);
-    for (int q = 0; q < kNumSH; ++q) {
-        staticDirectSpecL_[static_cast<size_t>(q)].allocate(static_cast<size_t>(directNumParts_) * kFftSize);
-        staticDirectSpecR_[static_cast<size_t>(q)].allocate(static_cast<size_t>(directNumParts_) * kFftSize);
-        for (int p = 0; p < directNumParts_; ++p) {
-            const int s0 = p * kBlockSize;
-            const int nL = std::max(0, std::min(kBlockSize, static_cast<int>(obrDirTimeL_[static_cast<size_t>(q)].size()) - s0));
-            pad.zero();
-            if (nL > 0) std::memcpy(pad.data(), obrDirTimeL_[static_cast<size_t>(q)].data() + s0, sizeof(float) * static_cast<size_t>(nL));
-            buildHeadFft_.forwardUnorderedAligned(pad.data(), staticDirectSpecL_[static_cast<size_t>(q)].data() + static_cast<size_t>(p) * kFftSize);
-
-            const int nR = std::max(0, std::min(kBlockSize, static_cast<int>(obrDirTimeR_[static_cast<size_t>(q)].size()) - s0));
-            pad.zero();
-            if (nR > 0) std::memcpy(pad.data(), obrDirTimeR_[static_cast<size_t>(q)].data() + s0, sizeof(float) * static_cast<size_t>(nR));
-            buildHeadFft_.forwardUnorderedAligned(pad.data(), staticDirectSpecR_[static_cast<size_t>(q)].data() + static_cast<size_t>(p) * kFftSize);
-        }
-    }
+    ku100DfPower_ = compute3OADiffusePower2048(obrDirTimeL_, obrDirTimeR_);
 
     // Base 0: OBR Ambient
     {
-        std::array<std::vector<float>, kNumSH> ambD_L{}, ambD_R{}, ambR_L{}, ambR_R{};
-        splitObrDirectAndRoom(*aL, sampleRate_, ambD_L, ambR_L);
-        splitObrDirectAndRoom(*aR, sampleRate_, ambD_R, ambR_R);
+        std::array<std::vector<float>, kNumSH> ambD_L{}, ambD_R{};
+        splitObrDirectAndRoom(*aL, sampleRate_, ambD_L, obrAmbRoomTimeL_);
+        splitObrDirectAndRoom(*aR, sampleRate_, ambD_R, obrAmbRoomTimeR_);
         if (cancelRequested_.load(std::memory_order_acquire)) return false;
-        prepBaseLocked(0, ambD_L, ambD_R, ambR_L, ambR_R);
+        prepBaseLocked(0, ambD_L, ambD_R, obrAmbRoomTimeL_, obrAmbRoomTimeR_);
         const double base0Ref = bases_[0].eDD + 2.0 * bases_[0].eDR + bases_[0].eRR;
         if (base0Ref > 1e-9) {
             obrRefAmbEnergy_ = static_cast<float>(base0Ref);
@@ -718,11 +1246,11 @@ bool AdjustableRoom3OADecoder::ensureBaseAssetsLoadedLocked() {
 
     // Base 1: OBR Reverberant
     {
-        std::array<std::vector<float>, kNumSH> revD_L{}, revD_R{}, revR_L{}, revR_R{};
-        splitObrDirectAndRoom(*vL, sampleRate_, revD_L, revR_L);
-        splitObrDirectAndRoom(*vR, sampleRate_, revD_R, revR_R);
+        std::array<std::vector<float>, kNumSH> revD_L{}, revD_R{};
+        splitObrDirectAndRoom(*vL, sampleRate_, revD_L, obrRevRoomTimeL_);
+        splitObrDirectAndRoom(*vR, sampleRate_, revD_R, obrRevRoomTimeR_);
         if (cancelRequested_.load(std::memory_order_acquire)) return false;
-        prepBaseLocked(1, revD_L, revD_R, revR_L, revR_R);
+        prepBaseLocked(1, revD_L, revD_R, obrRevRoomTimeL_, obrRevRoomTimeR_);
     }
 
     baseAssetsLoaded_ = true;
@@ -736,16 +1264,16 @@ bool AdjustableRoom3OADecoder::ensureCinemaBaseLoadedLocked() {
     static_assert(cinema_asset::kRefDistanceM == virtualRoomDefaultDistanceM(VirtualRoom::CinemaHall),
                   "cinema_asset::kRefDistanceM drifted from virtualRoomDefaultDistanceM(CinemaHall)");
 
-    std::array<std::vector<float>, kNumSH> cin48L{}, cin48R{}, cinL{}, cinR{};
+    std::array<std::vector<float>, kNumSH> cin48L{}, cin48R{};
     cinema_asset::unpackCinemaRoomOnly48k(cin48L, cin48R);
     if (cancelRequested_.load(std::memory_order_acquire)) return false;
 
     const int maxOutFrames = kTailStartSample + maxTailParts_ * kTailBlockSize;
-    resample16ChFrom48k(cin48L, sampleRate_, maxOutFrames, cinL);
-    resample16ChFrom48k(cin48R, sampleRate_, maxOutFrames, cinR);
+    resample16Ch(cin48L, 48000, sampleRate_, maxOutFrames, cinRoomTimeL_);
+    resample16Ch(cin48R, 48000, sampleRate_, maxOutFrames, cinRoomTimeR_);
     if (cancelRequested_.load(std::memory_order_acquire)) return false;
 
-    prepBaseLocked(2, obrDirTimeL_, obrDirTimeR_, cinL, cinR);
+    prepBaseLocked(2, obrDirTimeL_, obrDirTimeR_, cinRoomTimeL_, cinRoomTimeR_);
     if (cancelRequested_.load(std::memory_order_acquire)) return false;
 
     cinemaBaseLoaded_ = true;
@@ -759,19 +1287,206 @@ bool AdjustableRoom3OADecoder::ensureConcertBaseLoadedLocked() {
     static_assert(concert_asset::kRefDistanceM == virtualRoomDefaultDistanceM(VirtualRoom::ConcertHall),
                   "concert_asset::kRefDistanceM drifted from virtualRoomDefaultDistanceM(ConcertHall)");
 
-    std::array<std::vector<float>, kNumSH> con48L{}, con48R{}, conL{}, conR{};
+    std::array<std::vector<float>, kNumSH> con48L{}, con48R{};
     concert_asset::unpackConcertRoomOnly48k(con48L, con48R);
     if (cancelRequested_.load(std::memory_order_acquire)) return false;
 
     const int maxOutFrames = kTailStartSample + maxTailParts_ * kTailBlockSize;
-    resample16ChFrom48k(con48L, sampleRate_, maxOutFrames, conL);
-    resample16ChFrom48k(con48R, sampleRate_, maxOutFrames, conR);
+    resample16Ch(con48L, 48000, sampleRate_, maxOutFrames, conRoomTimeL_);
+    resample16Ch(con48R, 48000, sampleRate_, maxOutFrames, conRoomTimeR_);
     if (cancelRequested_.load(std::memory_order_acquire)) return false;
 
-    prepBaseLocked(3, obrDirTimeL_, obrDirTimeR_, conL, conR);
+    prepBaseLocked(3, obrDirTimeL_, obrDirTimeR_, conRoomTimeL_, conRoomTimeR_);
     if (cancelRequested_.load(std::memory_order_acquire)) return false;
 
     concertBaseLoaded_ = true;
+    return true;
+}
+
+bool AdjustableRoom3OADecoder::ensureDynBaseLoadedLocked(const AdjustableRoomSpecKey& key) {
+    const DynCacheKey cKey{ key.earId, key.earEpoch, key.room, key.profile, key.decayPctQ, key.earlyRefOn };
+    if (dynCacheValid_ && cKey == dynCacheKey_) {
+        // Verify cached dynamic tail bank (if any) was not overwritten
+        if (dynBase_.tailNumParts == 0) return true;
+        const int idx = dynBase_.tailBankSlot - kNumBases;
+        if (idx >= 0 && idx < kNumDynTailBanks && dynTailBanks_[static_cast<size_t>(idx)].id == dynBase_.tailBankId) {
+            return true;
+        }
+    }
+
+    // 1. Obtain immutable dry 3OA ear snapshot (built-in measured OR custom 3D .sofa)
+    std::shared_ptr<const DryEar3OASnapshot> snap;
+    if (key.earId >= 1 && key.earId <= 3) {
+        snap = builtin_pinna::getBuiltinDryEar3OA48k(static_cast<PinnaProfileId>(key.earId));
+    } else if (key.earId == 4) {
+        std::lock_guard<std::mutex> lk(reqMu_);
+        snap = customDryEar_;
+    }
+    if (!snap || snap->shL[0].empty()) return false;
+
+    // 2. Resample dry ear to sampleRate_ (with +256 zero pad) if needed
+    std::array<std::vector<float>, kNumSH> dEarL{}, dEarR{};
+    const int maxDryTaps = kMaxDirectParts * kBlockSize;
+    resample16Ch(snap->shL, snap->sampleRate, sampleRate_, maxDryTaps, dEarL);
+    resample16Ch(snap->shR, snap->sampleRate, sampleRate_, maxDryTaps, dEarR);
+    if (cancelRequested_.load(std::memory_order_acquire)) return false;
+
+    int dEarPeak = 64, dEarLfDel = 64;
+    float dEarLfGain = 0.60f, dEarVocGain = 0.60f;
+    measureDryEarFrontalMetrics(dEarL, dEarR, sampleRate_, dEarPeak, dEarLfDel, dEarLfGain, dEarVocGain);
+
+    // 3. Assemble continuous full-length room-only IR at sampleRate_ (decoupled from kTailStartSample = 4096!)
+    const bool wantRoom = (key.profile != RoomProfile::Direct) || key.earlyRefOn;
+    std::array<std::vector<float>, kNumSH> roomL{}, roomR{};
+    if (!wantRoom) {
+        for (int q = 0; q < kNumSH; ++q) {
+            roomL[static_cast<size_t>(q)].assign(kBlockSize, 0.0f);
+            roomR[static_cast<size_t>(q)].assign(kBlockSize, 0.0f);
+        }
+    } else {
+        if (key.room == VirtualRoom::CinemaHall) {
+            if (!ensureCinemaBaseLoadedLocked()) return false;
+            roomL = cinRoomTimeL_;
+            roomR = cinRoomTimeR_;
+        } else if (key.room == VirtualRoom::ConcertHall) {
+            if (!ensureConcertBaseLoadedLocked()) return false;
+            roomL = conRoomTimeL_;
+            roomR = conRoomTimeR_;
+        } else {
+            const bool useRev = (key.profile == RoomProfile::Reverberant);
+            const int shift = dEarPeak - obrDirectPeakDelay_;
+            shift16Ch(useRev ? obrRevRoomTimeL_ : obrAmbRoomTimeL_, shift, roomL);
+            shift16Ch(useRev ? obrRevRoomTimeR_ : obrAmbRoomTimeR_, shift, roomR);
+        }
+        if (cancelRequested_.load(std::memory_order_acquire)) return false;
+
+        // Apply continuous causal minimum-phase diffuse-field ear transfer W_DF(f) from t = 0..end!
+        const auto earDfP = compute3OADiffusePower2048(dEarL, dEarR);
+        std::vector<float> wDfFir;
+        if (buildMinPhaseDiffuseTransfer(earDfP, ku100DfPower_, sampleRate_, wDfFir)) {
+            convolve16ChWithFirFast(buildTailFft_, roomL, wDfFir);
+            convolve16ChWithFirFast(buildTailFft_, roomR, wDfFir);
+        }
+        if (cancelRequested_.load(std::memory_order_acquire)) return false;
+
+        // Blend ear-specific 1st+2nd-order shoebox mirror early reflections into physical room over mixing time!
+        blendEarEarlyReflectionsIntoPhysicalRoom(dEarL, dEarR, roomL, roomR, key.room, sampleRate_, dEarPeak);
+
+        // Direct + EarlyRef toggle: crisp intimate externalization (0.55x level, 95 ms smooth cap)
+        if (key.profile == RoomProfile::Direct && key.earlyRefOn) {
+            const int capLen = std::min(static_cast<int>(roomL[0].size()),
+                                        dEarPeak + static_cast<int>(std::lround(0.095 * double(sampleRate_))));
+            const int fadeN = std::min(capLen / 3, std::max(64, static_cast<int>(std::lround(0.025 * double(sampleRate_)))));
+            for (int q = 0; q < kNumSH; ++q) {
+                auto& vL = roomL[static_cast<size_t>(q)];
+                auto& vR = roomR[static_cast<size_t>(q)];
+                if (static_cast<int>(vL.size()) > capLen) vL.resize(static_cast<size_t>(capLen));
+                if (static_cast<int>(vR.size()) > capLen) vR.resize(static_cast<size_t>(capLen));
+                for (int n = 0; n < static_cast<int>(vL.size()); ++n) {
+                    float w = 0.55f;
+                    if (n >= capLen - fadeN) {
+                        const float u = static_cast<float>(capLen - 1 - n) / static_cast<float>(std::max(1, fadeN));
+                        w *= 0.5f - 0.5f * std::cos(static_cast<float>(kPi) * u);
+                    }
+                    vL[static_cast<size_t>(n)] *= w;
+                    vR[static_cast<size_t>(n)] *= w;
+                }
+            }
+        }
+
+        // Apply continuous frequency-dependent pinnaDecayPct trim BEFORE Stage 1 / Stage 2 slicing!
+        const int protectEnd = dEarPeak + static_cast<int>(std::lround(0.004 * double(sampleRate_)));
+        applyContinuousRoomDecayTrim(roomL, roomR, sampleRate_, protectEnd, key.decayPctQ);
+    }
+
+    if (cancelRequested_.load(std::memory_order_acquire)) return false;
+
+    // 4. Compute exact Parseval BS.1770 quadratic form + Stage 1 head & Stage 2 immutable dynTailBank!
+    computeQuadraticBs1770AndFrontal(
+        dEarL, dEarR, roomL, roomR, sampleRate_, dEarLfDel,
+        dynBase_.eDD, dynBase_.eDR, dynBase_.eRR,
+        dynBase_.vDD, dynBase_.vDR, dynBase_.vRR,
+        dynBase_.lfDirSigned, dynBase_.lfRoomProj);
+
+    dynBase_.dirNumParts = computeActivePartitionsRange(dEarL, dEarR, 0, kBlockSize, kMaxDirectParts, 1);
+    dynBase_.headRoomNumParts = wantRoom
+        ? std::max(dynBase_.dirNumParts, computeActivePartitionsRange(roomL, roomR, 0, kBlockSize, kHeadParts, 1))
+        : dynBase_.dirNumParts;
+    dynBase_.tailNumParts = wantRoom
+        ? computeActivePartitionsRange(roomL, roomR, kTailStartSample, kTailBlockSize, maxTailParts_, 0)
+        : 0;
+    dynBase_.peakDelaySamples = dEarPeak;
+    dynBase_.lowFreqDelaySamples = dEarLfDel;
+    dynBase_.directLowFreqGain = dEarLfGain;
+    dynBase_.directVocalGain = dEarVocGain;
+    dynBase_.roomActiveTaps = (dynBase_.tailNumParts > 0)
+        ? (kTailStartSample + dynBase_.tailNumParts * kTailBlockSize)
+        : (dynBase_.headRoomNumParts * kBlockSize);
+
+    AlignedBuf padHead;
+    padHead.allocate(kFftSize);
+    auto buildHead = [&](const std::array<std::vector<float>, kNumSH>& src,
+                         int numParts, std::array<AlignedBuf, kNumSH>& dst) {
+        for (int q = 0; q < kNumSH; ++q) {
+            dst[static_cast<size_t>(q)].allocate(static_cast<size_t>(numParts) * kFftSize);
+            const auto& v = src[static_cast<size_t>(q)];
+            for (int p = 0; p < numParts; ++p) {
+                padHead.zero();
+                const int s0 = p * kBlockSize;
+                const int n = std::max(0, std::min(kBlockSize, static_cast<int>(v.size()) - s0));
+                if (n > 0) std::memcpy(padHead.data(), v.data() + s0, sizeof(float) * static_cast<size_t>(n));
+                buildHeadFft_.forwardUnorderedAligned(
+                    padHead.data(), dst[static_cast<size_t>(q)].data() + static_cast<size_t>(p) * kFftSize);
+            }
+        }
+    };
+    buildHead(dEarL, dynBase_.dirNumParts, dynBase_.dirSpecL);
+    buildHead(dEarR, dynBase_.dirNumParts, dynBase_.dirSpecR);
+    buildHead(roomL, dynBase_.headRoomNumParts, dynBase_.headRoomSpecL);
+    buildHead(roomR, dynBase_.headRoomNumParts, dynBase_.headRoomSpecR);
+
+    if (dynBase_.tailNumParts > 0) {
+        // Reclaim any unconsumed pending slot before claiming a dynamic tail bank!
+        const uint64_t prevP = pendingPacked_.exchange(kEmptyPending, std::memory_order_acq_rel);
+        const int reclaimed = unpackSlotIdx(prevP);
+        if (reclaimed >= 0 && reclaimed < kNumSlots) {
+            slots_[static_cast<size_t>(reclaimed)]->owned.store(false, std::memory_order_release);
+        }
+        const int bankIdx = claimDynTailBankLocked(dynBase_.tailBankSlot);
+        if (bankIdx < 0) return false;
+        auto& tb = dynTailBanks_[static_cast<size_t>(bankIdx)];
+        tb.numParts = dynBase_.tailNumParts;
+        tb.id = ++nextDynTailBankId_;
+
+        AlignedBuf padTail;
+        padTail.allocate(kTailFftSize);
+        auto buildTail = [&](const std::array<std::vector<float>, kNumSH>& src,
+                             std::array<AlignedBuf, kNumSH>& dst) {
+            for (int q = 0; q < kNumSH; ++q) {
+                dst[static_cast<size_t>(q)].allocate(static_cast<size_t>(tb.numParts) * kTailFftSize);
+                const auto& v = src[static_cast<size_t>(q)];
+                for (int p = 0; p < tb.numParts; ++p) {
+                    padTail.zero();
+                    const int s0 = kTailStartSample + p * kTailBlockSize;
+                    const int n = std::max(0, std::min(kTailBlockSize, static_cast<int>(v.size()) - s0));
+                    if (n > 0) std::memcpy(padTail.data(), v.data() + s0, sizeof(float) * static_cast<size_t>(n));
+                    buildTailFft_.forwardUnorderedAligned(
+                        padTail.data(), dst[static_cast<size_t>(q)].data() + static_cast<size_t>(p) * kTailFftSize);
+                }
+            }
+        };
+        buildTail(roomL, tb.specL);
+        buildTail(roomR, tb.specR);
+
+        dynBase_.tailBankSlot = kNumBases + bankIdx;
+        dynBase_.tailBankId = tb.id;
+    } else {
+        dynBase_.tailBankSlot = -1;
+        dynBase_.tailBankId = 0ULL;
+    }
+
+    dynCacheKey_ = cKey;
+    dynCacheValid_ = true;
     return true;
 }
 
@@ -779,28 +1494,29 @@ void AdjustableRoom3OADecoder::ensurePoolAllocatedLocked() {
     if (poolAllocated_.load(std::memory_order_acquire)) return;
 
     const size_t headSpecElems = static_cast<size_t>(kHeadParts) * kFftSize;
+    const size_t dirSpecElems = static_cast<size_t>(kMaxDirectParts) * kFftSize;
     for (int k = 0; k < kNumSlots; ++k) {
         auto slot = std::make_unique<KernelSlot>();
         slot->owned.store(false, std::memory_order_relaxed);
         for (int q = 0; q < kNumSH; ++q) {
             slot->headSpecL[static_cast<size_t>(q)].allocate(headSpecElems);
             slot->headSpecR[static_cast<size_t>(q)].allocate(headSpecElems);
+            slot->directSpecL[static_cast<size_t>(q)].allocate(dirSpecElems);
+            slot->directSpecR[static_cast<size_t>(q)].allocate(dirSpecElems);
         }
         slots_[static_cast<size_t>(k)] = std::move(slot);
-        slotGen_[static_cast<size_t>(k)] = 0;
     }
 
     auto rt = std::make_unique<RtState>();
     rt->headFft.prepare(kFftSize);
     rt->tailFft.prepare(kTailFftSize);
-    // Clamped <= kTailBlockSize (2048) so any cross-base fade started at s==0 finishes inside 1 chunk even @ 192k!
     rt->rtFadeTotal = std::clamp(sampleRate_ / 100, 64, kTailBlockSize);
     rt->rtFadePos = rt->rtFadeTotal;
 
     const size_t tailFdlElems = static_cast<size_t>(maxTailParts_) * kTailFftSize;
     for (int q = 0; q < kNumSH; ++q) {
         rt->headFdl[static_cast<size_t>(q)].allocate(headSpecElems);
-        rt->dirFdl[static_cast<size_t>(q)].allocate(static_cast<size_t>(kMaxDirectParts) * kFftSize);
+        rt->dirFdl[static_cast<size_t>(q)].allocate(dirSpecElems);
         for (int rIdx = 0; rIdx < 3; ++rIdx) {
             rt->tailInRing[static_cast<size_t>(rIdx)][static_cast<size_t>(q)].allocate(kTailBlockSize);
         }
@@ -832,18 +1548,15 @@ void AdjustableRoom3OADecoder::ensurePoolAllocatedLocked() {
 
     rt_ = std::move(rt);
     allocatedMaxTailParts_ = maxTailParts_;
-    // Release-store LAST so RT sees fully initialized slots_ & rt_!
     poolAllocated_.store(true, std::memory_order_release);
 }
 
 int AdjustableRoom3OADecoder::claimSlotLocked() noexcept {
-    // 1. Reclaim any unadopted pending slot (zero-leak under paused audio or rapid drags!)
     const uint64_t prev = pendingPacked_.exchange(kEmptyPending, std::memory_order_acq_rel);
     const int reclaimed = unpackSlotIdx(prev);
     if (reclaimed >= 0 && reclaimed < kNumSlots) {
         return reclaimed;
     }
-    // 2. Claim any slot with owned == false (proof: rtPrevSlot & rtStagedSlot are mutually exclusive -> >=1 free!)
     for (int k = 0; k < kNumSlots; ++k) {
         if (!slots_[static_cast<size_t>(k)]->owned.load(std::memory_order_acquire)) {
             slots_[static_cast<size_t>(k)]->owned.store(true, std::memory_order_relaxed);
@@ -857,30 +1570,32 @@ void AdjustableRoom3OADecoder::buildAndPublishLocked(const BuildRequest& req) {
     const int slotIdx = claimSlotLocked();
     if (slotIdx < 0) return;
 
-    int baseIdx = 0;
-    if (req.room == VirtualRoom::ConcertHall) {
-        baseIdx = 3;
-    } else if (req.room == VirtualRoom::CinemaHall) {
-        baseIdx = 2;
+    const PrecomputedBase* basePtr = nullptr;
+    if (req.key.earId == 0) {
+        int baseIdx = 0;
+        if (req.key.room == VirtualRoom::ConcertHall)      baseIdx = 3;
+        else if (req.key.room == VirtualRoom::CinemaHall)  baseIdx = 2;
+        else baseIdx = (req.key.profile == RoomProfile::Reverberant) ? 1 : 0;
+        basePtr = &bases_[static_cast<size_t>(baseIdx)];
     } else {
-        baseIdx = (req.profile == RoomProfile::Reverberant) ? 1 : 0;
+        basePtr = &dynBase_;
     }
-    const auto& base = bases_[static_cast<size_t>(baseIdx)];
+    const auto& base = *basePtr;
 
-    const float distM = static_cast<float>(req.distCm) * 0.01f;
-    const float r0 = virtualRoomDefaultDistanceM(req.room);
+    const bool pureDry = (req.key.earId != 0 && req.key.profile == RoomProfile::Direct && !req.key.earlyRefOn);
+    const float distM = static_cast<float>(req.key.distCm) * 0.01f;
+    const float r0 = virtualRoomDefaultDistanceM(req.key.room);
     const double dScale = 1.0;
-    double gScale = static_cast<double>(distM / r0);
-    if (req.profile == RoomProfile::Ambient) {
-        if (req.room == VirtualRoom::CinemaHall) {
+    double gScale = pureDry ? 0.0 : static_cast<double>(distM / r0);
+    if (!pureDry && req.key.profile == RoomProfile::Ambient) {
+        if (req.key.room == VirtualRoom::CinemaHall) {
             gScale *= std::pow(10.0, static_cast<double>(cinema_asset::kAmbientGainDb) / 20.0);
-        } else if (req.room == VirtualRoom::ConcertHall) {
+        } else if (req.key.room == VirtualRoom::ConcertHall) {
             gScale *= std::pow(10.0, static_cast<double>(concert_asset::kAmbientGainDb) / 20.0);
         }
     }
 
     // Exact O(1) Horizontal-Equator Parseval BS.1770-4 * IEC 60268-1 diffuse normalization to obrRefAmbEnergy_!
-    // Widened lower clamp [0.10, 4.0] prevents saturation at ConcertHall Reverberant @ 10.0 m.
     const double eCur = std::max(1e-12, dScale * dScale * base.eDD +
                                         2.0 * dScale * gScale * base.eDR +
                                         gScale * gScale * base.eRR);
@@ -892,12 +1607,20 @@ void AdjustableRoom3OADecoder::buildAndPublishLocked(const BuildRequest& req) {
     // Pure linear blend of ONLY Stage 1 (<= 16 head partitions -> < 0.15 ms, ZERO FFTs, ZERO tail copy!)
     auto& slot = *slots_[static_cast<size_t>(slotIdx)];
     const int nHeadParts = std::clamp(base.headRoomNumParts, 1, kHeadParts);
-    const int nDirParts = std::clamp(base.dirNumParts, 1, nHeadParts);
+    const int nDirParts = std::clamp(base.dirNumParts, 1, std::min(kMaxDirectParts, nHeadParts));
     slot.headNumParts = nHeadParts;
-    slot.tailBaseIdx = baseIdx;
-    slot.tailNumParts = std::clamp(base.tailNumParts, 0, allocatedMaxTailParts_);
+    slot.directNumParts = nDirParts;
+    slot.tailBankSlot = pureDry ? -1 : base.tailBankSlot;
+    slot.tailBankId = pureDry ? 0ULL : base.tailBankId;
+    slot.tailNumParts = pureDry ? 0 : std::clamp(base.tailNumParts, 0, allocatedMaxTailParts_);
     slot.tailGain = wRoom;
-    slot.builtDistCm = req.distCm;
+    slot.specKey = req.key;
+    slot.slotGen = req.gen;
+
+    // Scale per-slot directSpec so Direct split (vocalDirectMix / Workshop Direct) also matches ear level cleanly!
+    const float directNormScale = (req.key.earId == 0)
+        ? 1.0f
+        : static_cast<float>(std::clamp(std::sqrt(static_cast<double>(obrRefAmbEnergy_) / std::max(base.eDD, 1e-12)), 0.10, 4.0));
 
     const size_t dirFloats = static_cast<size_t>(nDirParts) * kFftSize;
     const size_t totFloats = static_cast<size_t>(nHeadParts) * kFftSize;
@@ -909,12 +1632,16 @@ void AdjustableRoom3OADecoder::buildAndPublishLocked(const BuildRequest& req) {
         }
         float* dstL = slot.headSpecL[static_cast<size_t>(q)].data();
         float* dstR = slot.headSpecR[static_cast<size_t>(q)].data();
+        float* dstDirL = slot.directSpecL[static_cast<size_t>(q)].data();
+        float* dstDirR = slot.directSpecR[static_cast<size_t>(q)].data();
         const float* dSpecL = base.dirSpecL[static_cast<size_t>(q)].data();
         const float* dSpecR = base.dirSpecR[static_cast<size_t>(q)].data();
         const float* rSpecL = base.headRoomSpecL[static_cast<size_t>(q)].data();
         const float* rSpecR = base.headRoomSpecR[static_cast<size_t>(q)].data();
 
         for (size_t i = 0; i < dirFloats; ++i) {
+            dstDirL[i] = directNormScale * dSpecL[i];
+            dstDirR[i] = directNormScale * dSpecR[i];
             dstL[i] = wDir * dSpecL[i] + wRoom * rSpecL[i];
             dstR[i] = wDir * dSpecR[i] + wRoom * rSpecR[i];
         }
@@ -924,32 +1651,37 @@ void AdjustableRoom3OADecoder::buildAndPublishLocked(const BuildRequest& req) {
         }
     }
 
-    // Exact O(1) frontal vocal & direct-locked LF metrics
     const double vCur = std::max(1e-12, dScale * dScale * base.vDD +
                                         2.0 * dScale * gScale * base.vDR +
                                         gScale * gScale * base.vRR);
     const float vocalGain = static_cast<float>(std::clamp(normG * std::sqrt(vCur), 0.05, 4.0));
+    const float dirVocalGain = static_cast<float>(std::clamp(
+        static_cast<double>(directNormScale) * std::sqrt(std::max(base.vDD, 1e-12)), 0.05, 4.0));
+    const float dirLfGain = (req.key.earId == 0)
+        ? obrDirectLowFreqGain_
+        : static_cast<float>(std::clamp(static_cast<double>(directNormScale) * static_cast<double>(base.directLowFreqGain), -4.0, 4.0));
 
     const double rawLf = normG * (dScale * base.lfDirSigned + gScale * base.lfRoomProj);
     const double signLf = (base.lfDirSigned < 0.0) ? -1.0 : 1.0;
     const double minLfMag = 0.85 * static_cast<double>(vocalGain) *
-                            (std::abs(obrDirectLowFreqGain_) / std::max(std::abs(obrDirectVocalGain_), 0.05f));
+                            (std::abs(dirLfGain) / std::max(std::abs(dirVocalGain), 0.05f));
     const double safeLfMag = std::clamp(std::max(std::abs(rawLf), minLfMag), 0.05, 4.0);
 
     slot.metrics.sampleRate = sampleRate_;
-    slot.metrics.builtRoom = req.room;
-    slot.metrics.builtProfile = req.profile;
+    slot.metrics.builtEarId = req.key.earId;
+    slot.metrics.builtRoom = req.key.room;
+    slot.metrics.builtProfile = req.key.profile;
     slot.metrics.builtDistanceM = distM;
-    slot.metrics.peakDelaySamples = obrDirectPeakDelay_;
-    slot.metrics.lowFreqDelaySamples = obrLowFreqDelay_;
+    slot.metrics.peakDelaySamples = base.peakDelaySamples;
+    slot.metrics.lowFreqDelaySamples = base.lowFreqDelaySamples;
     slot.metrics.frontalLowFreqGain = static_cast<float>(signLf * safeLfMag);
     slot.metrics.frontalVocalGain = vocalGain;
-    slot.metrics.directLowFreqGain = obrDirectLowFreqGain_;
-    slot.metrics.directVocalGain = obrDirectVocalGain_;
+    slot.metrics.directLowFreqGain = dirLfGain;
+    slot.metrics.directVocalGain = (req.key.earId == 0) ? obrDirectVocalGain_ : dirVocalGain;
     slot.metrics.roomNumParts = nHeadParts + slot.tailNumParts * (kTailBlockSize / kBlockSize);
+    slot.metrics.roomActiveTaps = pureDry ? (nDirParts * kBlockSize) : base.roomActiveTaps;
     publishedPeakDelaySamples_.store(slot.metrics.peakDelaySamples, std::memory_order_release);
-
-    slotGen_[static_cast<size_t>(slotIdx)] = req.gen;
+    publishedActiveTaps_.store(slot.metrics.roomActiveTaps, std::memory_order_release);
 
     if (cancelRequested_.load(std::memory_order_acquire) ||
         desiredIsNative_.load(std::memory_order_acquire)) {
@@ -957,7 +1689,7 @@ void AdjustableRoom3OADecoder::buildAndPublishLocked(const BuildRequest& req) {
         return;
     }
 
-    const uint64_t packed = packPending(slotIdx, req.room, req.profile, req.distCm, req.gen);
+    const uint64_t packed = packPending(slotIdx, req.gen);
     const uint64_t displaced = pendingPacked_.exchange(packed, std::memory_order_acq_rel);
     const int dispIdx = unpackSlotIdx(displaced);
     if (dispIdx >= 0 && dispIdx < kNumSlots && dispIdx != slotIdx) {
@@ -981,8 +1713,13 @@ void AdjustableRoom3OADecoder::resetRtState() noexcept {
     r.rtPrevSlot = -1;
     r.rtStagedSlot = -1;
     r.rtFadePos = r.rtFadeTotal;
-    r.rtTailBase = (r.rtCurSlot >= 0 && r.rtCurSlot < kNumSlots)
-        ? slots_[static_cast<size_t>(r.rtCurSlot)]->tailBaseIdx : -1;
+    if (r.rtCurSlot >= 0 && r.rtCurSlot < kNumSlots) {
+        r.rtTailBankSlot = slots_[static_cast<size_t>(r.rtCurSlot)]->tailBankSlot;
+        r.rtTailBankId = slots_[static_cast<size_t>(r.rtCurSlot)]->tailBankId;
+    } else {
+        r.rtTailBankSlot = -1;
+        r.rtTailBankId = 0ULL;
+    }
     r.tailStageState = TailStageState::Idle;
     r.tailStageReady = false;
 
@@ -1032,53 +1769,47 @@ void AdjustableRoom3OADecoder::adoptPendingSlotRt(bool forceImmediate) noexcept 
     if (!poolAllocated_.load(std::memory_order_acquire) || !rt_) return;
     auto& r = *rt_;
 
-    // 1. Atomic promotion of a warmed cross-base tail slot at the exact start of the new chunk (s == 0)!
-    // Runs BEFORE prepareBlockRt returns outMetrics so metrics & audio switch on the exact same block.
     if (!forceImmediate && r.tailStageReady && r.rtStagedSlot >= 0 && r.rtStagedSlot < kNumSlots) {
         r.rtPrevSlot = r.rtCurSlot;
         r.rtCurSlot = r.rtStagedSlot;
         r.rtStagedSlot = -1;
         r.tailStageReady = false;
         r.tailStageState = TailStageState::Idle;
-        r.rtTailBase = slots_[static_cast<size_t>(r.rtCurSlot)]->tailBaseIdx;
+        r.rtTailBankSlot = slots_[static_cast<size_t>(r.rtCurSlot)]->tailBankSlot;
+        r.rtTailBankId = slots_[static_cast<size_t>(r.rtCurSlot)]->tailBankId;
         r.prevTailEmitL.swapWith(r.tailEmitL);
         r.tailEmitL.swapWith(r.altTailEmitL);
         r.prevTailEmitR.swapWith(r.tailEmitR);
         r.tailEmitR.swapWith(r.altTailEmitR);
         r.rtFadePos = 0;
-        return; // Now fading (rtPrevSlot >= 0); hold monotonic until fade finishes!
+        return;
     }
 
-    // 2. Monotonic crossfade hold: never interrupt an in-progress 10 ms fade (and preserve prev/staged mutual exclusion!)
     if (!forceImmediate && r.rtPrevSlot >= 0 && r.rtFadePos < r.rtFadeTotal) {
         return;
     }
 
-    // 3. While warming a cross-base slot (rtStagedSlot >= 0): allow zero-restart same-base distance update
-    //    or bounce-back to current base; otherwise hold monotonically until warmup finishes (~42 ms)!
     if (!forceImmediate && r.rtStagedSlot >= 0 && r.rtStagedSlot < kNumSlots) {
         const uint64_t peek = pendingPacked_.load(std::memory_order_acquire);
         const int peekIdx = unpackSlotIdx(peek);
         if (peekIdx < 0 || peekIdx >= kNumSlots) return;
 
-        const int peekBase = slots_[static_cast<size_t>(peekIdx)]->tailBaseIdx;
-        const int stagedBase = slots_[static_cast<size_t>(r.rtStagedSlot)]->tailBaseIdx;
-        if (peekBase != stagedBase && peekBase != r.rtTailBase) {
-            return; // 3rd base waits in pendingPacked_ until warmup+fade finishes!
+        const uint64_t peekTailId = slots_[static_cast<size_t>(peekIdx)]->tailBankId;
+        const uint64_t stagedTailId = slots_[static_cast<size_t>(r.rtStagedSlot)]->tailBankId;
+        if (peekTailId != stagedTailId && peekTailId != r.rtTailBankId) {
+            return;
         }
 
         const uint64_t taken = pendingPacked_.exchange(kEmptyPending, std::memory_order_acq_rel);
         const int pend = unpackSlotIdx(taken);
         if (pend < 0 || pend >= kNumSlots) return;
-        const int pendBase = slots_[static_cast<size_t>(pend)]->tailBaseIdx;
-        if (pendBase == stagedBase) {
-            // Same staged base (e.g. dragging ConcertHall distance during warmup) -> hot-swap staged slot!
+        const uint64_t pendTailId = slots_[static_cast<size_t>(pend)]->tailBankId;
+        if (pendTailId == stagedTailId) {
             if (r.rtStagedSlot != pend && r.rtStagedSlot != r.rtCurSlot) {
                 slots_[static_cast<size_t>(r.rtStagedSlot)]->owned.store(false, std::memory_order_release);
             }
             r.rtStagedSlot = pend;
-        } else if (pendBase == r.rtTailBase) {
-            // Bounced back to current active base -> cancel warmup & start immediate same-base fade!
+        } else if (pendTailId == r.rtTailBankId) {
             if (r.rtStagedSlot != pend && r.rtStagedSlot != r.rtCurSlot) {
                 slots_[static_cast<size_t>(r.rtStagedSlot)]->owned.store(false, std::memory_order_release);
             }
@@ -1091,7 +1822,6 @@ void AdjustableRoom3OADecoder::adoptPendingSlotRt(bool forceImmediate) noexcept 
                 r.rtFadePos = 0;
             }
         } else {
-            // Raced with a 3rd base -> release cleanly if different, or park as staged
             if (r.rtStagedSlot != pend && r.rtStagedSlot != r.rtCurSlot) {
                 slots_[static_cast<size_t>(r.rtStagedSlot)]->owned.store(false, std::memory_order_release);
             }
@@ -1102,12 +1832,12 @@ void AdjustableRoom3OADecoder::adoptPendingSlotRt(bool forceImmediate) noexcept 
         return;
     }
 
-    // 4. Normal idle adoption
     const uint64_t packed = pendingPacked_.exchange(kEmptyPending, std::memory_order_acq_rel);
     const int pend = unpackSlotIdx(packed);
     if (pend < 0 || pend >= kNumSlots) return;
 
-    const int pendBase = slots_[static_cast<size_t>(pend)]->tailBaseIdx;
+    const int pendBankSlot = slots_[static_cast<size_t>(pend)]->tailBankSlot;
+    const uint64_t pendTailId = slots_[static_cast<size_t>(pend)]->tailBankId;
 
     if (forceImmediate || r.rtCurSlot < 0 || r.rtCurSlot == pend) {
         if (r.rtPrevSlot >= 0 && r.rtPrevSlot < kNumSlots && r.rtPrevSlot != pend) {
@@ -1123,25 +1853,24 @@ void AdjustableRoom3OADecoder::adoptPendingSlotRt(bool forceImmediate) noexcept 
         r.rtCurSlot = pend;
         r.rtPrevSlot = -1;
         r.rtStagedSlot = -1;
-        r.rtTailBase = pendBase;
+        r.rtTailBankSlot = pendBankSlot;
+        r.rtTailBankId = pendTailId;
         r.tailStageState = TailStageState::Idle;
         r.tailStageReady = false;
         r.rtFadePos = r.rtFadeTotal;
-    } else if (pendBase == r.rtTailBase) {
-        // Same room base (distance drag or Cinema/Concert Amb<->Rev) -> immediate clickless 10 ms fade!
+    } else if (pendTailId == r.rtTailBankId) {
         r.rtPrevSlot = r.rtCurSlot;
         r.rtCurSlot = pend;
         r.rtFadePos = 0;
     } else {
-        // Different room base (e.g. Cinema <-> Concert, LR Amb <-> Rev) -> dual-tail warmup for zero-click swap!
         r.rtStagedSlot = pend;
         r.tailStageReady = false;
         r.tailStageState = (r.tailSub == 0) ? TailStageState::WarmingAltTail : TailStageState::WaitingChunkStart;
     }
 }
 
-bool AdjustableRoom3OADecoder::prepareBlockRt(bool wantAdjustable, VirtualRoom room, RoomProfile profile,
-                                              int wantDistCm, bool wasUsingAdjustable,
+bool AdjustableRoom3OADecoder::prepareBlockRt(bool wantAdjustable, const AdjustableRoomSpecKey& reqKey,
+                                              bool wasUsingAdjustable,
                                               AdjustableRoomMetrics& outMetrics) noexcept {
     if (!wantAdjustable) {
         if (wasUsingAdjustable) {
@@ -1161,14 +1890,24 @@ bool AdjustableRoom3OADecoder::prepareBlockRt(bool wantAdjustable, VirtualRoom r
         return true;
     }
 
-    // Cold entry from native OBR: strict (room, profile) + (exact distCm OR gen >= entryMinGen) gate!
+    // Cold entry from native OBR or sleep wakeup: strict full SpecKey match (ear + epoch + room + profile + ER)
+    // AND exact (distCm + decayPctQ) OR monotonic gen >= entryMinGen_!
     const uint64_t minGen = entryMinGen_.load(std::memory_order_acquire);
+    auto matchesCold = [&](const KernelSlot& sl, uint64_t gen) noexcept -> bool {
+        const auto& sk = sl.specKey;
+        const bool sameCore = (sk.earId == reqKey.earId) &&
+                              (sk.earEpoch == reqKey.earEpoch) &&
+                              (sk.room == reqKey.room) &&
+                              (sk.profile == reqKey.profile) &&
+                              (sk.earlyRefOn == reqKey.earlyRefOn);
+        if (!sameCore) return false;
+        return (sk.distCm == reqKey.distCm && sk.decayPctQ == reqKey.decayPctQ) || (gen >= minGen);
+    };
+
     const uint64_t pendPeek = pendingPacked_.load(std::memory_order_acquire);
     const int pendIdx = unpackSlotIdx(pendPeek);
     if (pendIdx >= 0 && pendIdx < kNumSlots) {
-        const bool matchRP = (unpackRoom(pendPeek) == room && unpackProfile(pendPeek) == profile);
-        const bool fresh = (unpackDistCm(pendPeek) == wantDistCm) || (unpackGen(pendPeek) >= minGen);
-        if (matchRP && fresh) {
+        if (matchesCold(*slots_[static_cast<size_t>(pendIdx)], unpackGen(pendPeek))) {
             resetRtState();
             adoptPendingSlotRt(/*forceImmediate=*/true);
             if (r.rtCurSlot >= 0 && r.rtCurSlot < kNumSlots) {
@@ -1180,9 +1919,7 @@ bool AdjustableRoom3OADecoder::prepareBlockRt(bool wantAdjustable, VirtualRoom r
 
     if (r.rtCurSlot >= 0 && r.rtCurSlot < kNumSlots) {
         const auto& curSl = *slots_[static_cast<size_t>(r.rtCurSlot)];
-        const bool matchRP = (curSl.metrics.builtRoom == room && curSl.metrics.builtProfile == profile);
-        const bool fresh = (curSl.builtDistCm == wantDistCm) || (slotGen_[static_cast<size_t>(r.rtCurSlot)] >= minGen);
-        if (matchRP && fresh) {
+        if (matchesCold(curSl, curSl.slotGen)) {
             resetRtState();
             outMetrics = curSl.metrics;
             return true;
@@ -1220,15 +1957,32 @@ void AdjustableRoom3OADecoder::accumulateHeadFdl(const AlignedBuf* specL, const 
     }
 }
 
-void AdjustableRoom3OADecoder::accumulateTailChannel(int baseIdx, int q, int fdlHead,
+int AdjustableRoom3OADecoder::tailNumPartsForBank(int bankSlot) const noexcept {
+    if (bankSlot >= 0 && bankSlot < kNumBases) {
+        return std::min(bases_[static_cast<size_t>(bankSlot)].tailNumParts, allocatedMaxTailParts_);
+    }
+    if (bankSlot >= kNumBases && bankSlot < kNumBases + kNumDynTailBanks) {
+        return std::min(dynTailBanks_[static_cast<size_t>(bankSlot - kNumBases)].numParts, allocatedMaxTailParts_);
+    }
+    return 0;
+}
+
+void AdjustableRoom3OADecoder::accumulateTailChannel(int bankSlot, int q, int fdlHead,
                                                      float* accL, float* accR) noexcept {
-    if (baseIdx < 0 || baseIdx >= kNumBases) return;
-    const auto& base = bases_[static_cast<size_t>(baseIdx)];
-    const int nParts = std::min(base.tailNumParts, allocatedMaxTailParts_);
+    const int nParts = tailNumPartsForBank(bankSlot);
     if (nParts <= 0) return;
 
-    const float* kLBase = base.tailSpecL[static_cast<size_t>(q)].data();
-    const float* kRBase = base.tailSpecR[static_cast<size_t>(q)].data();
+    const float* kLBase = nullptr;
+    const float* kRBase = nullptr;
+    if (bankSlot >= 0 && bankSlot < kNumBases) {
+        const auto& b = bases_[static_cast<size_t>(bankSlot)];
+        kLBase = b.tailSpecL[static_cast<size_t>(q)].data();
+        kRBase = b.tailSpecR[static_cast<size_t>(q)].data();
+    } else if (bankSlot >= kNumBases && bankSlot < kNumBases + kNumDynTailBanks) {
+        const auto& tb = dynTailBanks_[static_cast<size_t>(bankSlot - kNumBases)];
+        kLBase = tb.specL[static_cast<size_t>(q)].data();
+        kRBase = tb.specR[static_cast<size_t>(q)].data();
+    }
     const float* xBase = rt_->tailFdl[static_cast<size_t>(q)].data();
     if (!kLBase || !kRBase || !xBase) return;
 
@@ -1241,7 +1995,6 @@ void AdjustableRoom3OADecoder::accumulateTailChannel(int baseIdx, int q, int fdl
         const float* X = xBase + static_cast<size_t>(fIdx) * kTailFftSize;
         const float* KL = kLBase + static_cast<size_t>(p) * kTailFftSize;
         const float* KR = kRBase + static_cast<size_t>(p) * kTailFftSize;
-        // Paired L/R in same p-loop keeps 16 KiB X L1D-hot for both ears!
         fft.convolveAccumulateUnorderedAligned(X, KL, accL, kInvTailFft);
         fft.convolveAccumulateUnorderedAligned(X, KR, accR, kInvTailFft);
     }
@@ -1270,15 +2023,13 @@ void AdjustableRoom3OADecoder::processDual3OA(const float* const* shAmb,
     const int curIdx   = (r.tailWorkIdx + 2) % 3;
     const int prevIdx  = (r.tailWorkIdx + 1) % 3;
 
-    // Start queued cross-base warmup strictly on s == 0 (zero mid-chunk Frankenspectrum!)
     if (s == 0 && r.tailStageState == TailStageState::WaitingChunkStart && r.rtStagedSlot >= 0) {
         r.tailStageState = TailStageState::WarmingAltTail;
     }
     const bool warmingAlt = (r.tailStageState == TailStageState::WarmingAltTail &&
                              r.rtStagedSlot >= 0 && r.rtStagedSlot < kNumSlots);
-    const int altBaseIdx = warmingAlt ? slots_[static_cast<size_t>(r.rtStagedSlot)]->tailBaseIdx : -1;
+    const int altBankSlot = warmingAlt ? slots_[static_cast<size_t>(r.rtStagedSlot)]->tailBankSlot : -1;
 
-    // Step 1: Append 256 samples of shAmb[0..15] into zero-copy 3-buffer tail input ring
     const size_t subOff = static_cast<size_t>(s) * kBlockSize;
     for (int q = 0; q < kNumSH; ++q) {
         float* dst = r.tailInRing[static_cast<size_t>(stageIdx)][static_cast<size_t>(q)].data() + subOff;
@@ -1289,7 +2040,6 @@ void AdjustableRoom3OADecoder::processDual3OA(const float* const* shAmb,
         }
     }
 
-    // Step 2: Zero Stage 2 accumulators at chunk start s == 0
     if (s == 0) {
         r.tailAccL.zero();
         r.tailAccR.zero();
@@ -1299,8 +2049,6 @@ void AdjustableRoom3OADecoder::processDual3OA(const float* const* shAmb,
         }
     }
 
-    // Step 3: Forward 4096-pt PFFFT + amortized tail MAC for q = 2*s, 2*s+1
-    // ALWAYS keep tailFdl fed even if active room has tailNumParts == 0 so room switches never starve!
     for (int qi = 0; qi < 2; ++qi) {
         const int q = 2 * s + qi;
         float* tb = r.tailTimeBuf.data();
@@ -1311,14 +2059,14 @@ void AdjustableRoom3OADecoder::processDual3OA(const float* const* shAmb,
         r.tailFft.forwardUnorderedAligned(
             tb, r.tailFdl[static_cast<size_t>(q)].data() + static_cast<size_t>(r.tailFdlHead) * kTailFftSize);
 
-        accumulateTailChannel(r.rtTailBase, q, r.tailFdlHead, r.tailAccL.data(), r.tailAccR.data());
+        accumulateTailChannel(r.rtTailBankSlot, q, r.tailFdlHead, r.tailAccL.data(), r.tailAccR.data());
         if (warmingAlt) {
-            accumulateTailChannel(altBaseIdx, q, r.tailFdlHead, r.altTailAccL.data(), r.altTailAccR.data());
+            accumulateTailChannel(altBankSlot, q, r.tailFdlHead, r.altTailAccL.data(), r.altTailAccR.data());
         }
     }
 
     // -------------------------------------------------------------------------
-    // Stage 1 (Uniform Head B = 256, <= 16 parts) + Optional Direct Split
+    // Stage 1 (Uniform Head B = 256, <= 16 parts) + Per-Slot Direct Split
     // -------------------------------------------------------------------------
     r.headFdlHead = (r.headFdlHead + 1) % kHeadParts;
     for (int q = 0; q < kNumSH; ++q) {
@@ -1335,8 +2083,9 @@ void AdjustableRoom3OADecoder::processDual3OA(const float* const* shAmb,
             tb, r.headFdl[static_cast<size_t>(q)].data() + static_cast<size_t>(r.headFdlHead) * kFftSize);
     }
 
+    const int maxDirPartsActive = std::max(cur->directNumParts, prev ? prev->directNumParts : 0);
     if (hasDir) {
-        r.dirDrainBlocks = directNumParts_ + 2;
+        r.dirDrainBlocks = maxDirPartsActive + 2;
     }
     const bool runDir = (r.dirDrainBlocks > 0);
     if (runDir) {
@@ -1362,13 +2111,12 @@ void AdjustableRoom3OADecoder::processDual3OA(const float* const* shAmb,
         }
     }
 
-    // Step 4: Accumulate Stage 1 head + direct, then ADD Stage 2 tailEmit[s*256..+255] * tailGain BEFORE s==7 swap!
     accumulateHeadFdl(cur->headSpecL.data(), cur->headSpecR.data(), r.headFdl,
                       r.headFdlHead, cur->headNumParts, kHeadParts,
                       r.headAccL.data(), r.headAccR.data(), /*clearAcc=*/true);
     if (runDir) {
-        accumulateHeadFdl(staticDirectSpecL_.data(), staticDirectSpecR_.data(), r.dirFdl,
-                          r.dirFdlHead, directNumParts_, kMaxDirectParts,
+        accumulateHeadFdl(cur->directSpecL.data(), cur->directSpecR.data(), r.dirFdl,
+                          r.dirFdlHead, cur->directNumParts, kMaxDirectParts,
                           r.headAccL.data(), r.headAccR.data(), /*clearAcc=*/false);
     }
     r.headFft.inverseUnorderedAligned(r.headAccL.data(), r.headOutL.data());
@@ -1390,8 +2138,8 @@ void AdjustableRoom3OADecoder::processDual3OA(const float* const* shAmb,
                           r.headFdlHead, prev->headNumParts, kHeadParts,
                           r.headPrevAccL.data(), r.headPrevAccR.data(), /*clearAcc=*/true);
         if (runDir) {
-            accumulateHeadFdl(staticDirectSpecL_.data(), staticDirectSpecR_.data(), r.dirFdl,
-                              r.dirFdlHead, directNumParts_, kMaxDirectParts,
+            accumulateHeadFdl(prev->directSpecL.data(), prev->directSpecR.data(), r.dirFdl,
+                              r.dirFdlHead, prev->directNumParts, kMaxDirectParts,
                               r.headPrevAccL.data(), r.headPrevAccR.data(), /*clearAcc=*/false);
         }
         r.headFft.inverseUnorderedAligned(r.headPrevAccL.data(), r.headPrevOutL.data());
@@ -1399,7 +2147,7 @@ void AdjustableRoom3OADecoder::processDual3OA(const float* const* shAmb,
 
         const float* prevHeadL = r.headPrevOutL.data() + kBlockSize;
         const float* prevHeadR = r.headPrevOutR.data() + kBlockSize;
-        const bool crossBaseFade = (prev->tailBaseIdx != cur->tailBaseIdx);
+        const bool crossBaseFade = (prev->tailBankId != cur->tailBankId);
         const float* prevTailL = (crossBaseFade ? r.prevTailEmitL.data() : r.tailEmitL.data()) + subOff;
         const float* prevTailR = (crossBaseFade ? r.prevTailEmitR.data() : r.tailEmitR.data()) + subOff;
         const float prevTG = (prev->tailNumParts > 0) ? prev->tailGain : 0.0f;
@@ -1424,12 +2172,8 @@ void AdjustableRoom3OADecoder::processDual3OA(const float* const* shAmb,
         }
     }
 
-    // -------------------------------------------------------------------------
-    // Stage 2 Step 5..6: ONLY at s == 7, AFTER tailEmit[1792..2047] was emitted!
-    // -------------------------------------------------------------------------
     if (s == 7) {
-        if (r.rtTailBase >= 0 && r.rtTailBase < kNumBases &&
-            bases_[static_cast<size_t>(r.rtTailBase)].tailNumParts > 0) {
+        if (tailNumPartsForBank(r.rtTailBankSlot) > 0) {
             r.tailFft.inverseUnorderedAligned(r.tailAccL.data(), r.tailIfftOutL.data());
             r.tailFft.inverseUnorderedAligned(r.tailAccR.data(), r.tailIfftOutR.data());
             std::memcpy(r.tailEmitL.data(), r.tailIfftOutL.data() + kTailBlockSize, sizeof(float) * kTailBlockSize);
@@ -1440,8 +2184,7 @@ void AdjustableRoom3OADecoder::processDual3OA(const float* const* shAmb,
         }
 
         if (warmingAlt) {
-            if (altBaseIdx >= 0 && altBaseIdx < kNumBases &&
-                bases_[static_cast<size_t>(altBaseIdx)].tailNumParts > 0) {
+            if (tailNumPartsForBank(altBankSlot) > 0) {
                 r.tailFft.inverseUnorderedAligned(r.altTailAccL.data(), r.tailIfftOutL.data());
                 r.tailFft.inverseUnorderedAligned(r.altTailAccR.data(), r.tailIfftOutR.data());
                 std::memcpy(r.altTailEmitL.data(), r.tailIfftOutL.data() + kTailBlockSize, sizeof(float) * kTailBlockSize);
@@ -1454,7 +2197,6 @@ void AdjustableRoom3OADecoder::processDual3OA(const float* const* shAmb,
             r.tailStageState = TailStageState::Idle;
         }
 
-        // Zero-copy 3-buffer ring advance (prev <- cur <- stage) & FDL head advance
         r.tailWorkIdx = (r.tailWorkIdx + 1) % 3;
         r.tailFdlHead = (r.tailFdlHead + 1) % allocatedMaxTailParts_;
     }

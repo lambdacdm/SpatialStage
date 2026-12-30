@@ -34,6 +34,8 @@ struct AudioControlSnapshot {
     bool probingDevices = false;
     bool preInstallSnapValid = false;
     bool routerPolicyDegraded = false;
+    int pendingEngineSampleRate = 0; // Non-zero when transport_ is stopped awaiting STA engine_.prepare(sr)
+    int activeEngineSampleRate = 48000;
     std::string routerPolicyReason;
     std::string statusToastMsg;
 };
@@ -43,6 +45,7 @@ struct WorkerPrefSync {
     std::wstring preferredPhysicalId;
     bool globalMode = false;
     bool forceHeadphones = false;
+    int lastPhysicalSampleRate = 0; // Non-zero when sanitized physical DAC sample rate changed
 };
 
 struct PendingWorkerOsd {
@@ -57,6 +60,7 @@ struct AudioControlInitConfig {
     OutputTarget outputTarget = OutputTarget::Headphones;
     std::vector<std::wstring> autoRouteApps;
     std::vector<std::wstring> gameProfiles71;
+    int initialEngineSampleRate = 48000;
     bool osdEnabled = true;
     bool startInGlobalMode = false;
     bool smokeTestMode = false;
@@ -124,6 +128,9 @@ public:
     void requestSessionRefresh(bool coalesced);
     void onPowerSuspend();
     void onPowerResume();
+    // Called strictly by STA GUI thread AFTER engine_.prepare(sampleRate) + pinna reload finish.
+    // Releases MTA transport_.start(...) at the confirmed sample rate (zero MTA/STA race!).
+    void confirmEngineSampleRateReady(int sampleRate);
 
 private:
     // Shared inbox outlives `AudioControlWorker` so late Audiosrv COM RPC callbacks after
@@ -174,6 +181,8 @@ private:
     int wActiveVirtualCh_ = 0;   // Enumerated virtual sink channels when transport_.start() was called
     int wActivePhysicalCh_ = 0;  // Enumerated physical output channels when transport_.start() was called
     int wActivePhysicalSr_ = 0;  // Enumerated physical output sample rate when transport_.start() was called
+    int wEngineSampleRate_ = 48000;       // Last STA-confirmed SpatialEngine sample rate
+    int wPendingEngineSampleRate_ = 0;    // Non-zero while transport_ is stopped waiting for STA prepare(sr)
     bool wPropDebouncePending_ = false;
     std::chrono::steady_clock::time_point wPropDebounceUntil_{};
     OutputTarget wOutputTarget_ = OutputTarget::Headphones;

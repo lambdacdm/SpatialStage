@@ -8,6 +8,7 @@
 #include <fstream>
 #include <numeric>
 
+#include "dsp/builtin_pinna_assets.h"
 #include "dsp/sofa_loader.h"
 #include "obr/ambisonic_binaural_decoder/resampler.h"
 
@@ -192,9 +193,9 @@ void writeFractionalImpulse(std::vector<float>& dst, double dSamples, float gain
 const char* Discrete71Convolver::profileDisplayName(PinnaProfileId id) noexcept {
     switch (id) {
         case PinnaProfileId::ObrDefault: return "KU100 默认 (OBR · 推荐)";
-        case PinnaProfileId::Kemar:      return "KEMAR · 锐利前后定位";
-        case PinnaProfileId::SadieII:    return "SADIE II · 开阔自然";
-        case PinnaProfileId::Sonicom:    return "SONICOM · 现代紧凑耳廓";
+        case PinnaProfileId::Kemar:      return "MIT KEMAR · 锐利标准耳廓";
+        case PinnaProfileId::SadieII:    return "SADIE II H20 · 自然真人耳廓";
+        case PinnaProfileId::Sonicom:    return "SADIE II D2 · 开阔头躯模型";
         case PinnaProfileId::CustomWav:  return "自定义导入 BRIR/HRIR";
         default:                         return "KU100 默认";
     }
@@ -203,9 +204,9 @@ const char* Discrete71Convolver::profileDisplayName(PinnaProfileId id) noexcept 
 const char* Discrete71Convolver::profileShortName(PinnaProfileId id) noexcept {
     switch (id) {
         case PinnaProfileId::ObrDefault: return "KU100";
-        case PinnaProfileId::Kemar:      return "KEMAR";
-        case PinnaProfileId::SadieII:    return "SADIE II";
-        case PinnaProfileId::Sonicom:    return "SONICOM";
+        case PinnaProfileId::Kemar:      return "MIT KEMAR";
+        case PinnaProfileId::SadieII:    return "SADIE H20";
+        case PinnaProfileId::Sonicom:    return "SADIE D2";
         case PinnaProfileId::CustomWav:  return "自定义";
         default:                         return "KU100";
     }
@@ -214,9 +215,9 @@ const char* Discrete71Convolver::profileShortName(PinnaProfileId id) noexcept {
 const char* Discrete71Convolver::profileSubtitle(PinnaProfileId id) noexcept {
     switch (id) {
         case PinnaProfileId::ObrDefault: return "原味 OBR v2 3OA 基准（音乐/游戏最均衡下限）";
-        case PinnaProfileId::Kemar:      return "经典前后耳廓凹谷对比鲜明，适合竞技听声辨位";
-        case PinnaProfileId::SadieII:    return "开阔宽松外化感，适合 3A 大作与影院";
-        case PinnaProfileId::Sonicom:    return "紧凑高瞬态耳廓特征，近中场结像清晰";
+        case PinnaProfileId::Kemar:      return "MIT 实测经典标准耳廓，前后对比鲜明，支持全景声与物理大厅";
+        case PinnaProfileId::SadieII:    return "约克大学 SADIE II 真人实测耳廓，自然开阔外化，支持全景声与物理大厅";
+        case PinnaProfileId::Sonicom:    return "约克大学 SADIE II 头躯实测模型，强侧向对比与宏阔纵深，支持全景声与物理大厅";
         case PinnaProfileId::CustomWav:  return "本地 14ch / 7ch WAV 或标准 HRIR .sofa 耳模";
         default:                         return "";
     }
@@ -288,157 +289,60 @@ void Discrete71Convolver::resetRtState() noexcept {
     }
 }
 
-// Synthesize physically grounded, diffuse-field-equalized 7-speaker anthropometric HRIRs
-// derived from open KEMAR / SADIE II / SONICOM head-radius & pinna-notch geometry (0 commercial rips!).
+// Unpack real acoustically measured 48 kHz open-source 7-speaker (14ch) HRIRs
+// (MIT Media Lab KEMAR, York SADIE II H20 Human, York SADIE II D2 Head+Torso) and
+// resample cleanly to target `sampleRate` with exact impulse gain compensation (48000 / sr)!
 void Discrete71Convolver::synthesizeBuiltIn14ch(PinnaProfileId profile, int sampleRate,
                                                 std::array<std::vector<float>, 14>& out14) const {
-    const int kLen = 256; // 5.33 ms clean anechoic HRIR @ 48 kHz
-    const double fs = static_cast<double>(sampleRate);
-    const double baseDelay = std::round(fs * 0.0016); // ~77 samples (~1.60 ms) leaves ample room for negative ITD
-
-    // Anthropometric parameters per open-source pinna reference family:
-    //  headRadiusM (Woodworth ITD), shadowDepthDb, frontNotchHz, rearNotchHz, rearDarkDb, pinnaBoostHz
-    double headRadiusM = 0.0875;
-    double shadowDb    = 9.5;
-    double frontNotch  = 7400.0;
-    double rearNotch   = 9600.0;
-    double rearDarkDb  = -3.8;
-    double conchaHz    = 3600.0;
-    double notchQ      = 3.4;
-
-    if (profile == PinnaProfileId::SadieII) {
-        headRadiusM = 0.0915;
-        shadowDb    = 8.4;
-        frontNotch  = 6700.0;
-        rearNotch   = 8700.0;
-        rearDarkDb  = -2.8;
-        conchaHz    = 3200.0;
-        notchQ      = 2.6;
-    } else if (profile == PinnaProfileId::Sonicom) {
-        headRadiusM = 0.0835;
-        shadowDb    = 10.2;
-        frontNotch  = 8000.0;
-        rearNotch   = 10400.0;
-        rearDarkDb  = -4.4;
-        conchaHz    = 4100.0;
-        notchQ      = 3.8;
-    }
-
-    constexpr double cSound = 343.0;
-    for (int s = 0; s < kNumSpeakers; ++s) {
-        const double azRad = static_cast<double>(kSpkAzDeg[s]) * (kPi / 180.0);
-        // Woodworth-Schlosberg spherical-head ITD (+az = Left, so Left ear leads -> smaller delay on Left!)
-        const double sinAz = std::sin(azRad);
-        const double absAz = std::abs(azRad);
-        const double halfItdSec = 0.5 * (headRadiusM / cSound) * (std::abs(sinAz) + std::min(absAz, kPi * 0.5));
-        const double sign = (azRad >= 0.0) ? 1.0 : -1.0; // +1 = Left side
-        const double delayL = baseDelay - sign * halfItdSec * fs;
-        const double delayR = baseDelay + sign * halfItdSec * fs;
-
-        // Distance-to-each-ear angular factor: alpha = 0 (ipsilateral 90 deg), pi (contralateral -90 deg)
-        const double cosLeft  = std::sin(azRad);  // +1 at +90 deg (Left), -1 at -90 deg (Right)
-        const double cosRight = -cosLeft;
-        const double frontBack = std::cos(azRad); // +1 front (0 deg), -1 back (180 deg)
-
-        auto buildEar = [&](std::vector<float>& dst, double delaySamples, double ipsiFactor) {
-            dst.assign(static_cast<size_t>(kLen), 0.0f);
-            writeFractionalImpulse(dst, delaySamples, 1.0f);
-
-            // 1. Spherical-head acoustic diffraction shadow (Brown & Duda 1998):
-            //    ipsiFactor in [-1 (contra), +1 (ipsi)] -> shadow HF shelf on contralateral ear
-            const double contra = std::clamp(0.5 * (1.0 - ipsiFactor), 0.0, 1.0);
-            const double hsDb = -shadowDb * std::pow(contra, 1.15) + 1.4 * (1.0 - contra);
-            SimpleBiquad headShadow;
-            headShadow.setHighShelf(fs, 1650.0 + 400.0 * (1.0 - contra), hsDb, 0.65);
-
-            // 2. Pinna front-back spectral cue (distinct notch frequency & 3-5 kHz rear shadow!)
-            const double backness = std::clamp(0.5 * (1.0 - frontBack), 0.0, 1.0);
-            const double notchHz = frontNotch * (1.0 - backness) + rearNotch * backness;
-            const double notchDepth = -(4.8 + 2.2 * (1.0 - contra));
-            SimpleBiquad pinnaNotch;
-            pinnaNotch.setPeak(fs, notchHz, notchDepth, notchQ);
-
-            // 3. Concha presence (brighter in front hemisphere, softly shadowed in rear hemisphere)
-            SimpleBiquad frontBackCue;
-            frontBackCue.setPeak(fs, conchaHz, (1.0 - backness) * 1.8 + backness * rearDarkDb, 1.15);
-
-            // 4. High-frequency rear-hemisphere pinna flap roll-off (>6 kHz)
-            SimpleBiquad rearFlap;
-            rearFlap.setHighShelf(fs, 6200.0, backness * (-2.6), 0.71);
-
-            for (int n = 0; n < kLen; ++n) {
-                double y = static_cast<double>(dst[static_cast<size_t>(n)]);
-                y = headShadow.tick(y);
-                y = pinnaNotch.tick(y);
-                y = frontBackCue.tick(y);
-                y = rearFlap.tick(y);
-                dst[static_cast<size_t>(n)] = static_cast<float>(y);
+    const PinnaProfileId useProf =
+        (profile == PinnaProfileId::Kemar || profile == PinnaProfileId::SadieII || profile == PinnaProfileId::Sonicom)
+            ? profile : PinnaProfileId::Kemar;
+    std::array<std::vector<float>, 14> ir48{};
+    if (builtin_pinna::unpackBuiltin14ch48k(useProf, ir48)) {
+        if (sampleRate == builtin_pinna::kSampleRate) {
+            out14 = std::move(ir48);
+            return;
+        }
+        if (obr::Resampler::AreSampleRatesSupported(builtin_pinna::kSampleRate, sampleRate)) {
+            const size_t inFrames = ir48[0].size();
+            const size_t padLen = inFrames + 256u;
+            obr::Resampler rs;
+            obr::AudioBuffer inBuf(14u, padLen);
+            inBuf.Clear();
+            for (size_t ch = 0; ch < 14u; ++ch) {
+                std::memcpy(inBuf[ch].begin(), ir48[ch].data(), sizeof(float) * ir48[ch].size());
             }
-        };
+            rs.ResetState();
+            rs.SetRateAndNumChannels(builtin_pinna::kSampleRate, sampleRate, 14u);
+            const size_t outLen = rs.GetNextOutputLength(padLen);
+            obr::AudioBuffer outBuf(14u, outLen);
+            rs.Process(inBuf, &outBuf);
 
-        buildEar(out14[static_cast<size_t>(2 * s)],     delayL, cosLeft);
-        buildEar(out14[static_cast<size_t>(2 * s + 1)], delayR, cosRight);
-    }
-
-    // Diffuse-field equalization (Red Team #1 [M2]): flatten isotropic diffuse average spectrum
-    // across all 14 channels while preserving 100% of directional pinna notches & ITD/ILD!
-    constexpr int kDfFft = 512;
-    RealFFT dfFft;
-    dfFft.prepare(kDfFft);
-    std::vector<float> tBuf(kDfFft, 0.0f);
-    std::vector<float> sp(kDfFft, 0.0f);
-    std::vector<std::vector<float>> allSp(14, std::vector<float>(kDfFft, 0.0f));
-    std::vector<double> avgPow(kDfFft / 2 + 1, 0.0);
-
-    for (int ch = 0; ch < 14; ++ch) {
-        std::fill(tBuf.begin(), tBuf.end(), 0.0f);
-        std::memcpy(tBuf.data(), out14[static_cast<size_t>(ch)].data(), sizeof(float) * static_cast<size_t>(kLen));
-        dfFft.forward(tBuf.data(), allSp[static_cast<size_t>(ch)].data());
-        avgPow[0] += static_cast<double>(allSp[static_cast<size_t>(ch)][0]) * allSp[static_cast<size_t>(ch)][0];
-        avgPow[kDfFft / 2] += static_cast<double>(allSp[static_cast<size_t>(ch)][1]) * allSp[static_cast<size_t>(ch)][1];
-        for (int k = 1; k < kDfFft / 2; ++k) {
-            const double re = allSp[static_cast<size_t>(ch)][static_cast<size_t>(2 * k)];
-            const double im = allSp[static_cast<size_t>(ch)][static_cast<size_t>(2 * k + 1)];
-            avgPow[static_cast<size_t>(k)] += re * re + im * im;
-        }
-    }
-    for (double& p : avgPow) p = std::max(p / 14.0, 1e-10);
-    // Target smooth unity diffuse-field magnitude with gentle C1 ramp below 180 Hz & above 15 kHz
-    const double binHz = fs / static_cast<double>(kDfFft);
-    std::vector<float> invMag(kDfFft / 2 + 1, 1.0f);
-    for (int k = 0; k <= kDfFft / 2; ++k) {
-        const double f = static_cast<double>(k) * binHz;
-        double w = 1.0;
-        if (f < 180.0) {
-            const double t = std::clamp((f - 80.0) / 100.0, 0.0, 1.0);
-            w = t * t * (3.0 - 2.0 * t);
-        } else if (f > 14000.0) {
-            const double t = std::clamp((18000.0 - f) / 4000.0, 0.0, 1.0);
-            w = t * t * (3.0 - 2.0 * t);
-        }
-        const double rawInv = 1.0 / std::sqrt(avgPow[static_cast<size_t>(k)]);
-        const double clampedInv = std::clamp(rawInv, 0.35, 2.8);
-        invMag[static_cast<size_t>(k)] = static_cast<float>(1.0 + w * (clampedInv - 1.0));
-    }
-
-    for (int ch = 0; ch < 14; ++ch) {
-        auto& sArr = allSp[static_cast<size_t>(ch)];
-        sArr[0] *= invMag[0];
-        sArr[1] *= invMag[kDfFft / 2];
-        for (int k = 1; k < kDfFft / 2; ++k) {
-            sArr[static_cast<size_t>(2 * k)]     *= invMag[static_cast<size_t>(k)];
-            sArr[static_cast<size_t>(2 * k + 1)] *= invMag[static_cast<size_t>(k)];
-        }
-        dfFft.inverse(sArr.data(), tBuf.data());
-        for (int n = 0; n < kLen; ++n) {
-            // Smooth 16-sample trailing taper at end of 256-tap HRIR
-            float win = 1.0f;
-            if (n >= kLen - 16) {
-                const float u = static_cast<float>(kLen - 1 - n) / 16.0f;
-                win = 0.5f - 0.5f * std::cos(static_cast<float>(kPi) * u);
+            const float gainComp = static_cast<float>(builtin_pinna::kSampleRate) / static_cast<float>(sampleRate);
+            const size_t expectedOut = static_cast<size_t>(
+                std::ceil(static_cast<double>(inFrames) * static_cast<double>(sampleRate) /
+                          static_cast<double>(builtin_pinna::kSampleRate))) + 32u;
+            const size_t keepLen = std::min<size_t>({ outLen, expectedOut, static_cast<size_t>(kMaxIrTaps) });
+            for (size_t ch = 0; ch < 14u; ++ch) {
+                out14[ch].resize(keepLen);
+                const float* src = outBuf[ch].begin();
+                for (size_t n = 0; n < keepLen; ++n) {
+                    const float v = src[n] * gainComp;
+                    out14[ch][n] = std::isfinite(v) ? v : 0.0f;
+                }
             }
-            out14[static_cast<size_t>(ch)][static_cast<size_t>(n)] = tBuf[static_cast<size_t>(n)] * win;
+            return;
         }
+        // Nearest fallback if an unusual non-OBR sample rate is passed
+        out14 = std::move(ir48);
+        return;
+    }
+
+    // Emergency pure-identity fallback (never reached when builtin_pinna_assets is linked)
+    const int kLen = std::clamp(static_cast<int>(std::ceil(256.0 * static_cast<double>(sampleRate) / 48000.0)), 256, 2048);
+    for (int ch = 0; ch < 14; ++ch) {
+        out14[static_cast<size_t>(ch)].assign(static_cast<size_t>(kLen), 0.0f);
+        out14[static_cast<size_t>(ch)][32] = 0.5f;
     }
 }
 
@@ -975,7 +879,7 @@ PinnaWavLoadResult Discrete71Convolver::loadCustomWavFromMemory(const uint8_t* b
         }
     }
 
-    // Resample to internal sampleRate_ via obr::Resampler with +256 zero pad so impulse tails never truncate!
+    // Resample to internal sampleRate_ via obr::Resampler with +256 zero pad & exact impulse gain scaling!
     if (static_cast<int>(wavSr) != sampleRate_) {
         obr::Resampler rs;
         const size_t padLen = static_cast<size_t>(totalFrames) + 256u;
@@ -989,9 +893,15 @@ PinnaWavLoadResult Discrete71Convolver::loadCustomWavFromMemory(const uint8_t* b
         const size_t outLen = rs.GetNextOutputLength(padLen);
         obr::AudioBuffer outBuf(numCh, outLen);
         rs.Process(inBuf, &outBuf);
+        const float gainComp = static_cast<float>(wavSr) / static_cast<float>(sampleRate_);
         const size_t keepLen = std::min<size_t>(outLen, static_cast<size_t>(kMaxIrTaps));
         for (uint16_t c = 0; c < numCh; ++c) {
-            rawCh[c].assign(outBuf[c].begin(), outBuf[c].begin() + keepLen);
+            rawCh[c].resize(keepLen);
+            const float* src = outBuf[c].begin();
+            for (size_t n = 0; n < keepLen; ++n) {
+                const float v = src[n] * gainComp;
+                rawCh[c][n] = std::isfinite(v) ? v : 0.0f;
+            }
         }
     }
 
@@ -1019,8 +929,8 @@ PinnaWavLoadResult Discrete71Convolver::loadCustomWavFromMemory(const uint8_t* b
         mapped[12] = rawCh[3];  mapped[13] = rawCh[2];  // 6: SR (mirrored SL)
     }
 
-    const int mappedFrames = static_cast<int>(mapped[0].size());
-    const bool dry = (mappedFrames <= 512);
+    // Classify dry HRIR by physical duration (<= 11 ms) so 256-tap 48k HRIR resampled to 192k (1024 taps) stays dry!
+    const bool dry = (static_cast<double>(totalFrames) / static_cast<double>(std::max<uint32_t>(wavSr, 8000u))) <= 0.011;
     {
         std::lock_guard<std::mutex> lk(buildMu_);
         customRawIr14_ = std::move(mapped);
@@ -1617,6 +1527,13 @@ bool Discrete71Convolver::hasCustomWav() const noexcept {
 std::string Discrete71Convolver::customWavName() const {
     std::lock_guard<std::mutex> lk(buildMu_);
     return customWavName_;
+}
+
+bool Discrete71Convolver::copyCustomRawIr14(std::array<std::vector<float>, 14>& out14) const {
+    std::lock_guard<std::mutex> lk(buildMu_);
+    if (!hasCustomWav_) return false;
+    out14 = customRawIr14_;
+    return true;
 }
 
 PinnaSlotMetrics Discrete71Convolver::activeMetricsRt() const noexcept {

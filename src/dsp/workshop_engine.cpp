@@ -658,7 +658,7 @@ void WorkshopEngine::prepare(int sampleRate, const Obr3OAPool& obrPool) {
 }
 
 void WorkshopEngine::prepareStft(int sampleRate) {
-    const int srMult = (sampleRate > 64000) ? 2 : 1;
+    const int srMult = (sampleRate > 128000) ? 4 : ((sampleRate > 64000) ? 2 : 1);
     anaSize_     = 1024 * srMult;
     hopSize_     = 64 * srMult;
     fftSize_     = 2048 * srMult;

@@ -660,3 +660,79 @@ void testStep1BugFixesAndRegressions() {
               g_rtAllocCount, nan192 ? 1 : 0);
     }
 }
+
+void testV18MultiSampleRateEngineAndDirectSleep() {
+    std::printf("\n=== Test 34: v1.8 Multi-Sample-Rate Engine Re-Prepare (44.1 / 96 / 192 kHz) + Multi-Ear + DirectSleep ===\n");
+    auto engP = std::make_unique<SpatialEngine>();
+    auto& eng = *engP;
+    std::array<float, 256> iL{}, iR{}, oL{}, oR{};
+
+    for (int sr : { 44100, 96000, 192000 }) {
+        eng.prepare(sr);
+        CHECK(eng.sampleRate() == sr, "SpatialEngine::prepare(%d) sets atomic sampleRate()=%d", sr, eng.sampleRate());
+
+        // 1. Default OBR KU100 WideStage 3OA Ambient + DirectSleep OFF->ON wake
+        SpatialParams p{};
+        p.spatialEnabled = true;
+        p.engineMode = EngineMode::WideStage3OA;
+        p.roomProfile = RoomProfile::Ambient;
+        p.virtualRoom = VirtualRoom::ListeningRoom;
+        p.listeningDistanceM = 1.5f;
+        p.pinnaProfileId = static_cast<int>(PinnaProfileId::ObrDefault);
+        eng.publishParams(p);
+
+        bool anyNan = false;
+        double eActive = 0.0;
+        {
+            ScopedForbidRtAlloc guard;
+            for (int b = 0; b < 80; ++b) {
+                for (int i = 0; i < 256; ++i) {
+                    const float t = static_cast<float>(b * 256 + i) / static_cast<float>(sr);
+                    iL[static_cast<size_t>(i)] = 0.25f * std::sin(2.0f * kPi * 440.0f * t);
+                    iR[static_cast<size_t>(i)] = 0.25f * std::sin(2.0f * kPi * 660.0f * t);
+                }
+                if (b == 30) { p.spatialEnabled = false; eng.publishParams(p); }
+                if (b == 50) { p.spatialEnabled = true;  eng.publishParams(p); }
+                eng.processStereoBlock(iL.data(), iR.data(), oL.data(), oR.data());
+                for (int i = 0; i < 256; ++i) {
+                    if (!std::isfinite(oL[static_cast<size_t>(i)]) || !std::isfinite(oR[static_cast<size_t>(i)])) anyNan = true;
+                    if (b >= 65) eActive += double(oL[static_cast<size_t>(i)]) * oL[static_cast<size_t>(i)]
+                                          + double(oR[static_cast<size_t>(i)]) * oR[static_cast<size_t>(i)];
+                }
+            }
+        }
+        CHECK(g_rtAllocCount == 0 && !anyNan && eActive > 0.5,
+              "%d Hz OBR Ambient + DirectSleep OFF->ON: eActive=%.3f (>0.5), nan=%d, allocs=%d",
+              sr, eActive, anyNan ? 1 : 0, g_rtAllocCount);
+
+        // 2. Measured Built-in Ear (SADIE H20) + Physical Cinema Hall @ 44.1 / 96 / 192 kHz
+        p.spatialEnabled = true;
+        p.pinnaProfileId = static_cast<int>(PinnaProfileId::SadieII);
+        p.virtualRoom = VirtualRoom::CinemaHall;
+        p.listeningDistanceM = 4.5f;
+        eng.publishParams(p);
+        eng.waitForAdjustableRoomIdle();
+
+        bool anyNanHall = false;
+        double eHall = 0.0;
+        {
+            ScopedForbidRtAlloc guard;
+            for (int b = 0; b < 32; ++b) {
+                for (int i = 0; i < 256; ++i) {
+                    const float t = static_cast<float>(b * 256 + i) / static_cast<float>(sr);
+                    iL[static_cast<size_t>(i)] = 0.20f * std::sin(2.0f * kPi * 500.0f * t);
+                    iR[static_cast<size_t>(i)] = 0.20f * std::sin(2.0f * kPi * 750.0f * t);
+                }
+                eng.processStereoBlock(iL.data(), iR.data(), oL.data(), oR.data());
+                for (int i = 0; i < 256; ++i) {
+                    if (!std::isfinite(oL[static_cast<size_t>(i)]) || !std::isfinite(oR[static_cast<size_t>(i)])) anyNanHall = true;
+                    if (b >= 16) eHall += double(oL[static_cast<size_t>(i)]) * oL[static_cast<size_t>(i)]
+                                        + double(oR[static_cast<size_t>(i)]) * oR[static_cast<size_t>(i)];
+                }
+            }
+        }
+        CHECK(g_rtAllocCount == 0 && !anyNanHall && eHall > 0.2 && eng.adjustableRoom().publishedActiveTaps() > 8000,
+              "%d Hz SADIE H20 + Physical Cinema Hall: eHall=%.3f (>0.2), taps=%d (>8000), nan=%d, allocs=%d",
+              sr, eHall, eng.adjustableRoom().publishedActiveTaps(), anyNanHall ? 1 : 0, g_rtAllocCount);
+    }
+}

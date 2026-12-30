@@ -837,6 +837,7 @@ bool ConfigStore::saveToPath(const std::wstring& path, const AppConfig& cfg, boo
 
     // Low-Latency Audio Bridge & Per-Game Auto-Preset preferences
     f << "bridgeLatencyProfile=" << static_cast<int>(cfg.bridgeLatencyProfile) << "\n";
+    f << "lastPhysicalSampleRate=" << sanitizeBridgeSampleRate(cfg.lastPhysicalSampleRate) << "\n";
     f << "gameAutoPresetEnabled=" << (cfg.gameAutoPresetEnabled ? 1 : 0) << "\n";
     const size_t nGameRules = std::min<size_t>(cfg.gamePresetRules.size(), 128u);
     f << "gameRuleCount=" << nGameRules << "\n";
@@ -1157,6 +1158,9 @@ bool ConfigStore::loadFromPath(const std::wstring& path, AppConfig& cfg, bool pe
         else if (k == "bridgeLatencyProfile") {
             cfg.bridgeLatencyProfile = static_cast<BridgeLatencyProfile>(
                 std::clamp(asInt(), 0, static_cast<int>(BridgeLatencyProfile::Count) - 1));
+        }
+        else if (k == "lastPhysicalSampleRate") {
+            cfg.lastPhysicalSampleRate = sanitizeBridgeSampleRate(asInt());
         }
         else if (k == "gameAutoPresetEnabled") {
             cfg.gameAutoPresetEnabled = (asInt() != 0);

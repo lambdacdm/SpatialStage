@@ -9,6 +9,27 @@
 
 namespace spatial {
 
+inline constexpr int sanitizeBridgeSampleRate(int rawSr) noexcept {
+    switch (rawSr) {
+        case 44100:
+        case 48000:
+        case 88200:
+        case 96000:
+        case 176400:
+        case 192000:
+            return rawSr;
+        default:
+            return 48000;
+    }
+}
+
+inline int scaleFramesFrom48k(int frames48, int sampleRate) noexcept {
+    if (sampleRate == 48000) return frames48;
+    const int sr = std::clamp(sampleRate, 22050, 192000);
+    return std::max(1, static_cast<int>(std::llround(
+        static_cast<double>(frames48) * static_cast<double>(sr) / 48000.0)));
+}
+
 // Bridge latency mode orthogonal to DSP upmixer LatencyMode:
 //  - Standard            : 100% unchanged ultra-robust shared bridge (1056+ frame ring, 1.5 ms poll)
 //  - LowLatency          : IAudioClient3 EVENTCALLBACK low-period virtual keepalive + exact minimum
@@ -70,22 +91,29 @@ inline WatermarkPlan computeWatermarkPlan(BridgeLatencyProfile profile,
                                           int capPeriodFrames,
                                           int renderPeriodFrames,
                                           int blockSize,
-                                          bool fastCapturePoll) noexcept {
+                                          bool fastCapturePoll,
+                                          int sampleRate = 48000) noexcept {
     WatermarkPlan plan{};
+    const int sr = std::clamp(sampleRate, 22050, 192000);
     const int B = std::max(blockSize, 64);
-    const int capP = std::clamp(capPeriodFrames, 64, 960);
-    const int renP = std::clamp(renderPeriodFrames, 64, 1920);
+    const int maxCapClamp = std::max(960, scaleFramesFrom48k(960, sr));
+    const int maxRenClamp = std::max(1920, scaleFramesFrom48k(1920, sr));
+    const int capP = std::clamp(capPeriodFrames, 64, maxCapClamp);
+    const int renP = std::clamp(renderPeriodFrames, 64, maxRenClamp);
 
     const int renderBurst = ((renP + B - 1) / B) * B;
     const int gRb = std::gcd(renP, B);
-    const int standardTarget = std::max(1056, std::max(480, capP) + renderBurst + 80);
+    const int stdBase = scaleFramesFrom48k(1056, sr);
+    const int stdCapFloor = scaleFramesFrom48k(480, sr);
+    const int stdMargin = scaleFramesFrom48k(80, sr);
+    const int standardTarget = std::max(stdBase, std::max(stdCapFloor, capP) + renderBurst + stdMargin);
 
     plan.standardTargetFrames = standardTarget;
     plan.stagingAvgFrames = (B - gRb) / 2;
 
     if (profile == BridgeLatencyProfile::Standard) {
         plan.baseTargetFrames = standardTarget;
-        plan.minFloorFrames = 640;
+        plan.minFloorFrames = scaleFramesFrom48k(640, sr);
         plan.lockBiasFrames = 0;
         return plan;
     }
@@ -93,11 +121,12 @@ inline WatermarkPlan computeWatermarkPlan(BridgeLatencyProfile profile,
     const int gCr = (renP < B && (B % renP) == 0) ? std::gcd(capP, B) : std::gcd(capP, renP);
     const int deltaRen = (renP - gRb) / 2;
     const int deltaCap = (capP + gCr) / 2;
-    const int pollJitterFrames = fastCapturePoll ? 24 : 72; // 0.5 ms vs 1.5 ms timer
-    constexpr int kSchedAndSkewMargin = 48;                 // 1.00 ms (+ Auto-Backoff +64 handles noisier hosts)
+    const int pollJitterFrames = scaleFramesFrom48k(fastCapturePoll ? 24 : 72, sr); // 0.5 ms vs 1.5 ms timer
+    const int schedAndSkewMargin = scaleFramesFrom48k(48, sr);                      // 1.00 ms
+    const int lowBiasPad = scaleFramesFrom48k(16, sr);
 
-    const int rawLow = (B / 2) + 16 + deltaRen + deltaCap + pollJitterFrames + kSchedAndSkewMargin;
-    plan.minFloorFrames = 336;
+    const int rawLow = (B / 2) + lowBiasPad + deltaRen + deltaCap + pollJitterFrames + schedAndSkewMargin;
+    plan.minFloorFrames = std::max(B + 80, scaleFramesFrom48k(336, sr));
     plan.baseTargetFrames = std::clamp(rawLow, plan.minFloorFrames, standardTarget);
     plan.lockBiasFrames = (B / 2) + deltaRen + (capP / 2);
     return plan;
@@ -108,21 +137,22 @@ inline WatermarkPlan computeWatermarkPlan(BridgeLatencyProfile profile,
 //  - LowLatency / ExclusiveLowLatency (when Shared fallback runs) with IAudioClient3 low-period active:
 //    Windows typically allocates `bufFrames ~= 2*minP + ~1.4 ms` (e.g. 738 frames for minP=336 on SMSL).
 //    Since EVENTCALLBACK wakes right after each `minP` pull and our DSP takes <0.3 ms, capping the prefill
-//    & refill ceiling to `minP + 64` (1.33 ms margin) cuts real physical render buffering by ~1 full period
-//    (~7.0 ms on SMSL) while preserving >1.3 ms cushion against USB/engine framing jitter.
+//    & refill ceiling to `minP + 1.33 ms` cuts real physical render buffering by ~1 full period
+//    while preserving >1.3 ms cushion against USB/engine framing jitter across 44.1..192 kHz.
 inline int computeSharedRenderTargetPad(BridgeLatencyProfile profile,
                                         int renderPeriodFrames,
                                         int renderBufferFrames,
-                                        bool usedLowPeriod) noexcept {
+                                        bool usedLowPeriod,
+                                        int sampleRate = 48000) noexcept {
     const int buf = std::max(renderBufferFrames, 64);
     if (profile == BridgeLatencyProfile::Standard || !usedLowPeriod) {
         return buf;
     }
     const int renP = std::clamp(renderPeriodFrames, 32, buf);
-    constexpr int kSharedSafetyMarginFrames = 64; // 1.33 ms @ 48 kHz
-    const int capped = renP + kSharedSafetyMarginFrames;
-    // Only engage cap when it saves meaningful headroom (> 32 frames) and fits strictly inside bufFrames
-    if (capped + 32 < buf) {
+    const int sharedSafetyMargin = scaleFramesFrom48k(64, sampleRate); // 1.33 ms
+    const int minSaveMargin = scaleFramesFrom48k(32, sampleRate);
+    const int capped = renP + sharedSafetyMargin;
+    if (capped + minSaveMargin < buf) {
         return capped;
     }
     return buf;
@@ -139,30 +169,27 @@ inline LatencyBreakdown computeLatencyBreakdown(int sampleRate,
                                                 int capPeriodFrames,
                                                 bool fastCapturePoll) noexcept {
     LatencyBreakdown out{};
-    const float sr = static_cast<float>(std::max(sampleRate, 8000));
+    const int srInt = std::max(sampleRate, 8000);
+    const float sr = static_cast<float>(srInt);
     const int B = std::max(blockSize, 64);
-    const int renP = std::clamp(renderPeriodFrames, 32, 4096);
-    const int capP = std::clamp(capPeriodFrames, 32, 2048);
+    const int renP = std::clamp(renderPeriodFrames, 32, std::max(4096, scaleFramesFrom48k(4096, srInt)));
+    const int capP = std::clamp(capPeriodFrames, 32, std::max(2048, scaleFramesFrom48k(2048, srInt)));
     const int gRb = std::gcd(renP, B);
 
-    // Kaiser 16-tap FIR contributes 8 samples (~0.17 ms) group delay
+    // Kaiser 16-tap FIR contributes 8 samples group delay
     out.ringTargetMs = 1000.0f * static_cast<float>(targetFillFrames + 8) / sr;
     out.stagingMs = 1000.0f * (0.5f * static_cast<float>(B - gRb)) / sr;
     out.dspAlgoMs = 1000.0f * static_cast<float>(std::max(0, algoLatencySamples)) / sr;
 
     if (exclusiveActive) {
-        // Exclusive Event-Driven ping-pong double buffer: 0.5*P cadence + 1.0*P active DMA = 1.5*P
         out.renderBufferMs = 1000.0f * (1.5f * static_cast<float>(renP)) / sr;
     } else {
-        // Shared mode keeps buffer topped up to `renderBufferFrames` (full bufFrames in Standard,
-        // or capped `sharedTargetPad` in LowLatency): Little's Law mean occupancy is `targetPad - 0.5*renP`,
-        // floored at `0.5*renP` (physical minimum when targetPad == renP).
         const float effShared = std::max<float>(0.5f * static_cast<float>(renP),
                                                 static_cast<float>(renderBufferFrames) - 0.5f * static_cast<float>(renP));
         out.renderBufferMs = 1000.0f * effShared / sr;
     }
 
-    const float pollAvgFrames = fastCapturePoll ? 12.0f : 36.0f; // 0.25 ms vs 0.75 ms average wait
+    const float pollAvgFrames = sr * (fastCapturePoll ? 0.00025f : 0.00075f); // 0.25 ms vs 0.75 ms average wait
     out.captureLoopbackMs = 1000.0f * (0.5f * static_cast<float>(capP) + pollAvgFrames) / sr;
     out.totalBridgeLatencyMs = out.ringTargetMs + out.stagingMs + out.dspAlgoMs + out.renderBufferMs;
     out.totalE2ELatencyMs = out.totalBridgeLatencyMs + out.captureLoopbackMs;
@@ -170,19 +197,21 @@ inline LatencyBreakdown computeLatencyBreakdown(int sampleRate,
 }
 
 // Tracks dominant (mode) loopback capture packet size over a 16-packet sliding window.
-// Rejects coalesced multi-packet bursts (> 960 frames) and partial startup packets.
+// Rejects coalesced multi-packet bursts (> ~20 ms) and partial startup packets.
 class DominantPacketTracker {
 public:
-    void reset(int initialEstimate = 480) noexcept {
+    void reset(int initialEstimate = 480, int sampleRate = 48000) noexcept {
         count_ = 0;
         writeIdx_ = 0;
-        dominant_ = std::clamp(initialEstimate, 64, 960);
+        minFrames_ = std::max(64, scaleFramesFrom48k(64, sampleRate));
+        maxFrames_ = std::max(960, scaleFramesFrom48k(960, sampleRate));
+        dominant_ = std::clamp(initialEstimate, minFrames_, maxFrames_);
         hist_.fill(dominant_);
     }
 
     // Push a packet frame count; returns true if the steady dominant size changed.
     bool push(int frames) noexcept {
-        if (frames < 64 || frames > 960) return false;
+        if (frames < minFrames_ || frames > maxFrames_) return false;
         hist_[static_cast<size_t>(writeIdx_)] = frames;
         writeIdx_ = (writeIdx_ + 1) % kWindow;
         if (count_ < kWindow) ++count_;
@@ -218,22 +247,25 @@ private:
     std::array<int, kWindow> hist_{};
     int count_ = 0;
     int writeIdx_ = 0;
+    int minFrames_ = 64;
+    int maxFrames_ = 960;
     int dominant_ = 480;
 };
 
 // Deferred Auto-Backoff Controller (Red Team #2 [FATAL-3] hardened):
-//  - Defers the +64 frame bump decision until the next capture packet arrives (or recovery finishes),
+//  - Defers the +1.33 ms frame bump decision until the next capture packet arrives (or recovery finishes),
 //    because WASAPI only sets DATA_DISCONTINUITY on the FIRST packet AFTER a stall resumes!
 //  - Vetoes bumps caused by genuine capture stalls (> max(3.5*capMs, 35ms)), DATA_DISCONTINUITY,
 //    device recoveries, or unplug pauses -> zero permanent latency ratchet!
 //  - Enforces >= 1.0 s initial lock stability and >= 2.0 s cooldown between increments.
 class DeferredAutoBackoff {
 public:
-    static constexpr int kStepFrames = 64;
+    static constexpr int kStepFrames = 64; // Nominal 48 kHz step (scaled by sampleRate in reset())
     static constexpr double kMinLockedSecBeforeArm = 1.0;
     static constexpr double kCooldownLockedSec = 2.0;
 
-    void reset() noexcept {
+    void reset(int sampleRate = 48000) noexcept {
+        stepFrames_ = scaleFramesFrom48k(kStepFrames, sampleRate);
         backoffFrames_ = 0;
         continuousLockedSec_ = 0.0;
         sinceLastBumpLockedSec_ = kCooldownLockedSec;
@@ -306,7 +338,7 @@ public:
         const int maxBackoff = std::max(0, ceilingTarget - baseTarget);
         if (backoffFrames_ >= maxBackoff) return -1;
 
-        backoffFrames_ = std::min(backoffFrames_ + kStepFrames, maxBackoff);
+        backoffFrames_ = std::min(backoffFrames_ + stepFrames_, maxBackoff);
         sinceLastBumpLockedSec_ = 0.0;
         return backoffFrames_;
     }
@@ -315,6 +347,7 @@ public:
     bool hasPendingCheck() const noexcept { return pendingCheck_; }
 
 private:
+    int stepFrames_ = kStepFrames;
     int backoffFrames_ = 0;
     double continuousLockedSec_ = 0.0;
     double sinceLastBumpLockedSec_ = kCooldownLockedSec;
@@ -405,6 +438,52 @@ public:
                 writeSample(dstBytes, c, x);
             }
             stageRead = (r + 1) & kMask;
+        }
+    }
+
+    // Pack `numFrames` interleaved samples from heap-backed power-of-two planar stage ring into `dstBytes`.
+    void packFromStageRingPtrs(const float* const stagePtrs[kMaxCh],
+                               int stageMask,
+                               int& stageRead,
+                               int numCh,
+                               int numFrames,
+                               uint8_t* dstBytes,
+                               float targetSwGain,
+                               bool swMuted) noexcept {
+        const int chCount = std::clamp(numCh, 1, kMaxCh);
+        const float targetG = (!useSwVol_) ? 1.0f
+                            : (swMuted ? 0.0f : std::clamp(std::isfinite(targetSwGain) ? targetSwGain : 1.0f, 0.0f, 1.0f));
+        if (!gainInited_) {
+            smoothGain_ = targetG;
+            gainInited_ = true;
+        }
+
+        if (fmt_ == BridgeOutputFormat::Float32 && !useSwVol_) {
+            float* dst = reinterpret_cast<float*>(dstBytes);
+            for (int i = 0; i < numFrames; ++i) {
+                const int r = stageRead;
+                for (int c = 0; c < chCount; ++c) {
+                    const float x = stagePtrs[c][static_cast<size_t>(r)];
+                    *dst++ = std::isfinite(x) ? x : 0.0f;
+                }
+                stageRead = (r + 1) & stageMask;
+            }
+            return;
+        }
+
+        for (int i = 0; i < numFrames; ++i) {
+            const int r = stageRead;
+            if (useSwVol_) {
+                smoothGain_ += volAlpha_ * (targetG - smoothGain_);
+                if (targetG == 0.0f && smoothGain_ < 1e-6f) smoothGain_ = 0.0f;
+            }
+            const double gain = useSwVol_ ? static_cast<double>(smoothGain_) : 1.0;
+            for (int c = 0; c < chCount; ++c) {
+                const float raw = stagePtrs[c][static_cast<size_t>(r)];
+                const double x = std::isfinite(raw) ? std::clamp(static_cast<double>(raw) * gain, -1.0, 1.0) : 0.0;
+                writeSample(dstBytes, c, x);
+            }
+            stageRead = (r + 1) & stageMask;
         }
     }
 

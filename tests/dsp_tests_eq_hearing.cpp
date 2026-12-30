@@ -1418,15 +1418,17 @@ void testV13ThreeLayerEqPersonalHearingAndDiscretePinna() {
               itdKemar, ildKemar, spreadDb, decayDeltaDb);
     }
 
-    // 7. Full SpatialEngine + Discrete KEMAR + RadarAuditionGenerator (2.0 mode -> zero detector false trigger + 0 RT allocs!)
+    // 7. Full SpatialEngine + Discrete KEMAR (7.1 Direct) + RadarAuditionGenerator (zero detector false trigger + 0 RT allocs!)
     {
         auto eng = std::make_unique<SpatialEngine>();
         eng->prepare(48000);
-        eng->discreteConvolverMut().buildAndPublishSlot(PinnaProfileId::Kemar, RoomProfile::Ambient, 0.65f, true);
+        eng->discreteConvolverMut().buildAndPublishSlot(PinnaProfileId::Kemar, RoomProfile::Direct, 1.0f, false);
         SpatialParams p{};
+        p.engineMode = EngineMode::WideStage71OBR;
+        p.roomProfile = RoomProfile::Direct;
         p.pinnaProfileId = static_cast<int>(PinnaProfileId::Kemar);
-        p.pinnaDecayPct = 0.65f;
-        p.pinnaEarlyRefEnabled = true;
+        p.pinnaDecayPct = 1.0f;
+        p.pinnaEarlyRefEnabled = false;
         eng->publishParams(p);
 
         // Trigger Left-Rear (RL = Windows ch 4) audition burst on silent stereo 2.0 input!
@@ -1449,7 +1451,7 @@ void testV13ThreeLayerEqPersonalHearingAndDiscretePinna() {
         CHECK(allFinite && g_rtAllocCount == 0 && rmsDb > -45.0 && eL > eR * 1.15 &&
               eng->meters().activeNativeSurround.load() == 0 &&
               eng->meters().activePinnaDiscrete.load() == 1,
-              "Discrete KEMAR + RadarAudition(RL): rms=%.1f dBFS, L>R=%d, nativeDet=%d (==0), discActive=%d, rtAllocs=%d",
+              "Discrete KEMAR (7.1 Direct) + RadarAudition(RL): rms=%.1f dBFS, L>R=%d, nativeDet=%d (==0), discActive=%d, rtAllocs=%d",
               rmsDb, (eL > eR) ? 1 : 0, eng->meters().activeNativeSurround.load(),
               eng->meters().activePinnaDiscrete.load(), g_rtAllocCount);
     }

@@ -582,6 +582,22 @@ void CustomSofa3OADecoder::clear() {
     sphereCoveragePct_ = 0.0f;
 }
 
+std::shared_ptr<const DryEar3OASnapshot> CustomSofa3OADecoder::copyDryEarSnapshot() const {
+    if (!hasCompiledDry_.load(std::memory_order_acquire)) return nullptr;
+    std::lock_guard<std::mutex> lk(buildMu_);
+    if (dryShL_[0].empty()) return nullptr;
+    auto snap = std::make_shared<DryEar3OASnapshot>();
+    snap->sampleRate = sampleRate_;
+    snap->peakDelaySamples = dryBaseMetrics_.peakDelaySamples;
+    snap->lowFreqDelaySamples = dryBaseMetrics_.lowFreqDelaySamples;
+    snap->directLowFreqGain = dryBaseMetrics_.directLowFreqGain;
+    snap->directVocalGain = dryBaseMetrics_.directVocalGain;
+    snap->sphereCoveragePct = sphereCoveragePct_;
+    snap->shL = dryShL_;
+    snap->shR = dryShR_;
+    return snap;
+}
+
 // =============================================================================
 // Phase 2 Offline .sofa -> 3OA MagLS Compiler (Schorkhuber 2018 + Hold 2019)
 // =============================================================================
@@ -764,6 +780,7 @@ CustomSofa3OACompileResult CustomSofa3OADecoder::compileFromParsedSofa(const Par
     }
 
     int minIrPeak = static_cast<int>(keepRsLen);
+    float globalPeak = 0.0f;
     for (size_t u = 0; u < nUnique; ++u) {
         const size_t mIdx = uniqueMeas[u]->idx;
         const float* srcL = sofa.earIrPtr(mIdx, 0);
@@ -821,13 +838,24 @@ CustomSofa3OACompileResult CustomSofa3OADecoder::compileFromParsedSofa(const Par
         uPkL[u] = pL;
         uPkR[u] = pR;
         minIrPeak = std::min({ minIrPeak, pL, pR });
+        globalPeak = std::max({ globalPeak, pkValL, pkValR });
     }
 
-    // 4. Strip common integer leading silence & compute head-center IR delay tau0 = median((pkL + pkR)/2).
-    //    Per-measurement Data.Delay midpoint dMid = 0.5 * (dL + dR) is also subtracted from BOTH ears equally,
-    //    centering one-sided Data.Delay datasets (e.g. CIPIC itdInDelayField: (0, +30) -> (-15, +15)) cleanly
-    //    at the listener head origin while preserving exact ITD (dR - dL) and leaving symmetric SOFAs untouched!
-    const int intStrip = std::max(0, minIrPeak - 16);
+    // 4. Strip ONLY leading pure silence (< -80 dB below peak) so linear-phase DF-EQ pre-ringing is 100% preserved!
+    int earliestSig = minIrPeak;
+    const float sigThresh = globalPeak * 1.0e-4f;
+    if (sigThresh > 0.0f) {
+        for (size_t u = 0; u < nUnique; ++u) {
+            for (int n = 0; n < earliestSig; ++n) {
+                if (std::abs(uIrL[u][static_cast<size_t>(n)]) > sigThresh ||
+                    std::abs(uIrR[u][static_cast<size_t>(n)]) > sigThresh) {
+                    earliestSig = n;
+                    break;
+                }
+            }
+        }
+    }
+    const int intStrip = std::max(0, earliestSig - 8);
     std::vector<double> midArrivals(nUnique);
     for (size_t u = 0; u < nUnique; ++u) {
         const double tL = static_cast<double>(uPkL[u] - intStrip);

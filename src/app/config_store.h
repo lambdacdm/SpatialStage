@@ -200,6 +200,7 @@ struct AppConfig {
 
     // Low-Latency Audio Bridge & Per-Game Auto-Preset preferences
     BridgeLatencyProfile bridgeLatencyProfile = BridgeLatencyProfile::Standard;
+    int lastPhysicalSampleRate = 48000; // Remembered sanitized physical DAC SR for zero-reprepare boot
     bool gameAutoPresetEnabled = true;
     std::vector<GamePresetRule> gamePresetRules;
 

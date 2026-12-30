@@ -133,7 +133,9 @@ bool SpatialStageApp::initialize(HWND hwnd, HINSTANCE hInst, float dpiScale,
     }
     preferred71Engine_ = EngineMode::WideStage71OBR;
 #endif
-    engine_.prepare(48000);
+    const int bootSr = sanitizeBridgeSampleRate(config_.lastPhysicalSampleRate);
+    config_.lastPhysicalSampleRate = bootSr;
+    engine_.prepare(bootSr);
     initWorkshopUi();
     initAutoEqUi();
     if (!config_.pinnaCustomWavPath.empty()) {
@@ -143,6 +145,7 @@ bool SpatialStageApp::initialize(HWND hwnd, HINSTANCE hInst, float dpiScale,
             ? engine_.loadCustomPinnaFromPath(config_.pinnaCustomWavPath)
             : PinnaWavLoadResult{};
         earUi_.customSupports3OA = lr.ok && lr.supports3OA;
+        earUi_.custom3OAMetrics.sphereCoveragePct = lr.sphereCoveragePct;
         if (!lr.ok && config_.params.pinnaProfileId == static_cast<int>(PinnaProfileId::CustomWav)) {
             config_.params.pinnaProfileId = static_cast<int>(PinnaProfileId::ObrDefault);
             if (!smokeTestMode_) configDirty_ = true;
@@ -183,6 +186,7 @@ bool SpatialStageApp::initialize(HWND hwnd, HINSTANCE hInst, float dpiScale,
         initCfg.outputTarget = config_.params.outputTarget;
         initCfg.autoRouteApps = config_.autoRouteApps;
         initCfg.gameProfiles71 = config_.gameProfiles71;
+        initCfg.initialEngineSampleRate = bootSr;
         initCfg.osdEnabled = config_.osdEnabled;
         initCfg.startInGlobalMode = config_.globalSpatialMode;
         initCfg.smokeTestMode = false;
@@ -374,8 +378,14 @@ void SpatialStageApp::syncPinnaRoomIfNeeded(RoomProfile targetRoom,
                                             VirtualRoom* overrideVirtualRoom,
                                             float* overrideDistM,
                                             bool isDragging) {
-    if (config_.params.pinnaProfileId == static_cast<int>(PinnaProfileId::ObrDefault) ||
-        !earUi_.pinnaMetrics.isDryHrir) {
+    const auto pid = static_cast<PinnaProfileId>(
+        std::clamp(config_.params.pinnaProfileId, 0, static_cast<int>(PinnaProfileId::Count) - 1));
+    if (pid == PinnaProfileId::ObrDefault || !earUi_.pinnaMetrics.isDryHrir) {
+        return;
+    }
+    // 3OA-capable ears (built-in measured + 3D .sofa) run ALL wet rooms & distance drags asynchronously on
+    // AdjustableRoom3OADecoder (zero GUI-thread stall); Discrete71Convolver only needs Direct anechoic slots!
+    if (isPinna3OACapable(pid) && targetRoom != RoomProfile::Direct) {
         return;
     }
     const VirtualRoom targetVr = overrideVirtualRoom ? *overrideVirtualRoom : config_.params.virtualRoom;
@@ -420,6 +430,51 @@ void SpatialStageApp::abortHearingTest() noexcept {
     earUi_.wizardEarInterlude = false;
     earUi_.wizardInterludeGuardSec = 0.0f;
     earUi_.wizardBandGuardSec = 0.0f;
+}
+
+void SpatialStageApp::reprepareEngineForSampleRate(int targetSampleRate) {
+    const int cleanSr = sanitizeBridgeSampleRate(targetSampleRate);
+    abortHearingTest();
+
+    engine_.prepare(cleanSr);
+
+    // Reload user custom pinna/SOFA/WAV at the new sample rate so resampling & 3OA MagLS match!
+    if (!config_.pinnaCustomWavPath.empty()) {
+        std::error_code ec;
+        const bool exists = std::filesystem::exists(config_.pinnaCustomWavPath, ec) && !ec;
+        const PinnaWavLoadResult lr = exists
+            ? engine_.loadCustomPinnaFromPath(config_.pinnaCustomWavPath)
+            : PinnaWavLoadResult{};
+        earUi_.customSupports3OA = lr.ok && lr.supports3OA;
+        earUi_.custom3OAMetrics.sphereCoveragePct = lr.sphereCoveragePct;
+        if (!lr.ok && config_.params.pinnaProfileId == static_cast<int>(PinnaProfileId::CustomWav)) {
+            config_.params.pinnaProfileId = static_cast<int>(PinnaProfileId::ObrDefault);
+            if (!smokeTestMode_) configDirty_ = true;
+        }
+    }
+    if (config_.params.pinnaProfileId != static_cast<int>(PinnaProfileId::ObrDefault)) {
+        earUi_.lastBuiltPinnaDistanceM = -1.0f;
+        rebuildActivePinnaSlot(false);
+    }
+
+    // Invalidate all SR-dependent UI plot & preamp caches
+    proQ_.sumCacheValid = false;
+    proQ_.focusCacheValid = false;
+    proQ_.hpOverlayCacheValid = false;
+    eqCaches_.preampValid = false;
+    eqCaches_.flavorPreampValid = false;
+    eqCaches_.combinedPreampValid = false;
+    eqCaches_.hpPlotValid = false;
+    for (auto& mc : eqCaches_.customMiniCaches) mc.valid = false;
+    earUi_.curveCacheValid = false;
+
+    engine_.publishParams(config_.params);
+
+    if (config_.lastPhysicalSampleRate != cleanSr) {
+        config_.lastPhysicalSampleRate = cleanSr;
+        if (!smokeTestMode_) configDirty_ = true;
+    }
+    audioCtrl_.confirmEngineSampleRateReady(cleanSr);
 }
 
 void SpatialStageApp::smokeForceGreenMode() noexcept {
@@ -511,10 +566,11 @@ void SpatialStageApp::toggleSpatialEnabled(bool showOsd) {
                 swprintf_s(sub, discActive ? L"%ls  |  %.0f° 离散 7.1 环绕" : L"%ls  |  %.0f° 虚拟 7.1 环绕",
                            sceneW.c_str(), config_.params.stretchMaxDeg);
             } else {
-                const bool isCustom3OA = (config_.params.pinnaProfileId == static_cast<int>(PinnaProfileId::CustomWav)) &&
-                                         earUi_.customSupports3OA;
-                const bool isDiscOnly = (config_.params.pinnaProfileId != static_cast<int>(PinnaProfileId::ObrDefault)) && !isCustom3OA;
-                swprintf_s(sub, isCustom3OA ? L"%ls  |  %.0f° 3D 耳模全景声"
+                const auto curPid = static_cast<PinnaProfileId>(
+                    std::clamp(config_.params.pinnaProfileId, 0, static_cast<int>(PinnaProfileId::Count) - 1));
+                const bool isNonDef3OA = (curPid != PinnaProfileId::ObrDefault) && isPinna3OACapable(curPid);
+                const bool isDiscOnly = (curPid != PinnaProfileId::ObrDefault) && !isNonDef3OA;
+                swprintf_s(sub, isNonDef3OA ? L"%ls  |  %.0f° 3D 耳模全景声"
                               : (isDiscOnly ? L"%ls  |  %.0f° 离散 7.1 环绕" : L"%ls  |  %.0f° 全景空间声场"),
                            sceneW.c_str(), config_.params.stretchMaxDeg);
             }
@@ -1055,7 +1111,30 @@ void SpatialStageApp::tickPeriodic(bool windowVisible) {
             config_.params.outputTarget = OutputTarget::Headphones;
             engine_.publishParams(config_.params);
         }
+        if (prefSync.lastPhysicalSampleRate > 0) {
+            const int cleanPrefSr = sanitizeBridgeSampleRate(prefSync.lastPhysicalSampleRate);
+            if (cleanPrefSr != config_.lastPhysicalSampleRate) {
+                config_.lastPhysicalSampleRate = cleanPrefSr;
+            }
+        }
         configDirty_ = true;
+    }
+
+    // STA-owned sample-rate handshake: MTA AudioControlWorker has ALREADY stopped WASAPI threads
+    // and published pendingEngineSampleRate -> safely re-prepare engine_ on STA and confirm back!
+    if (uiSnap_.pendingEngineSampleRate > 0) {
+        const int pendingSr = sanitizeBridgeSampleRate(uiSnap_.pendingEngineSampleRate);
+        if (pendingSr != lastConfirmedPendingSr_ || lastReadSnapVersion_ != lastConfirmedPendingSrVer_) {
+            lastConfirmedPendingSr_ = pendingSr;
+            lastConfirmedPendingSrVer_ = lastReadSnapVersion_;
+            if (pendingSr != engine_.sampleRate()) {
+                reprepareEngineForSampleRate(pendingSr);
+            } else {
+                audioCtrl_.confirmEngineSampleRateReady(pendingSr);
+            }
+        }
+    } else {
+        lastConfirmedPendingSr_ = 0;
     }
 
     // Safety watchdog: immediately abort hearing test if minimized, unplugged, or Home Theater!
@@ -1070,13 +1149,19 @@ void SpatialStageApp::tickPeriodic(bool windowVisible) {
     updateBlueGreenStateMachine();
     updateGamePresetStateMachine();
     if (config_.params.workshopEnabled &&
-        config_.params.pinnaProfileId == static_cast<int>(PinnaProfileId::CustomWav) &&
-        earUi_.customSupports3OA) {
+        config_.params.pinnaProfileId != static_cast<int>(PinnaProfileId::ObrDefault) &&
+        isPinna3OACapable(static_cast<PinnaProfileId>(
+            std::clamp(config_.params.pinnaProfileId, 0, static_cast<int>(PinnaProfileId::Count) - 1)))) {
         const auto wsTel = engine_.readWorkshopTelemetryUi();
-        if (wsTel.activeRoom != RoomProfile::Direct) {
-            VirtualRoom wsVr = wsTel.virtualRoom;
-            float wsDist = clampListeningDistanceM(wsVr, wsTel.roomDistanceM);
-            syncPinnaRoomIfNeeded(wsTel.activeRoom, &wsVr, &wsDist, false);
+        VirtualRoom wsVr = wsTel.virtualRoom;
+        float wsDist = clampListeningDistanceM(wsVr, wsTel.roomDistanceM);
+        if (wsTel.activeRoom != earUi_.lastBuiltPinnaRoom ||
+            wsVr != earUi_.lastBuiltPinnaVirtualRoom ||
+            std::abs(wsDist - earUi_.lastBuiltPinnaDistanceM) >= 0.05f) {
+            earUi_.lastBuiltPinnaRoom = wsTel.activeRoom;
+            earUi_.lastBuiltPinnaVirtualRoom = wsVr;
+            earUi_.lastBuiltPinnaDistanceM = wsDist;
+            engine_.publishParams(config_.params);
         }
     }
     tickAutoEqOnlineStatus();
@@ -1122,6 +1207,7 @@ UiFrameFingerprint SpatialStageApp::computeUiFrameFingerprint() const noexcept {
     fp.bridgeState = tel.state.load(std::memory_order_relaxed);
     fp.captureCh = tel.captureChannels.load(std::memory_order_relaxed);
     fp.renderCh = tel.renderChannels.load(std::memory_order_relaxed);
+    fp.activeSampleRate = tel.activeSampleRate.load(std::memory_order_relaxed);
     fp.renderRaw = tel.renderRawMode.load(std::memory_order_relaxed);
     fp.exclusiveActive = tel.exclusiveActive.load(std::memory_order_relaxed);
     fp.feedbackTripped = m.feedbackTripped.load(std::memory_order_relaxed);

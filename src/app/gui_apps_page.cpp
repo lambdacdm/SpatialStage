@@ -435,8 +435,12 @@ void SpatialStageApp::renderPageAppsGlobal(float width, float height) {
                            : (outFmtNow == BridgeOutputFormat::Int24Packed) ? "24b"
                            : (outFmtNow == BridgeOutputFormat::Int16)       ? "16b"
                                                                             : "F32";
-        diagRow("物理输出", uiSnap_.preflight.preferredPhysicalName + " (" + std::to_string(tel.renderChannels.load()) + "ch" +
-                (exclNow ? (std::string(" 独占 ") + fmtTag + ")") : (tel.renderRawMode.load() ? " RAW)" : ")")),
+        const int activeSr = std::max(8000, tel.activeSampleRate.load(std::memory_order_relaxed));
+        char srTag[32];
+        if (activeSr % 1000 == 0) std::snprintf(srTag, sizeof(srTag), "%d kHz", activeSr / 1000);
+        else std::snprintf(srTag, sizeof(srTag), "%.1f kHz", activeSr / 1000.0);
+        diagRow("物理输出", uiSnap_.preflight.preferredPhysicalName + " (" + std::to_string(tel.renderChannels.load()) + "ch " +
+                srTag + (exclNow ? (std::string(" 独占 ") + fmtTag + ")") : (tel.renderRawMode.load() ? " RAW)" : ")")),
                 exclNow ? ImVec4(0.20f, 0.86f, 0.58f, 1.0f) : ImVec4(0.92f, 0.95f, 1.0f, 1.0f));
 
         char buf[96];
@@ -452,7 +456,8 @@ void SpatialStageApp::renderPageAppsGlobal(float width, float height) {
         }
         diagRow("端到端延迟", buf, ImVec4(0.38f, 0.85f, 1.0f, 1.0f));
         if (backoffF > 0) {
-            std::snprintf(buf, sizeof(buf), "+%d 帧 (+%.1f ms 自动防欠载)", backoffF, backoffF / 48.0f);
+            const float backoffMs = static_cast<float>(backoffF) * 1000.0f / static_cast<float>(activeSr);
+            std::snprintf(buf, sizeof(buf), "+%d 帧 (+%.1f ms 自动防欠载)", backoffF, backoffMs);
             diagRow("缓冲保护", buf, ImVec4(0.98f, 0.78f, 0.30f, 1.0f));
         }
 

@@ -160,6 +160,7 @@ private:
     void applyActiveSceneToParams() noexcept;
     void syncActiveParamsToCurrentScene() noexcept;
     void pushParamsAndSave(bool saveToDisk = false);
+    void reprepareEngineForSampleRate(int targetSampleRate);
     void updateBlueGreenStateMachine();
     void updateGamePresetStateMachine();
     void applyGameAcousticOverlay(const GameAcousticProfile& prof, bool isNativeSurround) noexcept;
@@ -232,6 +233,12 @@ private:
     void applyUserEqSlot(int slotIdx);
     void syncFlavorUiAfterSceneChange() noexcept;
     void syncHeadphoneUiAfterSceneChange();
+    bool isPinna3OACapable(PinnaProfileId id) const noexcept {
+        if (id == PinnaProfileId::ObrDefault) return true;
+        if (id == PinnaProfileId::Kemar || id == PinnaProfileId::SadieII || id == PinnaProfileId::Sonicom) return true;
+        if (id == PinnaProfileId::CustomWav) return earUi_.customSupports3OA;
+        return false;
+    }
     void applyPinnaSelection(PinnaProfileId id, bool rebuildSlot, bool saveToDisk);
     void rebuildActivePinnaSlot(bool publishParams, RoomProfile* overrideRoom = nullptr,
                                 VirtualRoom* overrideVirtualRoom = nullptr,
@@ -317,6 +324,8 @@ private:
     AppConfig config_{};
     UiAudioSnapshot uiSnap_{};
     uint64_t lastReadSnapVersion_ = 0;
+    uint64_t lastConfirmedPendingSrVer_ = 0;
+    int lastConfirmedPendingSr_ = 0;
     std::atomic<bool> uiWakePosted_{false};
     TelemetryDisplayState telDisp_{};
     OsdWindow osd_;

@@ -81,6 +81,7 @@ private:
     std::wstring virtualId_;
     std::wstring physicalId_;
     OutputTarget outputTarget_ = OutputTarget::Headphones;
+    int bridgeSampleRate_ = 48000;
     std::string lastError_;
 
     std::atomic<bool> stopRequested_{false};

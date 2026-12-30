@@ -38,6 +38,19 @@ struct CustomSofa3OACompileResult {
     std::string reason;
 };
 
+// Immutable snapshot of a compiled dry 3OA MagLS ear model (built-in measured OR user 3D .sofa)
+// safe to hand across threads to AdjustableRoom3OADecoder's background worker!
+struct DryEar3OASnapshot {
+    int sampleRate = 48000;
+    int peakDelaySamples = 64;
+    int lowFreqDelaySamples = 64;
+    float directLowFreqGain = 0.60f;
+    float directVocalGain = 0.60f;
+    float sphereCoveragePct = 100.0f;
+    std::array<std::vector<float>, 16> shL{};
+    std::array<std::vector<float>, 16> shR{};
+};
+
 // Phase 2 Native AES69 .sofa -> 3OA MagLS Binaural Decoder + 3D Spherical-Harmonic Room Reflections
 //
 // Red-Team Hardened Architecture:
@@ -89,6 +102,9 @@ public:
 
     bool supports3OA() const noexcept { return hasCompiledDry_.load(std::memory_order_acquire); }
     bool hasReadySlotRt() const noexcept { return hasCustom3OAReady_.load(std::memory_order_acquire); }
+
+    // Thread-safe immutable snapshot of the currently compiled dry 3OA MagLS ear model (returns nullptr if none).
+    std::shared_ptr<const DryEar3OASnapshot> copyDryEarSnapshot() const;
 
     // RT-safe: resets FDL histories & atomically adopts any pending slot BEFORE activeMetricsRt() is read.
     void resetRtState() noexcept;

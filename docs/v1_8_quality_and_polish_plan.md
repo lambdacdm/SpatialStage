@@ -229,6 +229,6 @@
 |---|---|---|
 | Step 0 · 基线快照 & 对抗审查定稿 | `DONE` | `HEAD=a271a68` clean；黄金 WAV 已存；3 路红队审查 12 FATAL / 16 MAJOR 全部闭环定稿 |
 | Step 1 · Bug 修复 + 去重 + 拆测试 | `DONE` | 4 个 Bug 全修；`spatial_engine.cpp` 净减 156 行；`dsp_tests` 拆 5 TU + `--filter`；32/32 DSP + 全量 Bridge + 6/6 黄金 WAV SHA256 `0.000e+00` 通过 |
-| Step 2 · 真多耳模 + SOFA 大厅 + 多采样率 | `IN_PROGRESS` | — |
-| Step 3 · 冷启动 + RAM + 0 FPS + 资产压缩 | `PENDING` | — |
+| Step 2 · 真多耳模 + SOFA 大厅 + 多采样率 | `DONE` | 内嵌 DF-EQ 实测 MIT KEMAR + SADIE H20 + SADIE D2 (77.2 KB zlib)；全部 3OA 耳模 & 3D `.sofa` 统一接入物理影院/音乐厅（省 37 MiB）；44.1–192 kHz 桥接自适应 + STA 采样率握手；34/34 DSP + 全量 Bridge + 6/6 黄金 WAV `0.000e+00` + 双尺寸 DX11 冒烟全过 |
+| Step 3 · 冷启动 + RAM + 0 FPS + 资产压缩 | `IN_PROGRESS` | — |
 | Step 4 · README + 版本 + 论文勘误 + 终验 | `PENDING` | — |

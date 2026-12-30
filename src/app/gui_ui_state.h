@@ -117,6 +117,7 @@ struct UiFrameFingerprint {
     int bridgeState = 0;
     int captureCh = 0;
     int renderCh = 0;
+    int activeSampleRate = 48000;
     bool renderRaw = false;
     bool exclusiveActive = false;
     bool feedbackTripped = false;
@@ -250,6 +251,7 @@ struct EarUiState {
         std::array<uint32_t, kHearingBands> rightBits{};
         uint32_t strengthBits = 0;
         uint32_t balanceBits = 0;
+        int sampleRate = 48000;
         bool operator==(const EarCurveCacheKey&) const noexcept = default;
     };
     bool curveCacheValid = false;

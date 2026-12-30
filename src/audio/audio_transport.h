@@ -20,6 +20,7 @@ enum class BridgeState : int {
 
 struct BridgeTelemetry {
     std::atomic<int> state{0};
+    std::atomic<int> activeSampleRate{48000};
     std::atomic<int> captureChannels{2};
     std::atomic<int> renderChannels{2};
     std::atomic<int> capturePeriodFrames{480};

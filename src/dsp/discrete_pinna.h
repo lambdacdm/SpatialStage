@@ -90,6 +90,7 @@ public:
     void clearCustomWav();
     bool hasCustomWav() const noexcept;
     std::string customWavName() const;
+    bool copyCustomRawIr14(std::array<std::vector<float>, 14>& out14) const;
 
     // UI/Worker thread: build & publish a new kernel slot for (profile, room, decayPct [0.2..1.0], earlyRefOn,
     // optional virtualRoom & listeningDistanceM).

@@ -387,7 +387,7 @@ void SpatialStageApp::renderPinnaQuickPill(float rightEdgeX, float topY, float m
             rawLbl = "离散耳模：" + shortNm;
         }
     } else {
-        rawLbl = std::string("离散耳模：") + Discrete71Convolver::profileShortName(pid);
+        rawLbl = std::string("3D 耳模：") + Discrete71Convolver::profileShortName(pid);
     }
 
     const char* suf = (idSuffix && *idSuffix) ? idSuffix : "def";
@@ -446,9 +446,9 @@ void SpatialStageApp::renderPinnaQuickPill(float rightEdgeX, float topY, float m
             ImGui::Dummy(ImVec2(0, dp(4.0f)));
         }
 
-        const bool active3OA = (pid == PinnaProfileId::CustomWav) && customSupports3OA;
+        const bool active3OA = (curId != 0) && isPinna3OACapable(pid);
         const bool decayEn = (curId != 0) &&
-                             (active3OA ? (config_.params.roomProfile != RoomProfile::Direct)
+                             (active3OA ? (config_.params.roomProfile != RoomProfile::Direct || config_.params.pinnaEarlyRefEnabled)
                                         : (!earUi_.pinnaMetrics.isDryHrir || config_.params.pinnaEarlyRefEnabled));
         ImGui::Separator();
         ImGui::Dummy(ImVec2(0, dp(4.0f)));
@@ -610,9 +610,10 @@ void SpatialStageApp::renderSceneEqPresetBlock(SceneSlot slot, bool isGreen, flo
                     curBits[base + 3] = eq_ui::canonFloatBits(bd.q);
                 }
                 if (!cache.valid || cache.bandCount != bCnt || cache.bandBits != curBits) {
+                    const double srD = static_cast<double>(std::max(8000, engine_.sampleRate()));
                     for (int k = 0; k < kMiniPts; ++k) {
                         cache.db[static_cast<size_t>(k)] =
-                            eq_presets::evalBandsMagDb(uSlot.bands.data(), bCnt, kMiniFreqs[static_cast<size_t>(k)], 48000.0);
+                            eq_presets::evalBandsMagDb(uSlot.bands.data(), bCnt, kMiniFreqs[static_cast<size_t>(k)], srD);
                     }
                     cache.bandCount = bCnt;
                     cache.bandBits = curBits;
@@ -755,11 +756,9 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
     const int curPinnaId = std::clamp(config_.params.pinnaProfileId, 0, static_cast<int>(PinnaProfileId::Count) - 1);
     const auto curPinna = static_cast<PinnaProfileId>(curPinnaId);
     const bool hasCustomOrDiscPinna = !isHt && (curPinna != PinnaProfileId::ObrDefault);
-    const bool hasCustom3OA = hasCustomOrDiscPinna &&
-                              (curPinna == PinnaProfileId::CustomWav) &&
-                              engine_.customSofa3OA().supports3OA();
+    const bool hasCustom3OA = hasCustomOrDiscPinna && isPinna3OACapable(curPinna);
     const bool isDiscreteOnlyPinna = hasCustomOrDiscPinna && !hasCustom3OA;
-    const bool isWetBrirActive = hasCustomOrDiscPinna && !earUi_.pinnaMetrics.isDryHrir;
+    const bool isWetBrirActive = hasCustomOrDiscPinna && !hasCustom3OA && !earUi_.pinnaMetrics.isDryHrir;
 
     const std::string rawModeTag = missingVirtualSink ? std::string("未检测到虚拟声卡")
                         : (!enabled ? std::string("原声立体声直通")
@@ -1346,8 +1345,8 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
             ImGui::PushFont(fonts_.regular, typo::kCaption);
             const char* rTag = isWetBrirActive
                                    ? "文件自带房间混响"
-                                   : ((hasCustom3OA && config_.params.engineMode == EngineMode::WideStage3OA)
-                                          ? "3D 耳模 · 球谐混响"
+                                   : (hasCustom3OA
+                                          ? "3D 耳模 · 物理房间"
                                           : "干声耳模 · 合成早反射");
             const std::string rDisp = TruncateUtf8ToWidth(rTag, std::max(dp(72.0f), inW - dp(96.0f)));
             ImGui::SetCursorPos(ImVec2(px + inW - ImGui::CalcTextSize(rDisp.c_str()).x, rfLblY + dp(1.0f)));

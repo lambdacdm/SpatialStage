@@ -65,7 +65,7 @@ public:
 
     const SpatialMeters& meters() const noexcept { return meters_; }
     SpatialMeters& metersMut() noexcept { return meters_; }
-    int sampleRate() const noexcept { return sampleRate_; }
+    int sampleRate() const noexcept { return atomicSampleRate_.load(std::memory_order_acquire); }
     int currentAlgoLatencySamples() const noexcept;
     void clearFeedbackTrip() noexcept { limiter_.clearFeedbackTrip(); meters_.feedbackTripped.store(0, std::memory_order_relaxed); }
 
@@ -93,6 +93,15 @@ public:
     const Discrete71Convolver& discreteConvolver() const noexcept { return discreteConvolver_; }
     CustomSofa3OADecoder& customSofa3OAMut() noexcept { return customSofa3OA_; }
     const CustomSofa3OADecoder& customSofa3OA() const noexcept { return customSofa3OA_; }
+    bool isPinna3OACapable(int pinnaProfileId) const noexcept {
+        if (pinnaProfileId == static_cast<int>(PinnaProfileId::ObrDefault)) return true;
+        if (pinnaProfileId >= static_cast<int>(PinnaProfileId::Kemar) &&
+            pinnaProfileId <= static_cast<int>(PinnaProfileId::Sonicom)) return true;
+        if (pinnaProfileId == static_cast<int>(PinnaProfileId::CustomWav)) {
+            return customSofa3OA_.supports3OA();
+        }
+        return false;
+    }
     PinnaWavLoadResult loadCustomPinnaFromPath(const std::wstring& widePath);
     PinnaWavLoadResult loadCustomPinnaFromMemory(const uint8_t* bytes, size_t size, const std::string& label);
     void clearCustomPinna();
@@ -168,26 +177,39 @@ private:
                                      float* outL, float* outR, int numSamples) noexcept;
 
     void syncAdjustableRoomAsync(const SpatialParams& params) noexcept {
-        if (params.outputTarget == OutputTarget::Headphones && params.pinnaProfileId == 0) {
-            if (!params.workshopEnabled) {
-                adjustableRoom_.requestBuildAsync(params.virtualRoom, params.roomProfile, params.listeningDistanceM);
+        if (params.outputTarget != OutputTarget::Headphones) {
+            adjustableRoom_.markNativeOrBypassed();
+            return;
+        }
+        const int earId = std::clamp(params.pinnaProfileId, 0, static_cast<int>(PinnaProfileId::Count) - 1);
+        const bool pinna3OA = isPinna3OACapable(earId);
+        const uint32_t earEpoch = (earId == static_cast<int>(PinnaProfileId::CustomWav))
+            ? customDryEarEpoch_.load(std::memory_order_acquire) : 0u;
+        if (params.workshopEnabled) {
+            VirtualRoom wsVr = VirtualRoom::ListeningRoom;
+            RoomProfile wsProf = RoomProfile::Ambient;
+            float wsDistM = 1.5f;
+            workshop_.desiredRoomSpec(wsVr, wsProf, wsDistM);
+            const int wsEar = pinna3OA ? earId : 0;
+            if (wsEar != 0 || !isNativeObrRoomPath(wsVr, wsProf, wsDistM)) {
+                adjustableRoom_.requestBuildAsync(wsVr, wsProf, wsDistM, wsEar, earEpoch,
+                                                  params.pinnaDecayPct, params.pinnaEarlyRefEnabled);
             } else {
-                VirtualRoom wsVr = VirtualRoom::ListeningRoom;
-                RoomProfile wsProf = RoomProfile::Ambient;
-                float wsDistM = 1.5f;
-                workshop_.desiredRoomSpec(wsVr, wsProf, wsDistM);
-                if (!isNativeObrRoomPath(wsVr, wsProf, wsDistM)) {
-                    adjustableRoom_.requestBuildAsync(wsVr, wsProf, wsDistM);
-                } else {
-                    adjustableRoom_.markNativeOrBypassed();
-                }
+                adjustableRoom_.markNativeOrBypassed();
             }
+        } else if (earId == 0) {
+            adjustableRoom_.requestBuildAsync(params.virtualRoom, params.roomProfile, params.listeningDistanceM,
+                                              0, 0u, 1.0f, false);
+        } else if (pinna3OA) {
+            adjustableRoom_.requestBuildAsync(params.virtualRoom, params.roomProfile, params.listeningDistanceM,
+                                              earId, earEpoch, params.pinnaDecayPct, params.pinnaEarlyRefEnabled);
         } else {
             adjustableRoom_.markNativeOrBypassed();
         }
     }
 
     int sampleRate_ = 48000;
+    std::atomic<int> atomicSampleRate_{48000};
     TripleBuffer<SpatialParams> paramsBuf_;
     SpatialParams lastPublishedParams_{};
     SpatialParams activeParams_{};
@@ -263,6 +285,7 @@ private:
     std::atomic<int> publishedAlgoLatencySamples_{0};
     std::atomic<bool> rtLatencyValid_{false};
     std::atomic<uint32_t> workshopCompileEpoch_{0};
+    std::atomic<uint32_t> customDryEarEpoch_{0};
     uint32_t lastRtWorkshopEpoch_ = 0;
     EngineMode lastEngineMode_ = EngineMode::WideStage3OA;
     RoomProfile lastRoomProfile_ = RoomProfile::Ambient;

@@ -313,7 +313,7 @@ void SpatialStageApp::renderPageSettings(float width, float height) {
 
         ImGui::SetCursorPosX(leftPad);
         ImGui::PushFont(fonts_.regular, compactSet ? typo::kCaptionTight : typo::kBody);
-        ImGui::TextDisabled("注：推荐使用 48000 Hz 采样率。");
+        ImGui::TextDisabled("注：已原生支持 44.1–192 kHz 采样率自适应，推荐与物理声卡保持一致。");
         ImGui::PopFont();
 
         ImGui::Dummy(ImVec2(0, compactSet ? dp(6) : dp(10)));

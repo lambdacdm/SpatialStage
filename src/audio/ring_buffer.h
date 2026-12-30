@@ -135,13 +135,17 @@ public:
 
     void prepare(int sampleRate, int numChannels, int targetFillFrames,
                  int minFloorFrames = 640, int lockBiasFrames = 0) {
-        sampleRate_ = sampleRate;
+        sampleRate_ = std::clamp(sampleRate, 22050, 192000);
         channels_ = std::clamp(numChannels, 1, kMaxCh);
-        minTargetFloor_ = std::clamp(minFloorFrames, kAbsoluteMinFloor, 1056);
+        const double srRatio = static_cast<double>(sampleRate_) / 48000.0;
+        maxFloorClamp_ = (sampleRate_ == 48000) ? 1056 : std::max(1056, static_cast<int>(std::llround(1056.0 * srRatio)));
+        maxBiasClamp_  = (sampleRate_ == 48000) ? 1024 : std::max(1024, static_cast<int>(std::llround(1024.0 * srRatio)));
+        minMaxFill_    = (sampleRate_ == 48000) ? 2048 : std::max(2048, static_cast<int>(std::llround(2048.0 * srRatio)));
+        minTargetFloor_ = std::clamp(minFloorFrames, kAbsoluteMinFloor, maxFloorClamp_);
         targetFill_ = std::max(targetFillFrames, minTargetFloor_);
-        lockBiasFrames_ = std::clamp(lockBiasFrames, 0, 1024);
-        maxFill_ = std::max(targetFill_ * 3 + 512, 2048);
-        fadeTotal_ = std::max(64, sampleRate / 100); // 10 ms clickless fade
+        lockBiasFrames_ = std::clamp(lockBiasFrames, 0, maxBiasClamp_);
+        maxFill_ = std::max(targetFill_ * 3 + 512, minMaxFill_);
+        fadeTotal_ = std::max(64, sampleRate_ / 100); // 10 ms clickless fade
 
         buildPolyphaseTable();
         reset();
@@ -170,14 +174,14 @@ public:
 
     void setTargetFillFrames(int targetFillFrames) noexcept {
         targetFill_ = std::max(targetFillFrames, minTargetFloor_);
-        maxFill_ = std::max(targetFill_ * 3 + 512, 2048);
+        maxFill_ = std::max(targetFill_ * 3 + 512, minMaxFill_);
     }
 
     void setTargetFillBounds(int targetFillFrames, int minFloorFrames, int lockBiasFrames) noexcept {
-        minTargetFloor_ = std::clamp(minFloorFrames, kAbsoluteMinFloor, 1056);
+        minTargetFloor_ = std::clamp(minFloorFrames, kAbsoluteMinFloor, maxFloorClamp_);
         targetFill_ = std::max(targetFillFrames, minTargetFloor_);
-        lockBiasFrames_ = std::clamp(lockBiasFrames, 0, 1024);
-        maxFill_ = std::max(targetFill_ * 3 + 512, 2048);
+        lockBiasFrames_ = std::clamp(lockBiasFrames, 0, maxBiasClamp_);
+        maxFill_ = std::max(targetFill_ * 3 + 512, minMaxFill_);
     }
 
     // Apply a new target fill cleanly via silent 10 ms Recovering re-center (0 ppm pitch kick,
@@ -192,7 +196,7 @@ public:
     // Apply Auto-Backoff target increase while already in Recovering (before re-lock -> 0 ppm kick).
     void applyRecoveringTargetBump(int newTargetFillFrames) noexcept {
         targetFill_ = std::max(newTargetFillFrames, minTargetFloor_);
-        maxFill_ = std::max(targetFill_ * 3 + 512, 2048);
+        maxFill_ = std::max(targetFill_ * 3 + 512, minMaxFill_);
         lpfZ1_ = lpfZ2_ = 0.0;
     }
 
@@ -405,6 +409,9 @@ private:
 
     int sampleRate_ = 48000;
     int channels_ = 2;
+    int maxFloorClamp_ = 1056;
+    int maxBiasClamp_ = 1024;
+    int minMaxFill_ = 2048;
     int minTargetFloor_ = 640;
     int targetFill_ = 1152;
     int lockBiasFrames_ = 0;
