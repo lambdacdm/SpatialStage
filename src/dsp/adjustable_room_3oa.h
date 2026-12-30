@@ -78,6 +78,11 @@ public:
     void markNativeOrBypassed() noexcept;
     void waitForIdle();
 
+    // Lock-free UI-safe peak delay query for SpatialEngine::computePublishedAlgoLatency().
+    int publishedPeakDelaySamples() const noexcept {
+        return publishedPeakDelaySamples_.load(std::memory_order_acquire);
+    }
+
     // RT-safe state reset, block entry gate, and combined 2-stage dual-3OA processor (0-alloc, 0-lock!)
     void resetRtState() noexcept;
     bool prepareBlockRt(bool wantAdjustable, VirtualRoom room, RoomProfile profile,
@@ -276,6 +281,7 @@ private:
     std::atomic<bool> cancelRequested_{ false };
     std::atomic<bool> desiredIsNative_{ true };
     std::atomic<uint64_t> entryMinGen_{ 0 };
+    std::atomic<int> publishedPeakDelaySamples_{ 104 };
 
     // Lazy worker-only assets (0 bytes until first adjustable request; bases_[2]/[3] lazy until Cinema/Concert!)
     bool baseAssetsLoaded_ = false;

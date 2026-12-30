@@ -1504,6 +1504,23 @@ bool ConfigStore::loadFromPath(const std::wstring& path, AppConfig& cfg, bool pe
                 }
             }
         }
+        if (anySceneHpLoaded) {
+            for (auto& sh : cfg.sceneHeadphones) {
+                if (std::abs(sh.optStrength - 0.65f) <= 0.005f) {
+                    sh.optStrength = 1.00f;
+                    const bool shBound = !sh.selectedKey.empty() || sh.customMode;
+                    if (shBound && !sh.manualModified && sh.baseCount > 0) {
+                        const int n = std::clamp(sh.baseCount, 0, kMaxCustomPeqBands);
+                        sh.peqCount = n;
+                        for (int i = 0; i < n; ++i) {
+                            sh.peq[static_cast<size_t>(i)] = sh.baseBands[static_cast<size_t>(i)];
+                            sh.peq[static_cast<size_t>(i)].gainDb =
+                                std::clamp(sh.peq[static_cast<size_t>(i)].gainDb, -18.0f, 18.0f);
+                        }
+                    }
+                }
+            }
+        }
         migrated = true;
     }
 
@@ -1589,10 +1606,6 @@ bool ConfigStore::loadFromPath(const std::wstring& path, AppConfig& cfg, bool pe
         if (migrateOldCinemaDefault(cfg.greenScenes[gamIdx], true)) migrated = true;
     }
 
-    if (migrated && persistMigration) {
-        saveToPath(path, cfg);
-    }
-
     // Ensure every scene slot has at least the 10-band flat starter EQ (never opens an empty Pro-Q canvas!)
     auto ensureStarterTenBand = [](SceneProfile& s) noexcept {
         if (s.flavorPeqCount <= 0) {
@@ -1646,6 +1659,13 @@ bool ConfigStore::loadFromPath(const std::wstring& path, AppConfig& cfg, bool pe
     if (cfg.hpCalRecentKeys.empty() && !cfg.hpCalSelectedKey.empty()) {
         cfg.hpCalRecentKeys.push_back(cfg.hpCalSelectedKey);
     }
+
+    // Persist migrated config ONLY AFTER all scene/headphone/distance sanitizers have settled,
+    // and STRICTLY BEFORE reading live host HKCU launchAtLogin registry state!
+    if (migrated && persistMigration) {
+        saveToPath(path, cfg);
+    }
+
     cfg.launchAtLogin = isLaunchAtLoginEnabled();
     return true;
 }

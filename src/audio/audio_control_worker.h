@@ -171,6 +171,11 @@ private:
     std::wstring wPreferredPhysicalId_;
     std::wstring wActiveVirtualId_;
     std::wstring wActivePhysicalId_;
+    int wActiveVirtualCh_ = 0;   // Enumerated virtual sink channels when transport_.start() was called
+    int wActivePhysicalCh_ = 0;  // Enumerated physical output channels when transport_.start() was called
+    int wActivePhysicalSr_ = 0;  // Enumerated physical output sample rate when transport_.start() was called
+    bool wPropDebouncePending_ = false;
+    std::chrono::steady_clock::time_point wPropDebounceUntil_{};
     OutputTarget wOutputTarget_ = OutputTarget::Headphones;
     std::vector<std::wstring> wAutoRouteApps_;
     std::vector<std::wstring> wGameProfiles71_;

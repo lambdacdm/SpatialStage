@@ -25,6 +25,13 @@ namespace {
 
 constexpr int kInternalSampleRate = 48000;
 
+inline int normalizeCaptureChannels(int rawCh) noexcept {
+    if (rawCh >= 8) return 8;
+    if (rawCh == 6) return 6;
+    if (rawCh > 2)  return 8;
+    return 2;
+}
+
 // PKEY_AudioEngine_DeviceFormat ({f19f064d-082c-4e27-bc73-6882a1bb8e4c}, 0) — inline to avoid INITGUID/CMake link edits
 const PROPERTYKEY kPkeyAudioEngineDeviceFormat = {
     { 0xf19f064d, 0x082c, 0x4e27, { 0xbc, 0x73, 0x68, 0x82, 0xa1, 0xbb, 0x8e, 0x4c } }, 0
@@ -479,7 +486,7 @@ bool WasapiBridge::start(const std::wstring& virtualSinkId, const std::wstring& 
     int sinkCh = 2;
     int physCh = 2;
     for (const auto& ep : endpoints) {
-        if (ep.id == virtualSinkId) sinkCh = std::clamp(ep.channels, 2, 8);
+        if (ep.id == virtualSinkId) sinkCh = normalizeCaptureChannels(ep.channels);
         if (ep.id == physicalOutputId) {
             if (ep.isVirtualSink) {
                 setError("Refused to start: physical output cannot be a virtual audio device.");
@@ -708,8 +715,7 @@ void WasapiBridge::captureThreadMain() {
         int sinkSr = 48000;
         WAVEFORMATEX* mixFmt = nullptr;
         if (SUCCEEDED(capClient->GetMixFormat(&mixFmt)) && mixFmt) {
-            sinkCh = std::clamp<int>(mixFmt->nChannels, 2, 8);
-            if (sinkCh != 2 && sinkCh != 6 && sinkCh != 8) sinkCh = (sinkCh > 2) ? 8 : 2;
+            sinkCh = normalizeCaptureChannels(static_cast<int>(mixFmt->nChannels));
             sinkSr = static_cast<int>(mixFmt->nSamplesPerSec);
             CoTaskMemFree(mixFmt);
         }

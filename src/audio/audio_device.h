@@ -107,7 +107,7 @@ public:
 
     // Register IMMNotificationClient hot-plug callback (invoked on Windows notification thread).
     using DeviceEventCallback = std::function<void(const std::wstring& deviceId, int eventType)>;
-    // eventType: 0 = StateChanged/Removed, 1 = Added, 2 = DefaultChanged
+    // eventType: 0 = StateChanged/Removed, 1 = Added, 2 = DefaultChanged, 3 = Format/SpeakerPropertyChanged
     bool startHotplugMonitor(DeviceEventCallback cb);
     void stopHotplugMonitor();
 

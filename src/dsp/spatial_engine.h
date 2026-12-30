@@ -144,6 +144,16 @@ private:
     void applyUnifiedEq(float* const* chBufs, int numCh, const SpatialParams& p,
                         bool homeTheaterOut, bool spatialActiveForHpCal) noexcept;
     void applyFlavorEq(float* const* chBufs, int numCh, const SpatialParams& p) noexcept;
+    template <typename UpdateFn>
+    void runDualBankEq(EqBank eqPair[2], int& activeBank, float& wetMix, int& swapFade,
+                       bool& lastEffectiveOn, uint32_t& lastEpoch, uint32_t curEpoch,
+                       bool effectiveOn, float* const* chBufs, int eqCh, UpdateFn&& updateFn) noexcept;
+    void injectRadarAudition3OA(int audCh, float* const* shDst, bool clearBeforeAdd, float* radar16) noexcept;
+    void addRadarAuditionLfe(float* wetL, float* wetR, float* radar16) noexcept;
+    void mixBlockConstantStereoLowBass(float gRoom, float* wetL, float* wetR) const noexcept;
+    void publishBlockMetersAndLatency(float pkInL, float pkInR, float* const* outCh, int nOut,
+                                      int reportedLat, bool monoGuard, bool zeroEqPreampMeters,
+                                      bool zeroPersonalMeter, const float* radar16OrNull) noexcept;
     void applyUnifiedPostEqPreamp(float* const* chBufs, int numCh, const SpatialParams& p,
                                   bool homeTheaterOut, HearingTestRouteState htRoute,
                                   bool spatialActiveForHpCal) noexcept;
@@ -337,7 +347,7 @@ private:
 
     // Delay-matched dry ring buffer for clickless/echoless A/B Bypass crossfade
     static constexpr int kDryDelayMax = 16384;
-    static constexpr int kHtDryDelayMax = 4096;
+    static constexpr int kHtDryDelayMax = 16384;
     std::vector<float> dryRingL_;
     std::vector<float> dryRingR_;
     int dryRingWrite_ = 0;

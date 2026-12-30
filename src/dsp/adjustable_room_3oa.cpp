@@ -429,6 +429,7 @@ void AdjustableRoom3OADecoder::prepare(int sampleRate, const Obr3OAPool& obrPool
     sampleRate_ = clampedSr;
     obrRefAmbEnergy_ = std::max(obrRefAmbientEnergy, 1e-6f);
     obrDirectPeakDelay_ = obrPool.measuredDirectPeakDelay();
+    publishedPeakDelaySamples_.store(obrDirectPeakDelay_, std::memory_order_release);
     obrLowFreqDelay_ = obrPool.measuredLowFreqDelay();
     obrDirectLowFreqGain_ = obrPool.roomCal(RoomProfile::Direct).frontalLowFreqGain;
     obrDirectVocalGain_ = obrPool.roomCal(RoomProfile::Direct).frontalVocalGain;
@@ -946,6 +947,7 @@ void AdjustableRoom3OADecoder::buildAndPublishLocked(const BuildRequest& req) {
     slot.metrics.directLowFreqGain = obrDirectLowFreqGain_;
     slot.metrics.directVocalGain = obrDirectVocalGain_;
     slot.metrics.roomNumParts = nHeadParts + slot.tailNumParts * (kTailBlockSize / kBlockSize);
+    publishedPeakDelaySamples_.store(slot.metrics.peakDelaySamples, std::memory_order_release);
 
     slotGen_[static_cast<size_t>(slotIdx)] = req.gen;
 

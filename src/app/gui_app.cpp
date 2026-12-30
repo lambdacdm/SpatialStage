@@ -430,6 +430,7 @@ void SpatialStageApp::smokeForceGreenMode() noexcept {
     syncFlavorUiAfterSceneChange();
     syncHeadphoneUiAfterSceneChange();
     ++capsuleEpoch_;
+    syncPinnaRoomIfNeeded(config_.params.roomProfile);
     engine_.publishParams(config_.params);
 }
 
@@ -755,6 +756,7 @@ void SpatialStageApp::updateBlueGreenStateMachine() {
                 syncFlavorUiAfterSceneChange();
                 syncHeadphoneUiAfterSceneChange();
                 ++capsuleEpoch_;
+                syncPinnaRoomIfNeeded(config_.params.roomProfile);
                 engine_.publishParams(config_.params);
                 trayHotkey_.updateTrayTooltip(config_.params.spatialEnabled,
                                               AudioDeviceManager::utf8ToWide(ConfigStore::sceneDisplayName(activeSceneSlot())));

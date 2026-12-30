@@ -335,9 +335,23 @@ int SpatialEngine::computePublishedAlgoLatency(const SpatialParams& p) const noe
                        (p.workshopEnabled ||
                         (!assumedNative && p.engineMode == EngineMode::WideStage3OA));
     const bool useDisc = isHp && !p.workshopEnabled && !useC3 && (p.pinnaProfileId != 0);
+    bool useAdj = false;
+    if (isHp && !useC3 && !useDisc) {
+        if (p.workshopEnabled) {
+            VirtualRoom wsVr = VirtualRoom::ListeningRoom;
+            RoomProfile wsProf = RoomProfile::Ambient;
+            float wsDistM = 1.5f;
+            workshop_.desiredRoomSpec(wsVr, wsProf, wsDistM);
+            useAdj = !isNativeObrRoomPath(wsVr, wsProf, wsDistM);
+        } else {
+            useAdj = !isNativeObrRoomPath(p.virtualRoom, p.roomProfile, p.listeningDistanceM);
+        }
+    }
     const int obrPeak = isHp
         ? (useC3 ? customSofa3OA_.activeMetricsRt().peakDelaySamples
-                 : (useDisc ? discreteConvolver_.activeMetricsRt().peakDelaySamples : obrPool_.measuredDirectPeakDelay()))
+                 : (useDisc ? discreteConvolver_.activeMetricsRt().peakDelaySamples
+                            : (useAdj ? adjustableRoom_.publishedPeakDelaySamples()
+                                      : obrPool_.measuredDirectPeakDelay())))
         : 0;
     if (p.workshopEnabled) {
         return workshop_.currentLatencySamples(assumedNative) + obrPeak + limDelay;
@@ -641,15 +655,225 @@ void SpatialEngine::writeHtDryDelay(int numCh, int delaySamples) noexcept {
     htDryRingWrite_ = w;
 }
 
+namespace {
+
+inline int audRadarSectorForCh(int winCh) noexcept {
+    switch (winCh) {
+        case 0: return 3;   // FL (+30°)
+        case 1: return 29;  // FR (-30°)
+        case 2: return 0;   // C  (0°)
+        case 4: return 12;  // RL (+135°)
+        case 5: return 20;  // RR (-135°)
+        case 6: return 8;   // SL (+90°)
+        case 7: return 24;  // SR (-90°)
+        default: return 0;
+    }
+}
+
+inline float audAzDegForCh(int winCh) noexcept {
+    switch (winCh) {
+        case 0: return +30.0f;
+        case 1: return -30.0f;
+        case 2: return 0.0f;
+        case 4: return +135.0f;
+        case 5: return -135.0f;
+        case 6: return +90.0f;
+        case 7: return -90.0f;
+        default: return 0.0f;
+    }
+}
+
+}  // namespace
+
+template <typename UpdateFn>
+void SpatialEngine::runDualBankEq(EqBank eqPair[2], int& activeBank, float& wetMix, int& swapFade,
+                                  bool& lastEffectiveOn, uint32_t& lastEpoch, uint32_t curEpoch,
+                                  bool effectiveOn, float* const* chBufs, int eqCh,
+                                  UpdateFn&& updateFn) noexcept {
+    if (!effectiveOn && wetMix <= 0.0f) {
+        if (lastEffectiveOn || swapFade > 0) {
+            eqPair[0].reset();
+            eqPair[1].reset();
+            swapFade = 0;
+            lastEffectiveOn = false;
+        }
+        lastEpoch = curEpoch;
+        return;
+    }
+
+    if (effectiveOn && !lastEffectiveOn) {
+        const bool coldStart = (wetMix <= 1e-5f);
+        if (coldStart) eqPair[activeBank].reset();
+        updateFn(eqPair[activeBank], coldStart);
+        swapFade = 0;
+        lastEpoch = curEpoch;
+    } else if (effectiveOn && swapFade == 0 && curEpoch != lastEpoch) {
+        const int nextBank = 1 - activeBank;
+        eqPair[nextBank].reset();
+        updateFn(eqPair[nextBank], true);
+        swapFade = transitionFadeTotal_;
+        lastEpoch = curEpoch;
+    } else if (effectiveOn) {
+        const int dstIdx = (swapFade > 0) ? (1 - activeBank) : activeBank;
+        updateFn(eqPair[dstIdx], false);
+    } else {
+        swapFade = 0;
+    }
+    lastEffectiveOn = effectiveOn;
+
+    // Fast path: steady-state in-place processing directly on chBufs (0 memcpy round-trips!).
+    if (effectiveOn && swapFade == 0 && wetMix == 1.0f) {
+        bool aliased = false;
+        for (int a = 0; a < eqCh && !aliased; ++a) {
+            for (int b = a + 1; b < eqCh; ++b) {
+                if (chBufs[a] == chBufs[b]) { aliased = true; break; }
+            }
+        }
+        if (!aliased) {
+            eqPair[activeBank].process(chBufs, eqCh, kBlockSize);
+            return;
+        }
+    }
+
+    for (int c = 0; c < eqCh; ++c) {
+        std::memcpy(hpCalWork_[c].data(), chBufs[c], sizeof(float) * kBlockSize);
+    }
+
+    if (swapFade > 0) {
+        for (int c = 0; c < eqCh; ++c) {
+            std::memcpy(hpCalAlt_[c].data(), chBufs[c], sizeof(float) * kBlockSize);
+        }
+        const int nextBank = 1 - activeBank;
+        eqPair[activeBank].process(hpCalWorkPtrs_.data(), eqCh, kBlockSize);
+        eqPair[nextBank].process(hpCalAltPtrs_.data(), eqCh, kBlockSize);
+
+        const float invTotal = 1.0f / static_cast<float>(transitionFadeTotal_);
+        for (int i = 0; i < kBlockSize; ++i) {
+            const float t = (swapFade > 0)
+                ? (1.0f - static_cast<float>(swapFade) * invTotal)
+                : 1.0f;
+            if (swapFade > 0) --swapFade;
+            for (int c = 0; c < eqCh; ++c) {
+                hpCalWork_[c][i] = hpCalWork_[c][i] + t * (hpCalAlt_[c][i] - hpCalWork_[c][i]);
+            }
+        }
+        if (swapFade == 0) {
+            activeBank = nextBank;
+        }
+    } else {
+        eqPair[activeBank].process(hpCalWorkPtrs_.data(), eqCh, kBlockSize);
+    }
+
+    const float tgtMix = effectiveOn ? 1.0f : 0.0f;
+    if (wetMix == 1.0f && tgtMix == 1.0f) {
+        for (int c = 0; c < eqCh; ++c) {
+            std::memcpy(chBufs[c], hpCalWork_[c].data(), sizeof(float) * kBlockSize);
+        }
+    } else {
+        const float step = 1.0f / static_cast<float>(transitionFadeTotal_);
+        for (int i = 0; i < kBlockSize; ++i) {
+            if (wetMix < tgtMix) wetMix = std::min(tgtMix, wetMix + step);
+            else if (wetMix > tgtMix) wetMix = std::max(tgtMix, wetMix - step);
+            for (int c = 0; c < eqCh; ++c) {
+                chBufs[c][i] = chBufs[c][i] + wetMix * (hpCalWork_[c][i] - chBufs[c][i]);
+            }
+        }
+        if (!effectiveOn && wetMix <= 0.0f) {
+            eqPair[0].reset();
+            eqPair[1].reset();
+        }
+    }
+}
+
+void SpatialEngine::injectRadarAudition3OA(int audCh, float* const* shDst,
+                                           bool clearBeforeAdd, float* radar16) noexcept {
+    if (audCh < 0 || audCh >= 8 || audCh == 3) return;
+    double audSq = 0.0;
+    for (int i = 0; i < kBlockSize; ++i) audSq += static_cast<double>(audBuf_[i]) * audBuf_[i];
+    if (radar16) {
+        const int sec = audRadarSectorForCh(audCh);
+        radar16[sec] = std::max(radar16[sec], static_cast<float>(std::sqrt(audSq / kBlockSize)));
+    }
+    float shW[16] = {};
+    WideStage3OAUpmixer::computeHorizontalSH3(audAzDegForCh(audCh) * (3.1415926535f / 180.0f), shW);
+    if (clearBeforeAdd) {
+        for (int q = 0; q < 16; ++q) std::memset(shDst[q], 0, sizeof(float) * kBlockSize);
+    }
+    for (int q = 0; q < 16; ++q) {
+        const float w = shW[q];
+        for (int i = 0; i < kBlockSize; ++i) shDst[q][i] += audBuf_[i] * w;
+    }
+}
+
+void SpatialEngine::addRadarAuditionLfe(float* wetL, float* wetR, float* radar16) noexcept {
+    double audSq = 0.0;
+    for (int i = 0; i < kBlockSize; ++i) {
+        wetL[i] += audBuf_[i];
+        wetR[i] += audBuf_[i];
+        audSq += static_cast<double>(audBuf_[i]) * audBuf_[i];
+    }
+    if (radar16) {
+        radar16[0] = std::max(radar16[0], static_cast<float>(std::sqrt(audSq / kBlockSize)));
+    }
+}
+
+void SpatialEngine::mixBlockConstantStereoLowBass(float gRoom, float* wetL, float* wetR) const noexcept {
+    constexpr float kSqrt2 = 1.41421356237309504880f;
+    constexpr float kBassSideScale = 0.70f;
+    const float gMid  = kSqrt2 * gRoom;
+    const float gSide = kSqrt2 * kBassSideScale * gRoom;
+    for (int i = 0; i < kBlockSize; ++i) {
+        const float loL = loDelL_[i], loR = loDelR_[i];
+        const float m = 0.5f * (loL + loR);
+        const float s = 0.5f * (loL - loR);
+        wetL[i] += gMid * m + gSide * s;
+        wetR[i] += gMid * m - gSide * s;
+    }
+}
+
+void SpatialEngine::publishBlockMetersAndLatency(float pkInL, float pkInR, float* const* outCh, int nOut,
+                                                 int reportedLat, bool monoGuard,
+                                                 bool zeroEqPreampMeters, bool zeroPersonalMeter,
+                                                 const float* radar16OrNull) noexcept {
+    const float* oL = outCh[0];
+    const float* oR = (monoGuard && nOut < 2) ? outCh[0] : outCh[1];
+    float pkOutL = 0.0f, pkOutR = 0.0f;
+    double sqOut = 0.0;
+    for (int i = 0; i < kBlockSize; ++i) {
+        const float l = oL[i];
+        const float r = oR[i];
+        pkOutL = std::max(pkOutL, std::abs(l));
+        pkOutR = std::max(pkOutR, std::abs(r));
+        sqOut += 0.5 * (static_cast<double>(l) * l + static_cast<double>(r) * r);
+    }
+    outRmsAcc_ = 0.85f * outRmsAcc_ + 0.15f * static_cast<float>(sqOut / kBlockSize);
+    meters_.inPeakL.store(pkInL, std::memory_order_relaxed);
+    meters_.inPeakR.store(pkInR, std::memory_order_relaxed);
+    meters_.outPeakL.store(pkOutL, std::memory_order_relaxed);
+    meters_.outPeakR.store(pkOutR, std::memory_order_relaxed);
+    meters_.inRmsDb.store(10.0f * std::log10(std::max(inRmsAcc_, 1e-10f)), std::memory_order_relaxed);
+    meters_.outRmsDb.store(10.0f * std::log10(std::max(outRmsAcc_, 1e-10f)), std::memory_order_relaxed);
+    meters_.limiterGrDb.store(limiter_.lastGainReductionDb(), std::memory_order_relaxed);
+    meters_.feedbackTripped.store(limiter_.isFeedbackTripped() ? 1 : 0, std::memory_order_relaxed);
+    if (zeroEqPreampMeters) {
+        meters_.hpCalAutoPreampDb.store(0.0f, std::memory_order_relaxed);
+        meters_.flavorAutoPreampDb.store(0.0f, std::memory_order_relaxed);
+    }
+    if (zeroPersonalMeter) {
+        meters_.personalPreampDb.store(0.0f, std::memory_order_relaxed);
+    }
+    meters_.algoLatencySamples.store(reportedLat, std::memory_order_relaxed);
+    rtAlgoLatencySamples_.store(reportedLat, std::memory_order_relaxed);
+    rtLatencyValid_.store(true, std::memory_order_release);
+    for (int s = 0; s < kRadarSectors; ++s) {
+        meters_.radarSector[s].store(radar16OrNull ? radar16OrNull[s] : 0.0f, std::memory_order_relaxed);
+    }
+}
+
 void SpatialEngine::applyUnifiedEq(float* const* chBufs, int numCh,
                                    const SpatialParams& p, bool homeTheaterOut,
                                    bool spatialActiveForHpCal) noexcept {
     // Dedicated Unified Parametric EQ / Headphone Hardware Calibration EQ (dual-bank 10 ms clickless crossfade!)
-    //   - Bit-exact 0.000e+00 zero-cost bypass when OFF and hpCalWetMix_ == 0
-    //   - Zero transient overshoot on cold OFF -> ON (snapPreamp=true on incoming bank)
-    //   - Overlapping hpCalProfileEpoch guard: waits <= 10 ms if a swap fade is already in progress (zero pop!)
-    //   - Home Theater bypass & hpCalOnlyWhenSpatialOn ONLY apply when headphone-bound (`hpCalBypassInHomeTheater == true`),
-    //     so pure manual Pro-Q EQ works cleanly across 5.1/7.1 speakers AND stereo bypass without deadlocking!
     const int eqCh = std::clamp(numCh, 1, kMaxCh);
     const float hpUserPre = std::isfinite(p.hpCalUserPreampDb) ? p.hpCalUserPreampDb : 0.0f;
     const bool bypassForHt = homeTheaterOut && p.hpCalBypassInHomeTheater;
@@ -658,208 +882,29 @@ void SpatialEngine::applyUnifiedEq(float* const* chBufs, int numCh,
                                   (p.hpCalPeqCount > 0 || std::abs(hpUserPre) > 0.01f) &&
                                   !bypassForHt && !pausedForSpatial;
 
-    if (!effectiveHpCalOn && hpCalWetMix_ <= 0.0f) {
-        if (lastHpCalEffectiveOn_ || hpCalSwapFade_ > 0) {
-            hpCalEq_[0].reset();
-            hpCalEq_[1].reset();
-            hpCalSwapFade_ = 0;
-            lastHpCalEffectiveOn_ = false;
-        }
-        lastHpCalProfileEpoch_ = p.hpCalProfileEpoch;
-        return;
-    }
-
     // Pure LTI filtering ONLY (0.0 dB external preamp) — single unified post-EQ preamp runs in applyUnifiedPostEqPreamp!
-    if (effectiveHpCalOn && !lastHpCalEffectiveOn_) {
-        const bool coldStart = (hpCalWetMix_ <= 1e-5f);
-        if (coldStart) {
-            hpCalEq_[hpCalActiveBank_].reset();
-        }
-        hpCalEq_[hpCalActiveBank_].updateFromHpCalParams(p, true, /*snapPreamp=*/coldStart, true, 0.0f);
-        hpCalSwapFade_ = 0;
-        lastHpCalProfileEpoch_ = p.hpCalProfileEpoch;
-    } else if (effectiveHpCalOn && hpCalSwapFade_ == 0 && p.hpCalProfileEpoch != lastHpCalProfileEpoch_) {
-        // Discrete topology/headphone/target switch -> prepare alternate bank & 10 ms clickless crossfade!
-        // (If a fade is already running, hold epoch until it completes monotonically -> zero mid-fade jump!)
-        const int nextBank = 1 - hpCalActiveBank_;
-        hpCalEq_[nextBank].reset();
-        hpCalEq_[nextBank].updateFromHpCalParams(p, true, /*snapPreamp=*/true, true, 0.0f);
-        hpCalSwapFade_ = transitionFadeTotal_;
-        lastHpCalProfileEpoch_ = p.hpCalProfileEpoch;
-    } else if (effectiveHpCalOn) {
-        if (hpCalSwapFade_ > 0) {
-            const int nextBank = 1 - hpCalActiveBank_;
-            hpCalEq_[nextBank].updateFromHpCalParams(p, true, false, true, 0.0f);
-        } else {
-            hpCalEq_[hpCalActiveBank_].updateFromHpCalParams(p, true, false, true, 0.0f);
-        }
-    } else {
-        // ON -> OFF fade-out: keep active bank filtering at current coefficients while hpCalWetMix_ ramps -> 0
-        hpCalSwapFade_ = 0;
-    }
-    lastHpCalEffectiveOn_ = effectiveHpCalOn;
-
-    // Fast path: steady-state in-place processing directly on chBufs (0 memcpy round-trips!).
-    // Also skips cleanly on flat 0 dB EQ via EqBank::process early return.
-    if (effectiveHpCalOn && hpCalSwapFade_ == 0 && hpCalWetMix_ == 1.0f) {
-        bool aliased = false;
-        for (int a = 0; a < eqCh && !aliased; ++a) {
-            for (int b = a + 1; b < eqCh; ++b) {
-                if (chBufs[a] == chBufs[b]) { aliased = true; break; }
-            }
-        }
-        if (!aliased) {
-            hpCalEq_[hpCalActiveBank_].process(chBufs, eqCh, kBlockSize);
-            return;
-        }
-    }
-
-    for (int c = 0; c < eqCh; ++c) {
-        std::memcpy(hpCalWork_[c].data(), chBufs[c], sizeof(float) * kBlockSize);
-    }
-
-    if (hpCalSwapFade_ > 0) {
-        for (int c = 0; c < eqCh; ++c) {
-            std::memcpy(hpCalAlt_[c].data(), chBufs[c], sizeof(float) * kBlockSize);
-        }
-
-        const int nextBank = 1 - hpCalActiveBank_;
-        hpCalEq_[hpCalActiveBank_].process(hpCalWorkPtrs_.data(), eqCh, kBlockSize);
-        hpCalEq_[nextBank].process(hpCalAltPtrs_.data(), eqCh, kBlockSize);
-
-        const float invTotal = 1.0f / static_cast<float>(transitionFadeTotal_);
-        for (int i = 0; i < kBlockSize; ++i) {
-            const float t = (hpCalSwapFade_ > 0)
-                ? (1.0f - static_cast<float>(hpCalSwapFade_) * invTotal)
-                : 1.0f;
-            if (hpCalSwapFade_ > 0) --hpCalSwapFade_;
-            for (int c = 0; c < eqCh; ++c) {
-                hpCalWork_[c][i] = hpCalWork_[c][i] + t * (hpCalAlt_[c][i] - hpCalWork_[c][i]);
-            }
-        }
-        if (hpCalSwapFade_ == 0) {
-            hpCalActiveBank_ = nextBank;
-        }
-    } else {
-        hpCalEq_[hpCalActiveBank_].process(hpCalWorkPtrs_.data(), eqCh, kBlockSize);
-    }
-
-    const float tgtHpMix = effectiveHpCalOn ? 1.0f : 0.0f;
-    if (hpCalWetMix_ == 1.0f && tgtHpMix == 1.0f) {
-        for (int c = 0; c < eqCh; ++c) {
-            std::memcpy(chBufs[c], hpCalWork_[c].data(), sizeof(float) * kBlockSize);
-        }
-    } else {
-        const float step = 1.0f / static_cast<float>(transitionFadeTotal_);
-        for (int i = 0; i < kBlockSize; ++i) {
-            if (hpCalWetMix_ < tgtHpMix) hpCalWetMix_ = std::min(tgtHpMix, hpCalWetMix_ + step);
-            else if (hpCalWetMix_ > tgtHpMix) hpCalWetMix_ = std::max(tgtHpMix, hpCalWetMix_ - step);
-            for (int c = 0; c < eqCh; ++c) {
-                chBufs[c][i] = chBufs[c][i] + hpCalWetMix_ * (hpCalWork_[c][i] - chBufs[c][i]);
-            }
-        }
-        if (!effectiveHpCalOn && hpCalWetMix_ <= 0.0f) {
-            hpCalEq_[0].reset();
-            hpCalEq_[1].reset();
-        }
-    }
+    runDualBankEq(hpCalEq_, hpCalActiveBank_, hpCalWetMix_, hpCalSwapFade_,
+                  lastHpCalEffectiveOn_, lastHpCalProfileEpoch_, p.hpCalProfileEpoch,
+                  effectiveHpCalOn, chBufs, eqCh,
+                  [&](EqBank& bank, bool snapPreamp) noexcept {
+                      bank.updateFromHpCalParams(p, true, snapPreamp, true, 0.0f);
+                  });
 }
 
 void SpatialEngine::applyFlavorEq(float* const* chBufs, int numCh, const SpatialParams& p) noexcept {
     // Orthogonal Stage-B Scene Flavor / Manual Pro-Q EQ (dual-bank 10 ms clickless swap!).
-    // Works on BOTH Headphones and Home Theater speakers; reuses hpCalWork_/hpCalAlt_ sequentially (0 extra stack!).
     const int eqCh = std::clamp(numCh, 1, kMaxCh);
     const float userPre = std::isfinite(p.flavorUserPreampDb) ? p.flavorUserPreampDb : 0.0f;
     const bool effectiveOn = !p.eqMasterBypass && p.flavorEqEnabled &&
                              (p.flavorPeqCount > 0 || std::abs(userPre) > 0.01f);
 
-    if (!effectiveOn && flavorWetMix_ <= 0.0f) {
-        if (lastFlavorEffectiveOn_ || flavorSwapFade_ > 0) {
-            flavorEq_[0].reset();
-            flavorEq_[1].reset();
-            flavorSwapFade_ = 0;
-            lastFlavorEffectiveOn_ = false;
-        }
-        lastFlavorProfileEpoch_ = p.flavorProfileEpoch;
-        return;
-    }
-
     // Pure LTI filtering ONLY (0.0 dB external preamp) — single unified post-EQ preamp runs in applyUnifiedPostEqPreamp!
-    if (effectiveOn && !lastFlavorEffectiveOn_) {
-        const bool coldStart = (flavorWetMix_ <= 1e-5f);
-        if (coldStart) flavorEq_[flavorActiveBank_].reset();
-        flavorEq_[flavorActiveBank_].updateFromPeqSlots(
-            p.flavorPeq, p.flavorPeqCount, 1.0f, userPre, true, /*snapPreamp=*/coldStart, true, 0.0f);
-        flavorSwapFade_ = 0;
-        lastFlavorProfileEpoch_ = p.flavorProfileEpoch;
-    } else if (effectiveOn && flavorSwapFade_ == 0 && p.flavorProfileEpoch != lastFlavorProfileEpoch_) {
-        const int nextBank = 1 - flavorActiveBank_;
-        flavorEq_[nextBank].reset();
-        flavorEq_[nextBank].updateFromPeqSlots(
-            p.flavorPeq, p.flavorPeqCount, 1.0f, userPre, true, /*snapPreamp=*/true, true, 0.0f);
-        flavorSwapFade_ = transitionFadeTotal_;
-        lastFlavorProfileEpoch_ = p.flavorProfileEpoch;
-    } else if (effectiveOn) {
-        const int dstIdx = (flavorSwapFade_ > 0) ? (1 - flavorActiveBank_) : flavorActiveBank_;
-        flavorEq_[dstIdx].updateFromPeqSlots(
-            p.flavorPeq, p.flavorPeqCount, 1.0f, userPre, true, false, true, 0.0f);
-    } else {
-        flavorSwapFade_ = 0;
-    }
-    lastFlavorEffectiveOn_ = effectiveOn;
-
-    if (effectiveOn && flavorSwapFade_ == 0 && flavorWetMix_ == 1.0f) {
-        bool aliased = false;
-        for (int a = 0; a < eqCh && !aliased; ++a)
-            for (int b = a + 1; b < eqCh; ++b)
-                if (chBufs[a] == chBufs[b]) { aliased = true; break; }
-        if (!aliased) {
-            flavorEq_[flavorActiveBank_].process(chBufs, eqCh, kBlockSize);
-            return;
-        }
-    }
-
-    for (int c = 0; c < eqCh; ++c) {
-        std::memcpy(hpCalWork_[c].data(), chBufs[c], sizeof(float) * kBlockSize);
-    }
-    if (flavorSwapFade_ > 0) {
-        for (int c = 0; c < eqCh; ++c) {
-            std::memcpy(hpCalAlt_[c].data(), chBufs[c], sizeof(float) * kBlockSize);
-        }
-        const int nextBank = 1 - flavorActiveBank_;
-        flavorEq_[flavorActiveBank_].process(hpCalWorkPtrs_.data(), eqCh, kBlockSize);
-        flavorEq_[nextBank].process(hpCalAltPtrs_.data(), eqCh, kBlockSize);
-
-        const float invTotal = 1.0f / static_cast<float>(transitionFadeTotal_);
-        for (int i = 0; i < kBlockSize; ++i) {
-            const float t = (flavorSwapFade_ > 0) ? (1.0f - static_cast<float>(flavorSwapFade_) * invTotal) : 1.0f;
-            if (flavorSwapFade_ > 0) --flavorSwapFade_;
-            for (int c = 0; c < eqCh; ++c) {
-                hpCalWork_[c][i] = hpCalWork_[c][i] + t * (hpCalAlt_[c][i] - hpCalWork_[c][i]);
-            }
-        }
-        if (flavorSwapFade_ == 0) flavorActiveBank_ = nextBank;
-    } else {
-        flavorEq_[flavorActiveBank_].process(hpCalWorkPtrs_.data(), eqCh, kBlockSize);
-    }
-
-    const float tgtMix = effectiveOn ? 1.0f : 0.0f;
-    if (flavorWetMix_ == 1.0f && tgtMix == 1.0f) {
-        for (int c = 0; c < eqCh; ++c) std::memcpy(chBufs[c], hpCalWork_[c].data(), sizeof(float) * kBlockSize);
-    } else {
-        const float step = 1.0f / static_cast<float>(transitionFadeTotal_);
-        for (int i = 0; i < kBlockSize; ++i) {
-            if (flavorWetMix_ < tgtMix) flavorWetMix_ = std::min(tgtMix, flavorWetMix_ + step);
-            else if (flavorWetMix_ > tgtMix) flavorWetMix_ = std::max(tgtMix, flavorWetMix_ - step);
-            for (int c = 0; c < eqCh; ++c) {
-                chBufs[c][i] = chBufs[c][i] + flavorWetMix_ * (hpCalWork_[c][i] - chBufs[c][i]);
-            }
-        }
-        if (!effectiveOn && flavorWetMix_ <= 0.0f) {
-            flavorEq_[0].reset();
-            flavorEq_[1].reset();
-        }
-    }
+    runDualBankEq(flavorEq_, flavorActiveBank_, flavorWetMix_, flavorSwapFade_,
+                  lastFlavorEffectiveOn_, lastFlavorProfileEpoch_, p.flavorProfileEpoch,
+                  effectiveOn, chBufs, eqCh,
+                  [&](EqBank& bank, bool snapPreamp) noexcept {
+                      bank.updateFromPeqSlots(p.flavorPeq, p.flavorPeqCount, 1.0f, userPre, true, snapPreamp, true, 0.0f);
+                  });
 }
 
 void SpatialEngine::applyUnifiedPostEqPreamp(float* const* chBufs, int numCh, const SpatialParams& p,
@@ -1131,33 +1176,9 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
             }
         }
         limiter_.process(outCh, nOut, kBlockSize, true, rawInPeak_.data());
-        float pkOutL = 0.0f, pkOutR = 0.0f;
-        double sqOut = 0.0;
-        for (int i = 0; i < kBlockSize; ++i) {
-            const float l = outCh[0][i];
-            const float r = (nOut >= 2) ? outCh[1][i] : l;
-            pkOutL = std::max(pkOutL, std::abs(l));
-            pkOutR = std::max(pkOutR, std::abs(r));
-            sqOut += 0.5 * (static_cast<double>(l) * l + static_cast<double>(r) * r);
-        }
-        outRmsAcc_ = 0.85f * outRmsAcc_ + 0.15f * static_cast<float>(sqOut / kBlockSize);
-        meters_.inPeakL.store(pkInL, std::memory_order_relaxed);
-        meters_.inPeakR.store(pkInR, std::memory_order_relaxed);
-        meters_.outPeakL.store(pkOutL, std::memory_order_relaxed);
-        meters_.outPeakR.store(pkOutR, std::memory_order_relaxed);
-        meters_.inRmsDb.store(10.0f * std::log10(std::max(inRmsAcc_, 1e-10f)), std::memory_order_relaxed);
-        meters_.outRmsDb.store(10.0f * std::log10(std::max(outRmsAcc_, 1e-10f)), std::memory_order_relaxed);
-        meters_.limiterGrDb.store(limiter_.lastGainReductionDb(), std::memory_order_relaxed);
-        meters_.feedbackTripped.store(limiter_.isFeedbackTripped() ? 1 : 0, std::memory_order_relaxed);
-        meters_.hpCalAutoPreampDb.store(0.0f, std::memory_order_relaxed);
-        meters_.flavorAutoPreampDb.store(0.0f, std::memory_order_relaxed);
-        const int limLat = limiter_.latencySamples();
-        meters_.algoLatencySamples.store(limLat, std::memory_order_relaxed);
-        rtAlgoLatencySamples_.store(limLat, std::memory_order_relaxed);
-        rtLatencyValid_.store(true, std::memory_order_release);
-        for (int s = 0; s < kRadarSectors; ++s) {
-            meters_.radarSector[s].store(0.0f, std::memory_order_relaxed);
-        }
+        publishBlockMetersAndLatency(pkInL, pkInR, outCh, nOut, limiter_.latencySamples(),
+                                     /*monoGuard=*/true, /*zeroEqPreampMeters=*/true,
+                                     /*zeroPersonalMeter=*/false, /*radar16OrNull=*/nullptr);
         return;
     }
 
@@ -1302,31 +1323,6 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
         std::memcpy(preObrDryL_.data(), workIn_[0].data(), sizeof(float) * kBlockSize);
         std::memcpy(preObrDryR_.data(), workIn_[1].data(), sizeof(float) * kBlockSize);
     }
-
-    auto audRadarSector = [](int winCh) noexcept -> int {
-        switch (winCh) {
-            case 0: return 3;   // FL (+30°)
-            case 1: return 29;  // FR (-30°)
-            case 2: return 0;   // C  (0°)
-            case 4: return 12;  // RL (+135°)
-            case 5: return 20;  // RR (-135°)
-            case 6: return 8;   // SL (+90°)
-            case 7: return 24;  // SR (-90°)
-            default: return 0;
-        }
-    };
-    auto audAzDeg = [](int winCh) noexcept -> float {
-        switch (winCh) {
-            case 0: return +30.0f;
-            case 1: return -30.0f;
-            case 2: return 0.0f;
-            case 4: return +135.0f;
-            case 5: return -135.0f;
-            case 6: return +90.0f;
-            case 7: return -90.0f;
-            default: return 0.0f;
-        }
-    };
 
     const bool isDirectSleep = (spatialState_ == SpatialBypassState::DirectSleep);
 
@@ -1829,7 +1825,7 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
                 outCh[audCh][i] += audBuf_[i];
                 audSq += static_cast<double>(audBuf_[i]) * audBuf_[i];
             }
-            const int sec = audRadarSector(audCh);
+            const int sec = audRadarSectorForCh(audCh);
             radar16[sec] = std::max(radar16[sec], static_cast<float>(std::sqrt(audSq / kBlockSize)));
         }
 
@@ -1845,34 +1841,13 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
 
         // Hidden 2 ms True-Peak Safety Limiter across ALL 6/8 speaker channels!
         limiter_.process(outCh, nOut, kBlockSize, true, rawInPeak_.data());
-
-        float pkOutL = 0.0f, pkOutR = 0.0f;
-        double sqOut = 0.0;
-        for (int i = 0; i < kBlockSize; ++i) {
-            pkOutL = std::max(pkOutL, std::abs(outCh[0][i]));
-            pkOutR = std::max(pkOutR, std::abs(outCh[1][i]));
-            sqOut += 0.5 * (double(outCh[0][i]) * outCh[0][i] + double(outCh[1][i]) * outCh[1][i]);
-        }
-        outRmsAcc_ = 0.85f * outRmsAcc_ + 0.15f * static_cast<float>(sqOut / kBlockSize);
-        meters_.inPeakL.store(pkInL, std::memory_order_relaxed);
-        meters_.inPeakR.store(pkInR, std::memory_order_relaxed);
-        meters_.outPeakL.store(pkOutL, std::memory_order_relaxed);
-        meters_.outPeakR.store(pkOutR, std::memory_order_relaxed);
-        meters_.inRmsDb.store(10.0f * std::log10(std::max(inRmsAcc_, 1e-10f)), std::memory_order_relaxed);
-        meters_.outRmsDb.store(10.0f * std::log10(std::max(outRmsAcc_, 1e-10f)), std::memory_order_relaxed);
-        meters_.limiterGrDb.store(limiter_.lastGainReductionDb(), std::memory_order_relaxed);
-        meters_.personalPreampDb.store(0.0f, std::memory_order_relaxed);
-        meters_.feedbackTripped.store(limiter_.isFeedbackTripped() ? 1 : 0, std::memory_order_relaxed);
         const int htReportedLat =
             (spatialState_ == SpatialBypassState::DirectSleep || spatialState_ == SpatialBypassState::WarmingToActive)
                 ? limiter_.latencySamples()
                 : (spatialTotalDelay + limiter_.latencySamples());
-        meters_.algoLatencySamples.store(htReportedLat, std::memory_order_relaxed);
-        rtAlgoLatencySamples_.store(htReportedLat, std::memory_order_relaxed);
-        rtLatencyValid_.store(true, std::memory_order_release);
-        for (int s = 0; s < kRadarSectors; ++s) {
-            meters_.radarSector[s].store(radar16[s], std::memory_order_relaxed);
-        }
+        publishBlockMetersAndLatency(pkInL, pkInR, outCh, nOut, htReportedLat,
+                                     /*monoGuard=*/false, /*zeroEqPreampMeters=*/false,
+                                     /*zeroPersonalMeter=*/true, radar16);
         return;
     }
 
@@ -1900,6 +1875,7 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
         levelerSideL = preObrDryL_.data();
         levelerSideR = preObrDryR_.data();
     } else {
+    bool audConsumed = false;
     const CustomSofa3OAMetrics c3oaMetrics = useCustom3OA ? customSofa3OA_.activeMetricsRt() : CustomSofa3OAMetrics{};
     if (workshopActive) {
         // Independent Spatial Workshop 3D Programmable Stage (2.0 Play-A + 5.1/7.1 Play-A/B; strictly bypassed when OFF!)
@@ -1953,46 +1929,20 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
             const bool forceDir = (wsInfo.activeRoom == RoomProfile::Direct);
             bool wsHasDir = wsInfo.hasDirectSignal;
             if (audCh >= 0 && audCh < 8 && audCh != 3) {
-                double audSq = 0.0;
-                for (int i = 0; i < kBlockSize; ++i) audSq += static_cast<double>(audBuf_[i]) * audBuf_[i];
-                radar16[audRadarSector(audCh)] = std::max(radar16[audRadarSector(audCh)],
-                                                          static_cast<float>(std::sqrt(audSq / kBlockSize)));
-                float shW[16] = {};
-                WideStage3OAUpmixer::computeHorizontalSH3(audAzDeg(audCh) * (3.1415926535f / 180.0f), shW);
-                if (!wsHasDir) {
-                    for (int q = 0; q < 16; ++q) std::memset(shDir_[q].data(), 0, sizeof(float) * kBlockSize);
-                }
-                for (int q = 0; q < 16; ++q) {
-                    const float w = shW[q];
-                    for (int i = 0; i < kBlockSize; ++i) shDir_[q][i] += audBuf_[i] * w;
-                }
+                injectRadarAudition3OA(audCh, shDirPtrs_.data(), /*clearBeforeAdd=*/!wsHasDir, radar16);
                 wsHasDir = true;
+                audConsumed = true;
             }
             customSofa3OA_.processDual3OA(shAmbPtrs_.data(), shDirPtrs_.data(), wsHasDir,
                                           wetL_.data(), wetR_.data(), forceDir);
             dirtyCustom3OA_ = true;
             if (audCh == 3) {
-                double audSq = 0.0;
-                for (int i = 0; i < kBlockSize; ++i) {
-                    wetL_[i] += audBuf_[i];
-                    wetR_[i] += audBuf_[i];
-                    audSq += static_cast<double>(audBuf_[i]) * audBuf_[i];
-                }
-                radar16[0] = std::max(radar16[0], static_cast<float>(std::sqrt(audSq / kBlockSize)));
+                addRadarAuditionLfe(wetL_.data(), wetR_.data(), radar16);
+                audConsumed = true;
             }
             if (wsInfo.useBassBypass) {
-                constexpr float kSqrt2 = 1.41421356237309504880f;
-                constexpr float kBassSideScale = 0.70f;
                 const float gRoom = forceDir ? c3oaMetrics.directLowFreqGain : c3oaMetrics.frontalLowFreqGain;
-                const float gMid  = kSqrt2 * gRoom;
-                const float gSide = kSqrt2 * kBassSideScale * gRoom;
-                for (int i = 0; i < kBlockSize; ++i) {
-                    const float loL = loDelL_[i], loR = loDelR_[i];
-                    const float m = 0.5f * (loL + loR);
-                    const float s = 0.5f * (loL - loR);
-                    wetL_[i] += gMid * m + gSide * s;
-                    wetR_[i] += gMid * m - gSide * s;
-                }
+                mixBlockConstantStereoLowBass(gRoom, wetL_.data(), wetR_.data());
             }
             // Match Workshop room trim strictly to the actual active Custom3OA slot room (Red Team DSP-F8!)
             static constexpr float kWsRoomTrim[3] = { 0.00f, 0.02f, -2.08f };
@@ -2003,22 +1953,19 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
             trimDb += effTrimDb;
         } else if (useAdjustableRoom && wsInfo.activeRoom != RoomProfile::Direct) {
             // Workshop using first-principles two-stage 3OA CinemaHall / ConcertHall (already BS.1770-locked to OBR Ambient = 0.00 dB!)
+            if (audCh >= 0 && audCh < 8 && audCh != 3) {
+                injectRadarAudition3OA(audCh, shAmbPtrs_.data(), /*clearBeforeAdd=*/false, radar16);
+                audConsumed = true;
+            }
             adjustableRoom_.processDual3OA(shAmbPtrs_.data(), shDirPtrs_.data(), wsInfo.hasDirectSignal,
                                            wetL_.data(), wetR_.data());
             dirtyAdjustableRoom_ = true;
+            if (audCh == 3) {
+                addRadarAuditionLfe(wetL_.data(), wetR_.data(), radar16);
+                audConsumed = true;
+            }
             if (wsInfo.useBassBypass) {
-                constexpr float kSqrt2 = 1.41421356237309504880f;
-                constexpr float kBassSideScale = 0.70f;
-                const float gRoom = adjMetrics.frontalLowFreqGain;
-                const float gMid  = kSqrt2 * gRoom;
-                const float gSide = kSqrt2 * kBassSideScale * gRoom;
-                for (int i = 0; i < kBlockSize; ++i) {
-                    const float loL = loDelL_[i], loR = loDelR_[i];
-                    const float m = 0.5f * (loL + loR);
-                    const float s = 0.5f * (loL - loR);
-                    wetL_[i] += gMid * m + gSide * s;
-                    wetR_[i] += gMid * m - gSide * s;
-                }
+                mixBlockConstantStereoLowBass(adjMetrics.frontalLowFreqGain, wetL_.data(), wetR_.data());
             }
         } else {
             if (wsInfo.activeRoom != lastWorkshopRoom_) {
@@ -2051,18 +1998,8 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
             }
 
             if (wsInfo.useBassBypass) {
-                constexpr float kSqrt2 = 1.41421356237309504880f;
-                constexpr float kBassSideScale = 0.70f;
-                const float gRoom = obrPool_.roomCal(wsInfo.activeRoom).frontalLowFreqGain;
-                const float gMid  = kSqrt2 * gRoom;
-                const float gSide = kSqrt2 * kBassSideScale * gRoom;
-                for (int i = 0; i < kBlockSize; ++i) {
-                    const float loL = loDelL_[i], loR = loDelR_[i];
-                    const float m = 0.5f * (loL + loR);
-                    const float s = 0.5f * (loL - loR);
-                    wetL_[i] += gMid * m + gSide * s;
-                    wetR_[i] += gMid * m - gSide * s;
-                }
+                mixBlockConstantStereoLowBass(obrPool_.roomCal(wsInfo.activeRoom).frontalLowFreqGain,
+                                              wetL_.data(), wetR_.data());
             }
 
             const float wsTrimG = std::pow(10.0f, wsInfo.roomTrimDb / 20.0f);
@@ -2182,8 +2119,9 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
                 }
                 audSq += static_cast<double>(audBuf_[i]) * audBuf_[i];
             }
-            const int sec = audRadarSector(audCh);
+            const int sec = audRadarSectorForCh(audCh);
             radar16[sec] = std::max(radar16[sec], static_cast<float>(std::sqrt(audSq / kBlockSize)));
+            audConsumed = true;
         }
 
         // Internal Discrete71Convolver speaker order: 0:FL, 1:FR, 2:C, 3:RL, 4:RR, 5:SL, 6:SR
@@ -2201,17 +2139,7 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
             }
         }
         if (addStereoBass) {
-            constexpr float kSqrt2 = 1.41421356237309504880f;
-            constexpr float kBassSideScale = 0.70f;
-            const float gMid  = kSqrt2 * activeLfGain;
-            const float gSide = kSqrt2 * kBassSideScale * activeLfGain;
-            for (int i = 0; i < kBlockSize; ++i) {
-                const float loL = loDelL_[i], loR = loDelR_[i];
-                const float m = 0.5f * (loL + loR);
-                const float s = 0.5f * (loL - loR);
-                wetL_[i] += gMid * m + gSide * s;
-                wetR_[i] += gMid * m - gSide * s;
-            }
+            mixBlockConstantStereoLowBass(activeLfGain, wetL_.data(), wetR_.data());
         }
         // Built-in & imported slots are already BS.1770 loudness-matched to OBR KU100 -> add exact native/music baseline trim
         trimDb += detectedNativeSurround_ ? nativeRoomCalDb_[rIdx] : modeTrimDb_[static_cast<int>(EngineMode::WideStage71OBR)][rIdx];
@@ -2294,25 +2222,16 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
         obrPool_.encodeWindowsSurroundTo3OA(earyWin8Ptrs_.data(), nIn, detectedIs51_,
                                             shAmbPtrs_.data(), kBlockSize, p.nativeLfeDryBypass);
         if (useAdjustableRoom) {
-            if (audCh >= 0 && audCh < 8) {
-                double audSq = 0.0;
-                for (int i = 0; i < kBlockSize; ++i) audSq += static_cast<double>(audBuf_[i]) * audBuf_[i];
-                radar16[audRadarSector(audCh)] = std::max(radar16[audRadarSector(audCh)],
-                                                          static_cast<float>(std::sqrt(audSq / kBlockSize)));
-                if (audCh != 3) {
-                    float shW[16] = {};
-                    WideStage3OAUpmixer::computeHorizontalSH3(audAzDeg(audCh) * (3.1415926535f / 180.0f), shW);
-                    for (int q = 0; q < 16; ++q) {
-                        const float w = shW[q];
-                        for (int i = 0; i < kBlockSize; ++i) shAmb_[q][i] += audBuf_[i] * w;
-                    }
-                }
+            if (audCh >= 0 && audCh < 8 && audCh != 3) {
+                injectRadarAudition3OA(audCh, shAmbPtrs_.data(), /*clearBeforeAdd=*/false, radar16);
+                audConsumed = true;
             }
             adjustableRoom_.processDual3OA(shAmbPtrs_.data(), shDirPtrs_.data(), splitDirectCenter,
                                            wetL_.data(), wetR_.data());
             dirtyAdjustableRoom_ = true;
             if (audCh == 3) {
-                for (int i = 0; i < kBlockSize; ++i) { wetL_[i] += audBuf_[i]; wetR_[i] += audBuf_[i]; }
+                addRadarAuditionLfe(wetL_.data(), wetR_.data(), radar16);
+                audConsumed = true;
             }
         } else {
             obrPool_.decode3OA(p.roomProfile, shAmbPtrs_.data(), wetL_.data(), wetR_.data(), false);
@@ -2360,24 +2279,15 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
         obrPool_.encodeStereoTo3OA(workIn_[0].data(), workIn_[1].data(),
                                    shAmbPtrs_.data(), kBlockSize, false);
         if (useAdjustableRoom) {
-            if (audCh >= 0 && audCh < 8) {
-                double audSq = 0.0;
-                for (int i = 0; i < kBlockSize; ++i) audSq += static_cast<double>(audBuf_[i]) * audBuf_[i];
-                radar16[audRadarSector(audCh)] = std::max(radar16[audRadarSector(audCh)],
-                                                          static_cast<float>(std::sqrt(audSq / kBlockSize)));
-                if (audCh != 3) {
-                    float shW[16] = {};
-                    WideStage3OAUpmixer::computeHorizontalSH3(audAzDeg(audCh) * (3.1415926535f / 180.0f), shW);
-                    for (int q = 0; q < 16; ++q) {
-                        const float w = shW[q];
-                        for (int i = 0; i < kBlockSize; ++i) shAmb_[q][i] += audBuf_[i] * w;
-                    }
-                }
+            if (audCh >= 0 && audCh < 8 && audCh != 3) {
+                injectRadarAudition3OA(audCh, shAmbPtrs_.data(), /*clearBeforeAdd=*/false, radar16);
+                audConsumed = true;
             }
             adjustableRoom_.processDual3OA(shAmbPtrs_.data(), nullptr, false, wetL_.data(), wetR_.data());
             dirtyAdjustableRoom_ = true;
             if (audCh == 3) {
-                for (int i = 0; i < kBlockSize; ++i) { wetL_[i] += audBuf_[i]; wetR_[i] += audBuf_[i]; }
+                addRadarAuditionLfe(wetL_.data(), wetR_.data(), radar16);
+                audConsumed = true;
             }
         } else {
             obrPool_.decode3OA(p.roomProfile, shAmbPtrs_.data(), wetL_.data(), wetR_.data(), false);
@@ -2401,17 +2311,14 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
                                             shAmbPtrs_.data(), kBlockSize);
         if (useAdjustableRoom) {
             if (audCh >= 0 && audCh < 8 && audCh != 3) {
-                float shW[16] = {};
-                WideStage3OAUpmixer::computeHorizontalSH3(audAzDeg(audCh) * (3.1415926535f / 180.0f), shW);
-                for (int q = 0; q < 16; ++q) {
-                    const float w = shW[q];
-                    for (int i = 0; i < kBlockSize; ++i) shAmb_[q][i] += audBuf_[i] * w;
-                }
+                injectRadarAudition3OA(audCh, shAmbPtrs_.data(), /*clearBeforeAdd=*/false, radar16);
+                audConsumed = true;
             }
             adjustableRoom_.processDual3OA(shAmbPtrs_.data(), nullptr, false, wetL_.data(), wetR_.data());
             dirtyAdjustableRoom_ = true;
             if (audCh == 3) {
-                for (int i = 0; i < kBlockSize; ++i) { wetL_[i] += audBuf_[i]; wetR_[i] += audBuf_[i]; }
+                addRadarAuditionLfe(wetL_.data(), wetR_.data(), radar16);
+                audConsumed = true;
             }
         } else {
             obrPool_.decode3OA(p.roomProfile, shAmbPtrs_.data(), wetL_.data(), wetR_.data(), false);
@@ -2453,24 +2360,15 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
         obrPool_.encodeWindowsSurroundTo3OA(earyWin8Ptrs_.data(), 8, false,
                                             shAmbPtrs_.data(), kBlockSize);
         if (useAdjustableRoom) {
-            if (audCh >= 0 && audCh < 8) {
-                double audSq = 0.0;
-                for (int i = 0; i < kBlockSize; ++i) audSq += static_cast<double>(audBuf_[i]) * audBuf_[i];
-                radar16[audRadarSector(audCh)] = std::max(radar16[audRadarSector(audCh)],
-                                                          static_cast<float>(std::sqrt(audSq / kBlockSize)));
-                if (audCh != 3) {
-                    float shW[16] = {};
-                    WideStage3OAUpmixer::computeHorizontalSH3(audAzDeg(audCh) * (3.1415926535f / 180.0f), shW);
-                    for (int q = 0; q < 16; ++q) {
-                        const float w = shW[q];
-                        for (int i = 0; i < kBlockSize; ++i) shAmb_[q][i] += audBuf_[i] * w;
-                    }
-                }
+            if (audCh >= 0 && audCh < 8 && audCh != 3) {
+                injectRadarAudition3OA(audCh, shAmbPtrs_.data(), /*clearBeforeAdd=*/false, radar16);
+                audConsumed = true;
             }
             adjustableRoom_.processDual3OA(shAmbPtrs_.data(), nullptr, false, wetL_.data(), wetR_.data());
             dirtyAdjustableRoom_ = true;
             if (audCh == 3) {
-                for (int i = 0; i < kBlockSize; ++i) { wetL_[i] += audBuf_[i]; wetR_[i] += audBuf_[i]; }
+                addRadarAuditionLfe(wetL_.data(), wetR_.data(), radar16);
+                audConsumed = true;
             }
         } else {
             obrPool_.decode3OA(p.roomProfile, shAmbPtrs_.data(), wetL_.data(), wetR_.data(), false);
@@ -2554,54 +2452,29 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
             bool wantDir = (p.roomProfile == RoomProfile::Direct) ||
                            (p.vocalDirectMix > 1e-4f) || (p.diffuseAmbientSend < 0.999f);
             if (audCh >= 0 && audCh < 8 && audCh != 3) {
-                double audSq = 0.0;
-                for (int i = 0; i < kBlockSize; ++i) audSq += static_cast<double>(audBuf_[i]) * audBuf_[i];
-                radar16[audRadarSector(audCh)] = std::max(radar16[audRadarSector(audCh)],
-                                                          static_cast<float>(std::sqrt(audSq / kBlockSize)));
-                float shW[16] = {};
-                WideStage3OAUpmixer::computeHorizontalSH3(audAzDeg(audCh) * (3.1415926535f / 180.0f), shW);
-                if (!wantDir) {
-                    for (int q = 0; q < 16; ++q) std::memset(shDir_[q].data(), 0, sizeof(float) * kBlockSize);
-                }
-                for (int q = 0; q < 16; ++q) {
-                    const float w = shW[q];
-                    for (int i = 0; i < kBlockSize; ++i) shDir_[q][i] += audBuf_[i] * w;
-                }
+                injectRadarAudition3OA(audCh, shDirPtrs_.data(), /*clearBeforeAdd=*/!wantDir, radar16);
                 wantDir = true;
+                audConsumed = true;
             }
             customSofa3OA_.processDual3OA(shAmbPtrs_.data(), shDirPtrs_.data(), wantDir,
                                           wetL_.data(), wetR_.data(), /*forceDirectRoom=*/false);
             dirtyCustom3OA_ = true;
             if (audCh == 3) {
-                double audSq = 0.0;
-                for (int i = 0; i < kBlockSize; ++i) {
-                    wetL_[i] += audBuf_[i];
-                    wetR_[i] += audBuf_[i];
-                    audSq += static_cast<double>(audBuf_[i]) * audBuf_[i];
-                }
-                radar16[0] = std::max(radar16[0], static_cast<float>(std::sqrt(audSq / kBlockSize)));
+                addRadarAuditionLfe(wetL_.data(), wetR_.data(), radar16);
+                audConsumed = true;
             }
         } else if (useAdjustableRoom) {
             const bool wantDir = (p.vocalDirectMix > 1e-4f || p.diffuseAmbientSend < 0.999f);
-            if (audCh >= 0 && audCh < 8) {
-                double audSq = 0.0;
-                for (int i = 0; i < kBlockSize; ++i) audSq += static_cast<double>(audBuf_[i]) * audBuf_[i];
-                radar16[audRadarSector(audCh)] = std::max(radar16[audRadarSector(audCh)],
-                                                          static_cast<float>(std::sqrt(audSq / kBlockSize)));
-                if (audCh != 3) {
-                    float shW[16] = {};
-                    WideStage3OAUpmixer::computeHorizontalSH3(audAzDeg(audCh) * (3.1415926535f / 180.0f), shW);
-                    for (int q = 0; q < 16; ++q) {
-                        const float w = shW[q];
-                        for (int i = 0; i < kBlockSize; ++i) shAmb_[q][i] += audBuf_[i] * w;
-                    }
-                }
+            if (audCh >= 0 && audCh < 8 && audCh != 3) {
+                injectRadarAudition3OA(audCh, shAmbPtrs_.data(), /*clearBeforeAdd=*/false, radar16);
+                audConsumed = true;
             }
             adjustableRoom_.processDual3OA(shAmbPtrs_.data(), shDirPtrs_.data(), wantDir,
                                            wetL_.data(), wetR_.data());
             dirtyAdjustableRoom_ = true;
             if (audCh == 3) {
-                for (int i = 0; i < kBlockSize; ++i) { wetL_[i] += audBuf_[i]; wetR_[i] += audBuf_[i]; }
+                addRadarAuditionLfe(wetL_.data(), wetR_.data(), radar16);
+                audConsumed = true;
             }
             directDrainBlocks_ = 0;
         } else if (p.roomProfile == RoomProfile::Direct) {
@@ -2675,21 +2548,12 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
         trimDb += modeTrimDb_[static_cast<int>(EngineMode::WideStage3OA)][effRIdx];
     }
 
-    // Inject Radar Virtual Speaker Audition into OBR 3OA path (ONLY when native OBRDefault is active!)
-    if (!useDiscretePinna && !useCustom3OA && !useAdjustableRoom && audCh >= 0 && audCh < 8) {
-        double audSq = 0.0;
-        for (int i = 0; i < kBlockSize; ++i) audSq += static_cast<double>(audBuf_[i]) * audBuf_[i];
-        const int sec = audRadarSector(audCh);
-        radar16[sec] = std::max(radar16[sec], static_cast<float>(std::sqrt(audSq / kBlockSize)));
+    // Inject Radar Virtual Speaker Audition into OBR 3OA path whenever not already consumed by an active backend!
+    if (!audConsumed && audCh >= 0 && audCh < 8) {
         if (audCh == 3) {
-            for (int i = 0; i < kBlockSize; ++i) { wetL_[i] += audBuf_[i]; wetR_[i] += audBuf_[i]; }
+            addRadarAuditionLfe(wetL_.data(), wetR_.data(), radar16);
         } else {
-            float shW[16] = {};
-            WideStage3OAUpmixer::computeHorizontalSH3(audAzDeg(audCh) * (3.1415926535f / 180.0f), shW);
-            for (int q = 0; q < 16; ++q) {
-                const float w = shW[q];
-                for (int i = 0; i < kBlockSize; ++i) shDir_[q][i] = audBuf_[i] * w;
-            }
+            injectRadarAudition3OA(audCh, shDirPtrs_.data(), /*clearBeforeAdd=*/true, radar16);
             obrPool_.decode3OA(p.roomProfile, shDirPtrs_.data(), wetL_.data(), wetR_.data(), /*accumulate=*/true);
             dirtyObrMask_ |= static_cast<uint8_t>(1u << rIdx);
         }
@@ -2858,33 +2722,13 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
     limiter_.process(outCh, std::min(nOut, 2), kBlockSize, true, rawInPeak_.data());
 
     // 7. Update atomic UI meters
-    float pkOutL = 0.0f, pkOutR = 0.0f;
-    double sqOut = 0.0;
-    for (int i = 0; i < kBlockSize; ++i) {
-        pkOutL = std::max(pkOutL, std::abs(oL[i]));
-        pkOutR = std::max(pkOutR, std::abs(oR[i]));
-        sqOut += 0.5 * (static_cast<double>(oL[i]) * oL[i] + static_cast<double>(oR[i]) * oR[i]);
-    }
-    outRmsAcc_ = 0.85f * outRmsAcc_ + 0.15f * static_cast<float>(sqOut / kBlockSize);
-
-    meters_.inPeakL.store(pkInL, std::memory_order_relaxed);
-    meters_.inPeakR.store(pkInR, std::memory_order_relaxed);
-    meters_.outPeakL.store(pkOutL, std::memory_order_relaxed);
-    meters_.outPeakR.store(pkOutR, std::memory_order_relaxed);
-    meters_.inRmsDb.store(10.0f * std::log10(std::max(inRmsAcc_, 1e-10f)), std::memory_order_relaxed);
-    meters_.outRmsDb.store(10.0f * std::log10(std::max(outRmsAcc_, 1e-10f)), std::memory_order_relaxed);
-    meters_.limiterGrDb.store(limiter_.lastGainReductionDb(), std::memory_order_relaxed);
-    meters_.feedbackTripped.store(limiter_.isFeedbackTripped() ? 1 : 0, std::memory_order_relaxed);
     const int hpReportedLat =
         (spatialState_ == SpatialBypassState::DirectSleep || spatialState_ == SpatialBypassState::WarmingToActive)
             ? limiter_.latencySamples()
             : (spatialTotalDelay + limiter_.latencySamples());
-    meters_.algoLatencySamples.store(hpReportedLat, std::memory_order_relaxed);
-    rtAlgoLatencySamples_.store(hpReportedLat, std::memory_order_relaxed);
-    rtLatencyValid_.store(true, std::memory_order_release);
-    for (int s = 0; s < kRadarSectors; ++s) {
-        meters_.radarSector[s].store(radar16[s], std::memory_order_relaxed);
-    }
+    publishBlockMetersAndLatency(pkInL, pkInR, outCh, nOut, hpReportedLat,
+                                 /*monoGuard=*/true, /*zeroEqPreampMeters=*/false,
+                                 /*zeroPersonalMeter=*/false, radar16);
 }
 
 }  // namespace spatial

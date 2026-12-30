@@ -1890,6 +1890,53 @@ static void testConfigStoreV17AutoLoudnessAndMigration() {
 
     std::filesystem::remove(iniPath, ec);
 }
+
+static void testStep1ConfigMigrationSaveOrderRegression() {
+    std::printf("\n=== Test: Step 1 ConfigStore Migration Save Order (Persists Mirrored hp0..hp4 & Clean Empty HP) ===\n");
+    const std::filesystem::path tmpDir = std::filesystem::temp_directory_path();
+    const std::wstring iniPath = (tmpDir / L"spatialstage_test_step1_mig_order.ini").wstring();
+    std::error_code ec;
+    std::filesystem::remove(iniPath, ec);
+
+    // Legacy v11 config with a real headphone bound at top-level, NO hp0..hp4 blocks yet, and out-of-range distance
+    {
+        std::ofstream f(std::filesystem::path(iniPath), std::ios::trunc);
+        f << "dspTuningVersion=11\n";
+        f << "activeBlueScene=0\n";
+        f << "hpCalEqEnabled=1\n";
+        f << "hpCalSelectedKey=oratory1990/Sennheiser HD 650\n";
+        f << "hpCalDisplayName=Sennheiser HD 650\n";
+        f << "hpCalOptStrength=0.65\n";
+        f << "hpCalBaseCount=1\n";
+        f << "hpCalBaseBand0=1,0,100,4.0,1.41\n";
+        f << "hpCalPeqCount=1\n";
+        f << "hpCalBand0=1,0,100,2.6,1.41\n";
+    }
+
+    AppConfig mig{};
+    CHECK(ConfigStore::loadFromPath(iniPath, mig, /*persistMigration=*/true), "v11 migration load+persist succeeded");
+
+    // Re-read the persisted INI text directly and verify hp0..hp4 were persisted AFTER mirrorLiveHeadphoneToAllScenes!
+    std::string iniText;
+    {
+        std::ifstream f(std::filesystem::path(iniPath), std::ios::binary);
+        iniText.assign((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    }
+    const bool hasHp0Key = (iniText.find("hp0_selectedKey=oratory1990/Sennheiser HD 650") != std::string::npos);
+    const bool hasHp4Key = (iniText.find("hp4_selectedKey=oratory1990/Sennheiser HD 650") != std::string::npos);
+
+    AppConfig reloaded{};
+    CHECK(ConfigStore::loadFromPath(iniPath, reloaded, false), "Migrated INI re-read succeeded");
+    CHECK(hasHp0Key && hasHp4Key &&
+          reloaded.sceneHeadphones[0].selectedKey == "oratory1990/Sennheiser HD 650" &&
+          reloaded.sceneHeadphones[4].selectedKey == "oratory1990/Sennheiser HD 650" &&
+          std::abs(reloaded.sceneHeadphones[0].optStrength - 1.00f) < 1e-3f &&
+          reloaded.params.hpCalEqEnabled,
+          "Migration saveToPath persists mirrored hp0..hp4 & upgraded 1.00 strength cleanly (hp0=%d hp4=%d)",
+          hasHp0Key ? 1 : 0, hasHp4Key ? 1 : 0);
+
+    std::filesystem::remove(iniPath, ec);
+}
 #endif
 
 int main() {
@@ -1910,6 +1957,7 @@ int main() {
     testWave2AtomicConfigAndAudioControlWorker();
     testShutdownRecoveryAndRegistryHardening();
     testConfigStoreV17AutoLoudnessAndMigration();
+    testStep1ConfigMigrationSaveOrderRegression();
 #endif
 
     std::printf("\n============================================\n");

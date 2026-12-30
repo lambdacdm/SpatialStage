@@ -104,8 +104,14 @@ target_link_libraries(spatial_app_net PUBLIC spatial_app_core PRIVATE winhttp bc
 add_executable(wasapi_probe tools/wasapi_probe.cpp)
 target_link_libraries(wasapi_probe PRIVATE ole32 advapi32 runtimeobject avrt)
 
-# Phase 1 verification, calibration, and offline WAV ear-gate bench
-add_executable(dsp_tests tests/dsp_tests.cpp)
+# Phase 1 verification, calibration, and offline WAV ear-gate bench (sharded into 5 focused TUs + --filter)
+add_executable(dsp_tests
+    tests/dsp_tests_main.cpp
+    tests/dsp_tests_workshop.cpp
+    tests/dsp_tests_eq_hearing.cpp
+    tests/dsp_tests_pinna_rooms.cpp
+    tests/dsp_tests_bypass.cpp
+)
 target_link_libraries(dsp_tests PRIVATE spatial_app_core)
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/libmysofa/share/MIT_KEMAR_normal_pinna.sofa")
     target_compile_definitions(dsp_tests PRIVATE

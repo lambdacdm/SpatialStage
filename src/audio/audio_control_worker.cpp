@@ -394,9 +394,20 @@ void AudioControlWorker::controlWorkerMain() {
         bool handleDevices = false;
         bool handleSessions = false;
 
+        bool propDebounceDue = false;
         {
             std::unique_lock<std::mutex> lk(taskMu_);
-            taskCv_.wait_for(lk, std::chrono::milliseconds(150), [&]() {
+            auto waitDur = std::chrono::milliseconds(150);
+            if (wPropDebouncePending_) {
+                const auto nowW = std::chrono::steady_clock::now();
+                if (nowW >= wPropDebounceUntil_) {
+                    waitDur = std::chrono::milliseconds(0);
+                } else {
+                    const auto rem = std::chrono::duration_cast<std::chrono::milliseconds>(wPropDebounceUntil_ - nowW);
+                    waitDur = std::min(waitDur, rem + std::chrono::milliseconds(1));
+                }
+            }
+            taskCv_.wait_for(lk, waitDur, [&]() {
                 return controlStop_.load(std::memory_order_acquire) ||
                        !taskQueue_.empty() ||
                        inbox_->devicesDirty.load(std::memory_order_acquire) ||
@@ -411,6 +422,10 @@ void AudioControlWorker::controlWorkerMain() {
             } else {
                 handleDevices = inbox_->devicesDirty.exchange(false, std::memory_order_acq_rel);
                 handleSessions = inbox_->sessionsDirty.exchange(false, std::memory_order_acq_rel);
+                if (wPropDebouncePending_ && std::chrono::steady_clock::now() >= wPropDebounceUntil_) {
+                    propDebounceDue = true;
+                    wPropDebouncePending_ = false;
+                }
             }
         }
 
@@ -424,17 +439,39 @@ void AudioControlWorker::controlWorkerMain() {
                 std::lock_guard<std::mutex> lk(inbox_->mu);
                 devBatch.swap(inbox_->pendingDevEvents);
             }
-            bool needRefresh = devBatch.empty(); // e.g., power resume sets devicesDirty directly
+            bool needRefreshNow = devBatch.empty(); // e.g., power resume sets devicesDirty directly
+            bool relevantPropChanged = false;
             const auto now = std::chrono::steady_clock::now();
             for (const auto& ev : devBatch) {
                 if (ev.second == 2 && now < wSuppressSelfDefaultUntil_) continue;
                 if (ev.second == 2 && wGlobalModeRunning_ && ev.first == wActiveVirtualId_) continue;
-                needRefresh = true;
+                if (ev.second == 3) {
+                    // Property change (mmsys.cpl 2.0<->7.1 / SR / SysFx): only react to active/preferred devices,
+                    // coalesced over 200 ms so multi-key bursts trigger a single clean refresh!
+                    const bool relevant =
+                        (!wActiveVirtualId_.empty() && ev.first == wActiveVirtualId_) ||
+                        (!wActivePhysicalId_.empty() && ev.first == wActivePhysicalId_) ||
+                        (!wPreferredVirtualId_.empty() && ev.first == wPreferredVirtualId_) ||
+                        (!wPreferredPhysicalId_.empty() && ev.first == wPreferredPhysicalId_);
+                    if (relevant) {
+                        relevantPropChanged = true;
+                    }
+                    continue;
+                }
+                needRefreshNow = true;
                 break;
             }
-            if (needRefresh) {
+            if (needRefreshNow) {
+                wPropDebouncePending_ = false;
+                propDebounceDue = false;
                 workerRefreshEndpoints(true, false);
+            } else if (relevantPropChanged) {
+                wPropDebouncePending_ = true;
+                wPropDebounceUntil_ = now + std::chrono::milliseconds(200);
             }
+        }
+        if (propDebounceDue) {
+            workerRefreshEndpoints(true, false);
         }
         if (handleSessions) {
             std::vector<std::pair<uint32_t, std::wstring>> batch;
@@ -582,7 +619,25 @@ void AudioControlWorker::workerRefreshEndpoints(bool restartBridgeIfChanged, boo
     wProbingDevices_ = true;
     publishSnapshotFromWorker();
 
+    const auto prevEndpoints = wEndpoints_;
     wEndpoints_ = AudioDeviceManager::enumerateRenderEndpoints();
+
+    // Preserve cached loopback probe verification for unchanged (id, channels) when not forcing a full re-probe
+    // (prevents live mmsys.cpl / hot-plug refreshes from injecting a 440 Hz probe tone during playback!).
+    if (!probeAllVirtualSinks) {
+        for (auto& ep : wEndpoints_) {
+            if (!ep.isVirtualSink) continue;
+            for (const auto& oldEp : prevEndpoints) {
+                if (oldEp.id == ep.id && oldEp.channels == ep.channels &&
+                    oldEp.loopbackProbed && oldEp.loopbackVerified) {
+                    ep.loopbackProbed = true;
+                    ep.loopbackVerified = true;
+                    ep.loopbackIsPostVolume = oldEp.loopbackIsPostVolume;
+                    break;
+                }
+            }
+        }
+    }
 
     // Keep AppRouter's knownVirtualSinkIds_ synced after onboarding/VB-Cable install or device enable!
     std::vector<std::wstring> discoveredVirtualIds = AudioDeviceManager::enumerateAllVirtualSinkIds();
@@ -678,7 +733,20 @@ void AudioControlWorker::workerRefreshEndpoints(bool restartBridgeIfChanged, boo
 
     wPreflight_ = AudioDeviceManager::runPreflightAudit(wEndpoints_, nextVirt, nextPhys);
 
-    const bool changed = (nextVirt != wActiveVirtualId_) || (nextPhys != wActivePhysicalId_) || !transport_.isRunning();
+    const auto* nextVirtEp = findById(nextVirt);
+    const auto* nextPhysEp = findById(nextPhys);
+    const int nextVirtCh = nextVirtEp ? nextVirtEp->channels : 0;
+    const int nextPhysCh = nextPhysEp ? nextPhysEp->channels : 0;
+    const int nextPhysSr = nextPhysEp ? nextPhysEp->sampleRate : 0;
+
+    // Compare strictly against previously enumerated (id, channels, sampleRate) — NEVER telemetry fallbacks —
+    // so live 2.0 <-> 7.1 or DAC format changes cleanly rebuild spscRing_/bridge without infinite restart loops!
+    const bool formatChanged =
+        (wActiveVirtualCh_ != 0 && nextVirtCh != wActiveVirtualCh_) ||
+        (wActivePhysicalCh_ != 0 && nextPhysCh != wActivePhysicalCh_) ||
+        (wActivePhysicalSr_ != 0 && nextPhysSr != wActivePhysicalSr_);
+    const bool changed = (nextVirt != wActiveVirtualId_) || (nextPhys != wActivePhysicalId_) ||
+                         formatChanged || !transport_.isRunning();
     if (controlStop_.load(std::memory_order_acquire)) return;
     if (restartBridgeIfChanged && changed && !nextVirt.empty() && !nextPhys.empty()) {
         if (nextVirt != wActiveVirtualId_ && !wActiveVirtualId_.empty()) {
@@ -691,6 +759,9 @@ void AudioControlWorker::workerRefreshEndpoints(bool restartBridgeIfChanged, boo
         }
         wActiveVirtualId_ = nextVirt;
         wActivePhysicalId_ = nextPhys;
+        wActiveVirtualCh_ = nextVirtCh;
+        wActivePhysicalCh_ = nextPhysCh;
+        wActivePhysicalSr_ = nextPhysSr;
 
         if (!wGlobalModeRunning_ || wPreflight_.virtualSinkIsPostVolume) {
             AudioDeviceManager::ensureSinkUnityVolume(wActiveVirtualId_);

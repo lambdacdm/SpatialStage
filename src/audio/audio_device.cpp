@@ -713,7 +713,21 @@ public:
         }
         return S_OK;
     }
-    HRESULT STDMETHODCALLTYPE OnPropertyValueChanged(LPCWSTR, const PROPERTYKEY) override {
+    HRESULT STDMETHODCALLTYPE OnPropertyValueChanged(LPCWSTR pwstrDeviceId, const PROPERTYKEY key) override {
+        if (!cb_ || !pwstrDeviceId) return S_OK;
+        // Strictly whitelist audio format / speaker configuration / SysFx keys (never forward unfiltered spam!):
+        //  - PKEY_AudioEngine_DeviceFormat:       {f19f064d-082c-4e27-bc73-6882a1bb8e4c}, 0
+        //  - PKEY_AudioEndpoint_PhysicalSpeakers: {1da5d803-d492-4edd-8c23-e0c0ffee7f0e}, 3
+        //  - PKEY_AudioEndpoint_FullRangeSpeakers:{1da5d803-d492-4edd-8c23-e0c0ffee7f0e}, 6
+        //  - PKEY_AudioEndpoint_Disable_SysFx:    {1da5d803-d492-4edd-8c23-e0c0ffee7f0e}, 5
+        static const GUID kFmtGuid = { 0xf19f064d, 0x082c, 0x4e27, { 0xbc, 0x73, 0x68, 0x82, 0xa1, 0xbb, 0x8e, 0x4c } };
+        static const GUID kEpGuid  = { 0x1da5d803, 0xd492, 0x4edd, { 0x8c, 0x23, 0xe0, 0xc0, 0xff, 0xee, 0x7f, 0x0e } };
+        const bool isFormatKey =
+            (IsEqualGUID(key.fmtid, kFmtGuid) && key.pid == 0) ||
+            (IsEqualGUID(key.fmtid, kEpGuid) && (key.pid == 3 || key.pid == 5 || key.pid == 6));
+        if (isFormatKey) {
+            cb_(pwstrDeviceId, 3);
+        }
         return S_OK;
     }
 
