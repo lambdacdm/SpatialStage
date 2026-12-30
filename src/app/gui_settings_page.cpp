@@ -311,11 +311,6 @@ void SpatialStageApp::renderPageSettings(float width, float height) {
         drawGuideStep("1", "下载并安装免费 VB-Cable：前往官网安装（也可使用 Voicemeeter），装完无需常驻打开。");
         drawGuideStep("2", "安装后点击「刷新检测」即可开声；若玩原生 7.1 游戏，可在声音面板「配置」中选 7.1 环绕。");
 
-        ImGui::SetCursorPosX(leftPad);
-        ImGui::PushFont(fonts_.regular, compactSet ? typo::kCaptionTight : typo::kBody);
-        ImGui::TextDisabled("注：已原生支持 44.1–192 kHz 采样率自适应，推荐与物理声卡保持一致。");
-        ImGui::PopFont();
-
         ImGui::Dummy(ImVec2(0, compactSet ? dp(6) : dp(10)));
         ImGui::SetCursorPosX(leftPad);
         ImGui::PushFont(fonts_.regular, compactSet ? typo::kCaption : typo::kAction);

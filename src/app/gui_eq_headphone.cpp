@@ -804,8 +804,7 @@ void SpatialStageApp::renderEqualizerHeadphoneSubPage(float width, float height,
         ImGui::Text("优化强度");
         const int pct = static_cast<int>(std::lround(config_.hpCalOptStrength * 100.0f));
         char sBuf[24];
-        if (pct == 100) std::snprintf(sBuf, sizeof(sBuf), "100%% (推荐)");
-        else std::snprintf(sBuf, sizeof(sBuf), "%d%%", pct);
+        std::snprintf(sBuf, sizeof(sBuf), "%d%%", pct);
         ImGui::SameLine();
         ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, tightV ? typo::kCaption : typo::kAction);
         ImGui::SetCursorPosX(rw - ImGui::CalcTextSize(sBuf).x);
