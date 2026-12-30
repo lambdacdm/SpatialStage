@@ -233,7 +233,7 @@
     srStateText.textContent = "LOADING...";
     const entries = await Promise.all(
       MODES.map(async (m) => {
-        const res = await fetch(`audio/${trackId}_${m}.mp3`);
+        const res = await fetch(`audio/${trackId}_${m}.mp3?v=2`);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const buf = await ctx.decodeAudioData(await res.arrayBuffer());
         return [m, buf];
