@@ -133,30 +133,280 @@ inline WatermarkPlan computeWatermarkPlan(BridgeLatencyProfile profile,
 }
 
 // Computes the target Shared-mode WASAPI render buffer fill ceiling (frames).
-//  - Standard profile or non-low-period fallback: returns full `renderBufferFrames` (100% legacy behavior).
+//  - Standard profile: always returns full `renderBufferFrames` (100% legacy behavior).
 //  - LowLatency / ExclusiveLowLatency (when Shared fallback runs) with IAudioClient3 low-period active:
-//    Windows typically allocates `bufFrames ~= 2*minP + ~1.4 ms` (e.g. 738 frames for minP=336 on SMSL).
-//    Since EVENTCALLBACK wakes right after each `minP` pull and our DSP takes <0.3 ms, capping the prefill
-//    & refill ceiling to `minP + 1.33 ms` cuts real physical render buffering by ~1 full period
-//    while preserving >1.3 ms cushion against USB/engine framing jitter across 44.1..192 kHz.
+//    100% unchanged: `renP + 1.33 ms` iff saving > 0.67 ms (e.g., 336/738 -> 400 on SMSL @ 48 kHz).
+//  - LowLatency / ExclusiveLowLatency with legacy Shared fallback (`!usedLowPeriod`, e.g. Realtek HDA /
+//    USB Audio 1.0 / HDMI / non-IAudioClient3 DACs):
+//    Conservatively caps to `renP + 3.0 ms` (RAW + channel match) or `renP + max(4.5 ms, renP/2)` (APO /
+//    channel matrix), saving 7-9 ms on typical 10 ms / 22 ms Windows Shared buffers, while strictly
+//    refusing to cap when AUTOCONVERTPCM SRC is active (`usedAutoConvertSrc`), when period > 12 ms,
+//    when buffer > min(4*renP, 42.7 ms) (Bluetooth A2DP / HFP / RDP / Offload), or when savings <= 2 ms.
 inline int computeSharedRenderTargetPad(BridgeLatencyProfile profile,
                                         int renderPeriodFrames,
                                         int renderBufferFrames,
                                         bool usedLowPeriod,
-                                        int sampleRate = 48000) noexcept {
+                                        int sampleRate = 48000,
+                                        bool usedAutoConvertSrc = false,
+                                        bool rawStreamMode = true) noexcept {
     const int buf = std::max(renderBufferFrames, 64);
-    if (profile == BridgeLatencyProfile::Standard || !usedLowPeriod) {
+    if (profile == BridgeLatencyProfile::Standard) {
         return buf;
     }
     const int renP = std::clamp(renderPeriodFrames, 32, buf);
-    const int sharedSafetyMargin = scaleFramesFrom48k(64, sampleRate); // 1.33 ms
-    const int minSaveMargin = scaleFramesFrom48k(32, sampleRate);
-    const int capped = renP + sharedSafetyMargin;
-    if (capped + minSaveMargin < buf) {
-        return capped;
+
+    if (usedLowPeriod) {
+        const int sharedSafetyMargin = scaleFramesFrom48k(64, sampleRate); // 1.33 ms
+        const int minSaveMargin = scaleFramesFrom48k(32, sampleRate);
+        const int64_t capped = static_cast<int64_t>(renP) + sharedSafetyMargin;
+        if (capped + minSaveMargin < static_cast<int64_t>(buf)) {
+            return static_cast<int>(capped);
+        }
+        return buf;
+    }
+
+    if (usedAutoConvertSrc) {
+        return buf;
+    }
+    const int minValidRenP = scaleFramesFrom48k(64, sampleRate);   // 1.33 ms
+    const int maxValidRenP = scaleFramesFrom48k(576, sampleRate);  // 12.00 ms (admits 10-10.67 ms, rejects 15-20+ ms)
+    const int64_t maxValidBuf = std::min<int64_t>(
+        static_cast<int64_t>(renP) * 4,
+        static_cast<int64_t>(scaleFramesFrom48k(2048, sampleRate))); // <= 4x period & <= 42.67 ms
+    if (renP < minValidRenP || renP > maxValidRenP || renP >= buf || static_cast<int64_t>(buf) > maxValidBuf) {
+        return buf;
+    }
+
+    const int margin = rawStreamMode
+        ? scaleFramesFrom48k(144, sampleRate)                                     // 3.00 ms (RAW + ch match)
+        : std::max(scaleFramesFrom48k(216, sampleRate), renP / 2);                // 4.5-5.0 ms (APO / HDMI / ch matrix)
+    const int minSaveMargin = scaleFramesFrom48k(96, sampleRate);                 // 2.00 ms minimum worthwhile win
+    const int64_t capped = static_cast<int64_t>(renP) + margin;
+    if (capped + minSaveMargin < static_cast<int64_t>(buf)) {
+        return static_cast<int>(capped);
     }
     return buf;
 }
+
+// Per-callback output plan from SharedRenderPadGuard (pure header, 0 alloc, RT-safe).
+struct SharedRenderCallbackPlan {
+    int framesToWrite = 0;
+    int leadingSilenceFrames = 0;
+    int audioFrames = 0;
+    int fadeInFrames = 0;
+    int currentTargetPad = 0;
+    bool targetChanged = false;
+    bool escapedToFull = false;
+    bool vetoRingAutoBackoff = false;
+};
+
+// Self-healing Shared-mode render buffer ceiling controller (Red-Team hardened):
+//  - Preserves Standard profile 100% immutable and usedLowPeriod==true steady behavior intact.
+//  - On `!usedLowPeriod` fallback capping:
+//     * Recovers in 1-2 callbacks (10-40 ms) from lying BT/20 ms drivers via 2-strike startup escape
+//       or 3-in-64 steady burst escape straight to full `bufFrames`.
+//     * On `padding == 0` underrun/escape, caps live pull from `spscRing_` to `renP` and prepends
+//       `leadingSilenceFrames` (+ short linear fade-in), preventing `spscRing_` starvation,
+//       `KaiserDriftResampler` PI shock, `DeferredAutoBackoff` false ratchets, and `stageCap` overflow!
+//     * On `padding > 0` oversized drain, smoothly slews ceiling by +0.67 ms/cb ONLY when ring surplus
+//       permits (zero clicks, zero silence injection mid-audio).
+class SharedRenderPadGuard {
+public:
+    void prepare(BridgeLatencyProfile profile,
+                 int renderPeriodFrames,
+                 int renderBufferFrames,
+                 bool usedLowPeriod,
+                 int sampleRate = 48000,
+                 bool usedAutoConvertSrc = false,
+                 bool rawStreamMode = true) noexcept {
+        profile_ = profile;
+        usedLowPeriod_ = usedLowPeriod;
+        bufFrames_ = std::max(renderBufferFrames, 64);
+        renP_ = std::clamp(renderPeriodFrames, 32, bufFrames_);
+        sr_ = std::clamp(sampleRate, 22050, 192000);
+
+        targetPad_ = computeSharedRenderTargetPad(
+            profile_, renP_, bufFrames_, usedLowPeriod_, sr_, usedAutoConvertSrc, rawStreamMode);
+        initialTargetPad_ = targetPad_;
+        desiredTargetPad_ = targetPad_;
+        escapedToFull_ = (targetPad_ >= bufFrames_);
+
+        bumpStep_ = usedLowPeriod_
+            ? scaleFramesFrom48k(64, sr_)    // 1.33 ms (exact legacy low-period step)
+            : scaleFramesFrom48k(144, sr_);  // 3.00 ms (decisive fallback step)
+        proactiveStep_ = scaleFramesFrom48k(32, sr_); // 0.67 ms smooth slew
+        safetyMargin_ = usedLowPeriod_
+            ? scaleFramesFrom48k(64, sr_)
+            : (rawStreamMode ? scaleFramesFrom48k(144, sr_) : std::max(scaleFramesFrom48k(216, sr_), renP_ / 2));
+        drainTolerance_ = scaleFramesFrom48k(32, sr_); // 0.67 ms jitter immunity
+        snapMargin_ = usedLowPeriod_ ? scaleFramesFrom48k(32, sr_) : scaleFramesFrom48k(96, sr_);
+        fadeLen_ = scaleFramesFrom48k(32, sr_);
+
+        activeCallbacks_ = 0;
+        lastBumpCb_ = 0;
+        startupUnderruns_ = 0;
+        steadyBumps_ = 0;
+        burstStartCb_ = 0;
+        burstUnderruns_ = 0;
+        expectedPostFill_ = 0;
+        prefilled_ = false;
+        hasExpectedPostFill_ = false;
+    }
+
+    void onPrefill(int prefilledFrames) noexcept {
+        expectedPostFill_ = std::clamp(prefilledFrames, 0, bufFrames_);
+        prefilled_ = (expectedPostFill_ > 0);
+        hasExpectedPostFill_ = prefilled_;
+    }
+
+    void onTimeoutOrReset() noexcept {
+        hasExpectedPostFill_ = false;
+    }
+
+    SharedRenderCallbackPlan onCallback(int currentPadding,
+                                        int availableRingAndStageFrames = -1,
+                                        int minRingReserveFrames = 0) noexcept {
+        SharedRenderCallbackPlan plan{};
+        const int pad = std::clamp(currentPadding, 0, bufFrames_);
+
+        if (profile_ == BridgeLatencyProfile::Standard) {
+            const int toWrite = std::max(0, bufFrames_ - pad);
+            plan.framesToWrite = toWrite;
+            plan.audioFrames = toWrite;
+            plan.currentTargetPad = bufFrames_;
+            plan.escapedToFull = true;
+            return plan;
+        }
+
+        // Ignore spurious zero-drain wakeups without advancing callback/cooldown counters
+        if (pad >= targetPad_ && pad > 0) {
+            expectedPostFill_ = pad;
+            hasExpectedPostFill_ = true;
+            plan.currentTargetPad = targetPad_;
+            plan.escapedToFull = escapedToFull_;
+            return plan;
+        }
+
+        ++activeCallbacks_;
+        const int drained = (hasExpectedPostFill_ && expectedPostFill_ > pad) ? (expectedPostFill_ - pad) : 0;
+        const int prevTarget = targetPad_;
+
+        if (targetPad_ < bufFrames_ && prefilled_) {
+            if (pad == 0) {
+                // Track sliding burst window seamlessly across startup -> steady boundary
+                if (burstUnderruns_ == 0 || (activeCallbacks_ - burstStartCb_) > kChronicBurstWindowCbs) {
+                    burstStartCb_ = activeCallbacks_;
+                    burstUnderruns_ = 1;
+                } else {
+                    ++burstUnderruns_;
+                }
+
+                if (activeCallbacks_ <= kStartupCallbacks) {
+                    ++startupUnderruns_;
+                    if (startupUnderruns_ >= 2) {
+                        raiseTargetPad(bufFrames_);
+                    } else if (!usedLowPeriod_) {
+                        const int want = std::max(targetPad_ + bumpStep_, drained + safetyMargin_);
+                        raiseTargetPad(want);
+                        lastBumpCb_ = activeCallbacks_;
+                    }
+                } else {
+                    if (burstUnderruns_ >= kChronicBurstThreshold || steadyBumps_ >= kMaxSteadyBumpsBeforeEscape) {
+                        raiseTargetPad(bufFrames_);
+                    } else if (lastBumpCb_ == 0 || (activeCallbacks_ - lastBumpCb_) >= kSteadyBumpCooldownCbs) {
+                        const int want = std::max(targetPad_ + bumpStep_, drained + safetyMargin_);
+                        raiseTargetPad(want);
+                        ++steadyBumps_;
+                        lastBumpCb_ = activeCallbacks_;
+                    }
+                }
+            } else if (!usedLowPeriod_ && hasExpectedPostFill_) {
+                if (drained > renP_ + drainTolerance_) {
+                    const int desired = std::min(bufFrames_, drained + safetyMargin_);
+                    if (desired > desiredTargetPad_) desiredTargetPad_ = desired;
+                }
+                if (targetPad_ < desiredTargetPad_) {
+                    const int step = std::min(desiredTargetPad_ - targetPad_, proactiveStep_);
+                    const int nextNeed = std::max(0, targetPad_ - pad) + step;
+                    const bool ringHasSurplus = (availableRingAndStageFrames < 0) ||
+                        (availableRingAndStageFrames >= nextNeed + minRingReserveFrames);
+                    if (ringHasSurplus) {
+                        raiseTargetPad(targetPad_ + step);
+                    }
+                }
+            }
+        }
+
+        const int toWrite = std::max(0, targetPad_ - pad);
+        int leadSil = 0;
+        if (pad == 0 && toWrite > renP_ && (initialTargetPad_ < bufFrames_ || !prefilled_)) {
+            leadSil = toWrite - renP_;
+        }
+        const int audioF = toWrite - leadSil;
+
+        expectedPostFill_ = std::min(bufFrames_, pad + toWrite);
+        hasExpectedPostFill_ = true;
+        if (toWrite > 0) prefilled_ = true;
+
+        plan.framesToWrite = toWrite;
+        plan.leadingSilenceFrames = leadSil;
+        plan.audioFrames = audioF;
+        plan.fadeInFrames = (leadSil > 0) ? std::min(audioF, fadeLen_) : 0;
+        plan.currentTargetPad = targetPad_;
+        plan.targetChanged = (targetPad_ != prevTarget);
+        plan.escapedToFull = escapedToFull_;
+        plan.vetoRingAutoBackoff = plan.targetChanged || (leadSil > 0);
+        return plan;
+    }
+
+    int targetPad() const noexcept { return targetPad_; }
+    int initialTargetPad() const noexcept { return initialTargetPad_; }
+    bool escapedToFull() const noexcept { return escapedToFull_; }
+
+private:
+    static constexpr uint64_t kStartupCallbacks = 16;
+    static constexpr uint64_t kSteadyBumpCooldownCbs = 32;
+    static constexpr uint64_t kChronicBurstWindowCbs = 64;
+    static constexpr int kChronicBurstThreshold = 3;
+    static constexpr int kMaxSteadyBumpsBeforeEscape = 4;
+
+    void raiseTargetPad(int desired) noexcept {
+        int next = std::clamp(desired, targetPad_, bufFrames_);
+        if (next + snapMargin_ >= bufFrames_) {
+            next = bufFrames_;
+        }
+        targetPad_ = next;
+        if (desiredTargetPad_ < targetPad_) desiredTargetPad_ = targetPad_;
+        if (targetPad_ >= bufFrames_) escapedToFull_ = true;
+    }
+
+    BridgeLatencyProfile profile_ = BridgeLatencyProfile::Standard;
+    bool usedLowPeriod_ = false;
+    int bufFrames_ = 1056;
+    int renP_ = 480;
+    int sr_ = 48000;
+    int targetPad_ = 1056;
+    int initialTargetPad_ = 1056;
+    int desiredTargetPad_ = 1056;
+    bool escapedToFull_ = true;
+
+    int bumpStep_ = 64;
+    int proactiveStep_ = 32;
+    int safetyMargin_ = 64;
+    int drainTolerance_ = 32;
+    int snapMargin_ = 32;
+    int fadeLen_ = 32;
+
+    uint64_t activeCallbacks_ = 0;
+    uint64_t lastBumpCb_ = 0;
+    int startupUnderruns_ = 0;
+    int steadyBumps_ = 0;
+    uint64_t burstStartCb_ = 0;
+    int burstUnderruns_ = 0;
+    int expectedPostFill_ = 0;
+    bool prefilled_ = false;
+    bool hasExpectedPostFill_ = false;
+};
 
 // Honest Little's Law latency breakdown (never hides Exclusive 2x ping-pong or loopback packetization!).
 inline LatencyBreakdown computeLatencyBreakdown(int sampleRate,

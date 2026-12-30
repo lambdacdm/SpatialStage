@@ -875,10 +875,11 @@ static void testLowLatencyBridgeMatrixAndPhaseSlip() {
               lb128.totalE2ELatencyMs, lb144.totalE2ELatencyMs, lb240.totalE2ELatencyMs);
     }
 
-    // 6. Shared Render Buffer Watermark Cap (e.g. SMSL minP=336, bufFrames=738 -> capped 400 in LowLatency, full 738 in Standard)
+    // 6. Shared Render Buffer Watermark Cap (SMSL low-period 336/738 -> 400; fallback 336/738 -> 480 RAW / 738 SRC; Standard -> 738)
     {
         const int padStd = computeSharedRenderTargetPad(BridgeLatencyProfile::Standard, 336, 738, true);
         const int padNoLowP = computeSharedRenderTargetPad(BridgeLatencyProfile::LowLatency, 336, 738, false);
+        const int padNoLowPSrc = computeSharedRenderTargetPad(BridgeLatencyProfile::LowLatency, 336, 738, false, 48000, true);
         const int padLowSmsl = computeSharedRenderTargetPad(BridgeLatencyProfile::LowLatency, 336, 738, true);
         const int padExclFb = computeSharedRenderTargetPad(BridgeLatencyProfile::ExclusiveLowLatency, 336, 738, true);
         const int padLow128 = computeSharedRenderTargetPad(BridgeLatencyProfile::LowLatency, 128, 280, true);
@@ -890,7 +891,7 @@ static void testLowLatencyBridgeMatrixAndPhaseSlip() {
         const LatencyBreakdown lbLowSmslMusic = computeLatencyBreakdown(kSr, wpLow.baseTargetFrames, kBlk, 336, padLowSmsl, false, 1160, 480, true);
         const LatencyBreakdown lbLowSmsl71 = computeLatencyBreakdown(kSr, wpLow.baseTargetFrames, kBlk, 336, padLowSmsl, false, 200, 480, true);
 
-        CHECK(padStd == 738 && padNoLowP == 738 && padLowSmsl == 400 && padExclFb == 400 &&
+        CHECK(padStd == 738 && padNoLowP == 480 && padNoLowPSrc == 738 && padLowSmsl == 400 && padExclFb == 400 &&
               padLow128 == 192 && padTight == 480 &&
               std::abs(lbStdSmsl.renderBufferMs - 11.875f) < 0.02f &&
               std::abs(lbLowSmslMusic.renderBufferMs - 4.833f) < 0.02f &&
@@ -2076,12 +2077,222 @@ static void testStep2MultiSampleRateBridgeAndConfig() {
 }
 #endif
 
+static void testSharedFallbackRenderCapAndGuard() {
+    std::printf("\n=== Item 3: Non-Low-Period Shared Render Cap & Self-Healing Guard (All 6 SRs + Red-Team Soak) ===\n");
+
+    // 1. All 6 standard SRs: typical 10 ms / ~22 ms Shared HDA buffer -> exact -9.0 ms (RAW) / -7.0 ms (non-RAW) win & 0 jitter bumps
+    {
+        constexpr int kSrs[6] = { 44100, 48000, 88200, 96000, 176400, 192000 };
+        bool allOk = true;
+        for (int sr : kSrs) {
+            const int renP = scaleFramesFrom48k(480, sr);
+            const int buf  = scaleFramesFrom48k(1056, sr);
+            const int padStd = computeSharedRenderTargetPad(BridgeLatencyProfile::Standard, renP, buf, false, sr, false, true);
+            const int padRaw = computeSharedRenderTargetPad(BridgeLatencyProfile::LowLatency, renP, buf, false, sr, false, true);
+            const int padApo = computeSharedRenderTargetPad(BridgeLatencyProfile::LowLatency, renP, buf, false, sr, false, false);
+            const int padSrc = computeSharedRenderTargetPad(BridgeLatencyProfile::LowLatency, renP, buf, false, sr, true, true);
+
+            const LatencyBreakdown lbUncap = computeLatencyBreakdown(sr, 600, 256, renP, buf, false, 200, renP, true);
+            const LatencyBreakdown lbRaw   = computeLatencyBreakdown(sr, 600, 256, renP, padRaw, false, 200, renP, true);
+            const LatencyBreakdown lbApo   = computeLatencyBreakdown(sr, 600, 256, renP, padApo, false, 200, renP, true);
+            const float rawSavedMs = lbUncap.renderBufferMs - lbRaw.renderBufferMs;
+            const float apoSavedMs = lbUncap.renderBufferMs - lbApo.renderBufferMs;
+
+            SharedRenderPadGuard g;
+            g.prepare(BridgeLatencyProfile::LowLatency, renP, buf, false, sr, false, true);
+            g.onPrefill(g.targetPad());
+            bool steadyClean = (g.targetPad() == padRaw);
+            const int jitter = std::max(1, scaleFramesFrom48k(16, sr));
+            for (int cb = 0; cb < 1000; ++cb) {
+                const int d = renP + ((cb % 2 == 0) ? jitter : -jitter);
+                const int pad = std::max(1, g.targetPad() - d);
+                const auto pl = g.onCallback(pad);
+                if (pl.targetChanged || pl.leadingSilenceFrames != 0 || pl.framesToWrite != d) {
+                    steadyClean = false;
+                    break;
+                }
+            }
+            if (!(padStd == buf && padSrc == buf &&
+                  std::abs(rawSavedMs - 9.0f) < 0.15f &&
+                  std::abs(apoSavedMs - 7.0f) < 0.15f &&
+                  steadyClean)) {
+                allOk = false;
+                std::printf("  [DIAG] SR=%d rawSaved=%.2f apoSaved=%.2f steady=%d\n", sr, rawSavedMs, apoSavedMs, steadyClean ? 1 : 0);
+            }
+        }
+        CHECK(allOk, "All 6 SRs (44.1..192 kHz): exact -9.0 ms RAW / -7.0 ms non-RAW cap, SRC/Standard refuse, 1000-cb +-16f jitter clean");
+    }
+
+    // 2. Hostile Bluetooth / Offload / Huge-Buffer / High-Period / Overflow rejection
+    {
+        const int btHuge = computeSharedRenderTargetPad(BridgeLatencyProfile::LowLatency, 480, 4800, false, 48000, false, true);
+        const int bt43ms = computeSharedRenderTargetPad(BridgeLatencyProfile::LowLatency, 480, 2400, false, 48000, false, true);
+        const int bt20ms = computeSharedRenderTargetPad(BridgeLatencyProfile::LowLatency, 960, 2112, false, 48000, false, true);
+        const int hdmi30 = computeSharedRenderTargetPad(BridgeLatencyProfile::LowLatency, 480, 1440, false, 48000, false, false);
+        const int tight15 = computeSharedRenderTargetPad(BridgeLatencyProfile::LowLatency, 480, 720, false, 48000, false, true);
+        const int maxInt = computeSharedRenderTargetPad(BridgeLatencyProfile::LowLatency, 480, 2000000000, false, 48000, false, true);
+        CHECK(btHuge == 4800 && bt43ms == 2400 && bt20ms == 2112 && hdmi30 == 720 && tight15 == 720 && maxInt == 2000000000,
+              "Fallback safety gates: BT 4800/2400/20ms refused, 30ms HDMI capped 1440->%d (-15ms), tight 720 refused, int64 overflow safe",
+              hdmi30);
+    }
+
+    // 3. Lying Bluetooth AAC burst (480/1440 draining 960/cb): 2-callback escape with leadingSilenceFrames (no stageCap blowup!)
+    {
+        SharedRenderPadGuard g;
+        g.prepare(BridgeLatencyProfile::LowLatency, 480, 1440, false, 48000, false, true);
+        CHECK(g.targetPad() == 624, "Initial 480/1440 RAW cap = %d (expected 624)", g.targetPad());
+        g.onPrefill(624);
+
+        const auto cb1 = g.onCallback(0); // cb #1 underrun: jumps 624 -> 768, pulls only 480 live audio + 288 leading silence
+        const auto cb2 = g.onCallback(0); // cb #2 underrun: instant 2-strike escape straight to 1440!
+        const auto cb3 = g.onCallback(1440 - 960); // steady at full 1440 buffer (padding=480)
+        CHECK(cb1.targetChanged && cb1.currentTargetPad == 768 && cb1.audioFrames == 480 &&
+              cb1.leadingSilenceFrames == 288 && cb1.fadeInFrames == 32 && cb1.vetoRingAutoBackoff &&
+              cb2.targetChanged && cb2.escapedToFull && cb2.currentTargetPad == 1440 &&
+              cb2.framesToWrite == 1440 && cb2.audioFrames == 480 && cb2.leadingSilenceFrames == 960 &&
+              !cb3.targetChanged && cb3.framesToWrite == 960 && cb3.leadingSilenceFrames == 0,
+              "2-cb startup escape (480/1440): cb1(pad=%d aud=%d sil=%d) -> cb2(pad=%d esc=%d aud=%d sil=%d) -> cb3(w=%d)",
+              cb1.currentTargetPad, cb1.audioFrames, cb1.leadingSilenceFrames,
+              cb2.currentTargetPad, cb2.escapedToFull ? 1 : 0, cb2.audioFrames, cb2.leadingSilenceFrames, cb3.framesToWrite);
+    }
+
+    // 4. Proactive oversized-drain smooth slew (pad > 0, no silence injected, ring-surplus gated!)
+    {
+        SharedRenderPadGuard g;
+        g.prepare(BridgeLatencyProfile::LowLatency, 480, 1056, false, 48000, false, true);
+        g.onPrefill(624);
+
+        // Drain 560 frames (pad=64 > 0): desired = 560 + 144 = 704 -> slews +32/cb when ring has surplus, holds when tight!
+        const auto held = g.onCallback(64, 560, 300); // ring tight -> holds at 624 without starving ring!
+        const auto step1 = g.onCallback(64, 2000, 300); // ring has surplus -> slews 624 -> 656
+        const auto step2 = g.onCallback(656 - 480, 2000, 300); // continues slew 656 -> 688
+        const auto step3 = g.onCallback(688 - 480, 2000, 300); // finishes slew 688 -> 704
+        CHECK(!held.targetChanged && held.currentTargetPad == 624 && held.leadingSilenceFrames == 0 &&
+              step1.targetChanged && step1.currentTargetPad == 656 && step1.leadingSilenceFrames == 0 &&
+              step2.targetChanged && step2.currentTargetPad == 688 && step2.leadingSilenceFrames == 0 &&
+              step3.targetChanged && step3.currentTargetPad == 704 && step3.leadingSilenceFrames == 0,
+              "Proactive oversized-drain smooth slew: ring-gated hold=%d -> %d -> %d -> %d (0 silence injected)",
+              held.currentTargetPad, step1.currentTargetPad, step2.currentTargetPad, step3.currentTargetPad);
+    }
+
+    // 5. Spurious zero-drain wakeups, failed prefill, timeout reset, and Standard immutability
+    {
+        SharedRenderPadGuard g;
+        g.prepare(BridgeLatencyProfile::LowLatency, 480, 1056, false, 48000, false, true);
+        // Failed prefill: cb #1 at padding=0 must NOT falsely bump!
+        const auto noPre = g.onCallback(0);
+        // Spurious zero-drain wakeups at full targetPad must return 0 without incrementing counters
+        const auto spur = g.onCallback(624);
+        // Timeout reset must clear stale expectedPostFill so next callback doesn't synthesize fake drain
+        g.onTimeoutOrReset();
+        const auto postTo = g.onCallback(40);
+        CHECK(!noPre.targetChanged && noPre.currentTargetPad == 624 && noPre.leadingSilenceFrames == 144 &&
+              spur.framesToWrite == 0 && !spur.targetChanged &&
+              !postTo.targetChanged && postTo.currentTargetPad == 624,
+              "Edge immunity: failed-prefill=%d, spurious-wake=%d, post-timeout=%d (0 false bumps)",
+              noPre.currentTargetPad, spur.framesToWrite, postTo.currentTargetPad);
+
+        SharedRenderPadGuard gStd;
+        gStd.prepare(BridgeLatencyProfile::Standard, 480, 1056, false, 48000, false, true);
+        gStd.onPrefill(1056);
+        const auto s1 = gStd.onCallback(0);
+        CHECK(s1.framesToWrite == 1056 && s1.audioFrames == 1056 && s1.leadingSilenceFrames == 0 && !s1.targetChanged,
+              "Standard profile remains 100%% immutable on padding==0");
+    }
+
+    // 6. End-to-End Red-Team Soak: A/B twin proof that SharedRenderPadGuard escape (624 -> 1056) causes
+    //    LITERALLY 0.0 ppm PI disturbance, 0 spscRing underruns, and 0 false AutoBackoff on tight capP=128!
+    {
+        constexpr int kSr = 48000, kCapP = 128, kRenP = 480, kBuf = 1056, kBlk = 256;
+        const WatermarkPlan wp = computeWatermarkPlan(BridgeLatencyProfile::LowLatency, kCapP, kRenP, kBlk, true, kSr);
+
+        auto runTwin = [&](bool injectEscape, uint64_t& outRingUr, int& outAutoBo, bool& outEscaped,
+                           bool& outLocked, std::vector<double>& ppmTrace) {
+            MultiChannelSpscRing ring;
+            ring.prepare(8192, 2);
+            KaiserDriftResampler resamp;
+            resamp.prepare(kSr, 2, wp.baseTargetFrames, wp.minFloorFrames, wp.lockBiasFrames);
+            DriftTelemetry tel{};
+            DeferredAutoBackoff autoBo;
+            autoBo.reset(kSr);
+
+            SharedRenderPadGuard padGuard;
+            padGuard.prepare(BridgeLatencyProfile::LowLatency, kRenP, kBuf, false, kSr, false, true);
+            padGuard.onPrefill(padGuard.targetPad());
+
+            std::vector<float> capBuf(static_cast<size_t>(kCapP * 2), 0.1f);
+            int stageCount = 0;
+            std::array<float, kBlk> outL{}, outR{};
+            float* outPtrs[2] = { outL.data(), outR.data() };
+            double capAcc = 0.0;
+            int64_t nowUs = 1000000;
+            outEscaped = false;
+            ppmTrace.clear();
+
+            for (int cb = 1; cb <= 600; ++cb) {
+                capAcc += static_cast<double>(kRenP) * 1.00005;
+                while (capAcc >= static_cast<double>(kCapP)) {
+                    ring.pushInterleaved(capBuf.data(), kCapP, 2);
+                    capAcc -= static_cast<double>(kCapP);
+                }
+                nowUs += 10000;
+
+                const bool forceUnderrun = injectEscape && (cb == 301 || cb == 303 || cb == 305);
+                const int simPad = forceUnderrun ? 0 : std::max(0, padGuard.targetPad() - kRenP);
+                const auto pl = padGuard.onCallback(simPad, ring.availableRead() + stageCount,
+                                                    kBlk + KaiserDriftResampler::kTaps + 32);
+                if (pl.escapedToFull) outEscaped = true;
+
+                bool underrunHit = false;
+                int dspProcessed = 0;
+                while (stageCount < pl.audioFrames) {
+                    bool blkU = false;
+                    resamp.pullPlanar(ring, outPtrs, kBlk, &tel, &blkU, nullptr);
+                    if (blkU) underrunHit = true;
+                    stageCount += kBlk;
+                    dspProcessed += kBlk;
+                }
+                stageCount -= pl.audioFrames;
+
+                if (underrunHit && !pl.vetoRingAutoBackoff) {
+                    autoBo.onUnderrun(nowUs, nowUs - 2000, 0);
+                } else if (!underrunHit && resamp.state() == DriftFsmState::Locked && dspProcessed > 0) {
+                    autoBo.onLockedTick(static_cast<double>(dspProcessed) / static_cast<double>(kSr));
+                }
+                if (autoBo.hasPendingCheck()) {
+                    autoBo.evaluate(nowUs, nowUs - 2000, 0, false, 2.67, wp.baseTargetFrames, wp.standardTargetFrames);
+                }
+                if (cb >= 300) ppmTrace.push_back(resamp.currentPpm());
+            }
+            outRingUr = tel.underruns.load();
+            outAutoBo = autoBo.backoffFrames();
+            outLocked = (resamp.state() == DriftFsmState::Locked);
+        };
+
+        uint64_t urBase = 0, urEsc = 0;
+        int boBase = 0, boEsc = 0;
+        bool escBase = false, escRun = false, lkBase = false, lkEsc = false;
+        std::vector<double> traceBase, traceEsc;
+        runTwin(false, urBase, boBase, escBase, lkBase, traceBase);
+        runTwin(true, urEsc, boEsc, escRun, lkEsc, traceEsc);
+
+        double maxTwinPpmDiff = 0.0;
+        for (size_t i = 0; i < traceBase.size() && i < traceEsc.size(); ++i) {
+            maxTwinPpmDiff = std::max(maxTwinPpmDiff, std::abs(traceEsc[i] - traceBase[i]));
+        }
+        CHECK(!escBase && escRun && urEsc == 0 && boEsc == 0 && lkEsc && maxTwinPpmDiff < 1e-9,
+              "Escape-hatch A/B twin soak (capP=128, 624->1056): escaped=%d ringUR=%llu autoBo=%d locked=%d maxPiKick=%.3e ppm (==0)",
+              escRun ? 1 : 0, static_cast<unsigned long long>(urEsc), boEsc, lkEsc ? 1 : 0, maxTwinPpmDiff);
+    }
+}
+
 int main() {
     testDriftResamplerSoak(+200.0);
     testDriftResamplerSoak(-200.0);
     testSessionIdAndVoiceFilter();
     testLowLatencyBridgeMatrixAndPhaseSlip();
     testDeferredAutoBackoffAndPcmPacker();
+    testSharedFallbackRenderCapAndGuard();
     testGamePresetResolverStateMachine();
 #ifndef SPATIAL_AUDIO_BRIDGE_STANDALONE_TEST
     testHomeTheater71Channels();
