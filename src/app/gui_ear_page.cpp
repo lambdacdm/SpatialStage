@@ -985,11 +985,6 @@ void SpatialStageApp::renderEarCalibrationSubPage(float width, float height, flo
         const float gap3 = dp(6.0f);
         const float col3W = std::floor((rw - gap3 * 2.0f) / 3.0f);
         static constexpr const char* kBuiltin3Lbls[3] = { "MIT KEMAR", "SADIE H20", "SADIE D2" };
-        static constexpr const char* kBuiltin3Tips[3] = {
-            "MIT 实测标准耳廓 · 锐利前后定位 · 支持全景声与物理大厅",
-            "约克大学真人实测耳廓 · 自然开阔外化 · 支持全景声与物理大厅",
-            "约克大学头躯实测模型 · 强侧向对比与宏阔纵深 · 支持全景声与物理大厅"
-        };
         for (int i = 0; i < 3; ++i) {
             const int pidInt = i + 1;
             const auto pid = static_cast<PinnaProfileId>(pidInt);
@@ -999,9 +994,6 @@ void SpatialStageApp::renderEarCalibrationSubPage(float width, float height, flo
             std::snprintf(btnId, sizeof(btnId), "%s##pinna_%d", kBuiltin3Lbls[i], pidInt);
             if (DolbyOutlineButton(btnId, ImVec2(bw, rowBtnH), dpiScale_, curPinna == pidInt)) {
                 applyPinnaSelection(pid, true, true);
-            }
-            if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-                DolbyTooltip(kBuiltin3Tips[i], dpiScale_, 360.0f);
             }
         }
         cy += rowBtnH + (compact ? dp(7.0f) : dp(10.0f));
