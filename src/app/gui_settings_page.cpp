@@ -308,8 +308,8 @@ void SpatialStageApp::renderPageSettings(float width, float height) {
             ImGui::Dummy(ImVec2(0, compactSet ? dp(5) : dp(10)));
         };
 
-        drawGuideStep("1", "下载并安装免费 VB-Cable：前往官网安装（也可使用 Voicemeeter），装完无需常驻打开。");
-        drawGuideStep("2", "安装后点击「刷新检测」即可开声；若玩原生 7.1 游戏，可在声音面板「配置」中选 7.1 环绕。");
+        drawGuideStep("1", "下载并安装免费 VB-Cable（或 Voicemeeter），装完自动识别，无需常驻打开。");
+        drawGuideStep("2", "玩原生 7.1 游戏时，打开下方声音面板，右键虚拟声卡 →「配置扬声器」选 7.1 环绕。");
 
         ImGui::Dummy(ImVec2(0, compactSet ? dp(6) : dp(10)));
         ImGui::SetCursorPosX(leftPad);

@@ -768,8 +768,8 @@ void SpatialStageApp::renderSoundstageOnboardingCard(ImDrawList* rdl, float colP
         ImGui::Dummy(ImVec2(0, dp(12)));
     };
 
-    drawOnboardStep("1", "下载并安装免费 VB-Cable：前往官网安装（也可使用 Voicemeeter），装完无需常驻打开。");
-    drawOnboardStep("2", "安装后点击「刷新检测」即可开声；若玩原生 7.1 游戏，可在声音面板「配置」中选 7.1 环绕。");
+    drawOnboardStep("1", "下载并安装免费 VB-Cable（或 Voicemeeter），装完无需常驻打开。");
+    drawOnboardStep("2", "装完点下方「刷新检测」即可使用；玩原生 7.1 游戏可在声音面板右键虚拟声卡 →「配置扬声器」选 7.1 环绕。");
     ImGui::PopFont();
 
     ImGui::Dummy(ImVec2(0, dp(8)));
