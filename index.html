@@ -1,0 +1,367 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SpatialStage — Windows 开源空间环绕声</title>
+  <meta name="description" content="免费开源的 Windows 耳机空间环绕声软件。人声稳在前方、不发糊没水声，自带空间创意工坊、8,849 款耳机校准、左右耳测听与影院/音乐厅房间。" />
+  <meta property="og:title" content="SpatialStage — Windows 开源空间环绕声" />
+  <meta property="og:description" content="戴上普通耳机，在线切着对比原声、传统 7.1、SpatialStage 全景、影院大厅和创意工坊。" />
+  <meta property="og:image" content="img/ui_soundstage.webp" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2314161A'/%3E%3Ccircle cx='16' cy='16' r='10.5' fill='none' stroke='%2336D1FF' stroke-width='2.2' stroke-dasharray='48 18' stroke-linecap='round' transform='rotate(-142 16 16)'/%3E%3Ccircle cx='16' cy='16' r='3.5' fill='%23F6F5F1'/%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=IBM+Plex+Mono:wght@400;500&family=Noto+Sans+SC:wght@400;500;600;700&family=Noto+Serif+SC:wght@600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap header-bar">
+      <a class="wordmark" href="#top">
+        <svg width="19" height="19" viewBox="0 0 32 32" aria-hidden="true">
+          <circle cx="16" cy="16" r="11.5" fill="none" stroke="currentColor" stroke-width="2.6" stroke-dasharray="52 20" stroke-linecap="round" transform="rotate(-142 16 16)" />
+          <circle cx="16" cy="16" r="3.8" fill="currentColor" />
+        </svg>
+        <span>SpatialStage</span>
+      </a>
+
+      <nav class="nav-links" aria-label="Main">
+        <a href="#listen" data-i18n="nav_listen">在线试听</a>
+        <a href="#workshop" data-i18n="nav_workshop">创意工坊</a>
+        <a href="#details" data-i18n="nav_details">功能</a>
+        <a href="#benchmarks" data-i18n="nav_bench">实测与论文</a>
+      </nav>
+
+      <div class="header-right">
+        <button id="langToggle" class="text-btn mono" type="button">EN</button>
+        <a class="text-btn gh-link" href="https://github.com/lambdacdm/SpatialStage" target="_blank" rel="noopener">GitHub</a>
+        <a class="ink-btn sm" href="https://github.com/lambdacdm/SpatialStage/releases/latest" target="_blank" rel="noopener" data-i18n="btn_dl_short">下载 v1.8</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- HERO: Editorial warm paper, dark native UI floats like a framed instrument -->
+    <section class="hero">
+      <div class="wrap">
+        <div class="hero-text">
+          <h1 data-i18n="hero_h1">给 Windows 的开源空间环绕声</h1>
+          <p class="hero-sub" data-i18n="hero_sub">
+            戴上耳机，便可实时感受顶尖的环绕空间音频，让声音走出头中。内置创意工坊，只需自然语言，随时随地将声音修改到你想要的样子。还自带 8,849 款耳机校准与影院/音乐厅房间，MIT 开源，免费，解压直接用。
+          </p>
+          <div class="hero-actions">
+            <a class="ink-btn lg" href="https://github.com/lambdacdm/SpatialStage/releases/latest" target="_blank" rel="noopener" data-i18n="hero_dl">
+              下载 Windows 版（v1.8.0）
+            </a>
+            <a class="paper-btn lg" href="#listen" data-i18n="hero_ab">
+              戴上耳机，先听对比 ↓
+            </a>
+          </div>
+          <p class="hero-facts mono" data-i18n="hero_facts">
+            Windows 10/11 · 约 11.4 MB · 单核 ~2% CPU · 44.1–192 kHz · MIT 开源 · 支持 5.1/7.1 音箱
+          </p>
+        </div>
+
+        <figure class="hero-shot">
+          <img src="img/ui_soundstage.webp" alt="SpatialStage 主界面：135° 空间声场与虚拟房间控制" width="1320" height="840" />
+        </figure>
+      </div>
+    </section>
+
+    <!-- A/B LISTENING DECK: Tactile dark anodized studio deck resting on warm paper -->
+    <section id="listen" class="block">
+      <div class="wrap">
+        <div class="block-intro">
+          <h2 data-i18n="ab_h2">戴上耳机，切着听听</h2>
+          <p data-i18n="ab_p">
+            下面 3 段都是软件引擎实录的，响度统一拉平到 -15.5 LUFS（防止“声音大=更好听”的错觉）。播放时直接点下面 5 个档位，或者按键盘 1–5 切着对比。
+          </p>
+        </div>
+
+        <div class="deck" role="region" aria-label="Seamless A/B Audio Player">
+          <div class="deck-bar">
+            <div class="deck-tracks" role="tablist">
+              <button class="deck-tab is-active" data-track="t1_vocal" role="tab" aria-selected="true" data-i18n="tr1">流行女声 · Never Again</button>
+              <button class="deck-tab" data-track="t2_orchestra" role="tab" aria-selected="false" data-i18n="tr2">电影管弦 · Ride The Wind</button>
+              <button class="deck-tab" data-track="t3_synth" role="tab" aria-selected="false" data-i18n="tr3">80s 强鼓 · Falls Through Walls</button>
+            </div>
+            <div class="deck-led mono">
+              <span id="ledDot" class="led"></span>
+              <span id="srStateText">READY · -15.5 LUFS</span>
+            </div>
+          </div>
+
+          <div class="deck-middle">
+            <div class="transport">
+              <button id="playBtn" class="play-circle" type="button" aria-label="Play or Pause">
+                <svg id="playIcon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+                <svg id="pauseIcon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M6 5h4v14H6zm8 0h4v14h-4z"/></svg>
+              </button>
+              <div class="timeline">
+                <div class="timeline-head">
+                  <span id="activeTrackTitle" class="track-credit">Never Again — raja_ffm (CC BY 3.0)</span>
+                  <span id="timeReadout" class="mono">00:00 / 00:22</span>
+                </div>
+                <input id="seekBar" class="slider" type="range" min="0" max="1000" value="0" step="1" aria-label="Seek" />
+              </div>
+              <div class="volume">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><path d="M11 5L6 9H2v6h4l5 4V5zM15.5 8.5a5 5 0 0 1 0 7"/></svg>
+                <input id="volBar" class="slider" type="range" min="0" max="100" value="85" aria-label="Volume" />
+              </div>
+            </div>
+
+            <div class="scope-box">
+              <canvas id="scopeCanvas" width="640" height="88" aria-hidden="true"></canvas>
+              <div class="scope-meta mono">
+                <span>STEREO FIELD</span>
+                <span id="widthMeter">S/M —</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="modes" role="radiogroup" aria-label="Mode">
+            <button class="mode-key-btn" data-mode="dry" role="radio" aria-checked="false">
+              <span class="k mono">1</span>
+              <span class="n" data-i18n="m_dry">原声立体声</span>
+              <span class="s" data-i18n="m_dry_s">未处理</span>
+            </button>
+            <button class="mode-key-btn" data-mode="passive71" role="radio" aria-checked="false">
+              <span class="k mono">2</span>
+              <span class="n" data-i18n="m_p71">传统被动 7.1</span>
+              <span class="s" data-i18n="m_p71_s">常见矩阵</span>
+            </button>
+            <button class="mode-key-btn is-active" data-mode="fp12" role="radio" aria-checked="true">
+              <span class="k mono">3</span>
+              <span class="n" data-i18n="m_fp12">SpatialStage 全景</span>
+              <span class="s" data-i18n="m_fp12_s">默认 135°</span>
+            </button>
+            <button class="mode-key-btn" data-mode="hall" role="radio" aria-checked="false">
+              <span class="k mono">4</span>
+              <span id="hallModeName" class="n">商业影院大厅</span>
+              <span id="hallModeSub" class="s">物理房间 · 4.5 m</span>
+            </button>
+            <button class="mode-key-btn" data-mode="workshop" role="radio" aria-checked="false">
+              <span class="k mono">5</span>
+              <span id="wsModeName" class="n">创意工坊 · 8D 绕头</span>
+              <span id="wsModeSub" class="s">双箱 60° 顺时针</span>
+            </button>
+          </div>
+
+          <div class="deck-note">
+            <p id="modeListenHint">SpatialStage 135°：人声还在正前面，吉他和鼓往两边散开了。</p>
+            <span class="mono deck-keys" data-i18n="deck_keys">空格播放 · 1–5 切档</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SPATIAL WORKSHOP (PROMOTED HIGH PRIORITY) -->
+    <section id="workshop" class="block rule-top">
+      <div class="wrap">
+        <div class="split-head">
+          <h2 data-i18n="ws_h2">空间创意工坊</h2>
+          <p data-i18n="ws_p">
+            除了日常的音乐、电影、游戏，这里还放了 14 个好玩的 3D 音效。你也可以用大白话写下想要的玩法，复制发给手头的 AI（ChatGPT / DeepSeek / Claude / Gemini 都行），把生成的脚本贴回来就能直接听，左边的 3D 雷达会实时跟着动。
+          </p>
+        </div>
+
+        <figure class="wide-shot">
+          <img src="img/ui_workshop.webp" alt="SpatialStage 空间创意工坊界面：3D 穹顶声源雷达与两步 AI 脚本区" width="1320" height="840" loading="lazy" />
+        </figure>
+
+        <div class="ws-lower">
+          <div class="ws-col">
+            <h3 data-i18n="ws_14_t">内置 14 个音效</h3>
+            <p class="muted" data-i18n="ws_14_p">
+              双箱 8D 绕头、山谷回音、多普勒穿越、节拍罗盘、ASMR、教堂穹顶、消声密室、3D 螺旋、7.1 旋转、隔壁放歌、校园广播、楼下重低音等。点一下就能切，滑块调完会自动记住。
+            </p>
+            <div class="jump-links">
+              <button class="inline-jump" data-jump-track="t1_vocal" data-jump-mode="workshop" type="button" data-i18n="jmp_8d">听 8D 绕头 ↑</button>
+              <button class="inline-jump" data-jump-track="t2_orchestra" data-jump-mode="workshop" type="button" data-i18n="jmp_dome">听教堂穹顶 ↑</button>
+              <button class="inline-jump" data-jump-track="t3_synth" data-jump-mode="workshop" type="button" data-i18n="jmp_beat">听节拍罗盘 ↑</button>
+            </div>
+          </div>
+
+          <div class="ws-col">
+            <h3 data-i18n="ws_ai_t">把想法丢给 AI，脚本在本地沙盒里跑</h3>
+            <pre class="mini-code mono"><code>-- 复制提示词发给任意 AI，粘贴返回的脚本就能直接听
+param("speed",  "旋转速度", 0.32, -0.9, 0.9)
+param("spread", "双箱夹角", 60,    30,  180)
+
+function update(t, dt, meter, out)
+  phase = (phase - dt * p.speed * 360) % 360
+  out.add("L", phase + p.spread * 0.5, 6, 0.85)
+  out.add("R", phase - p.spread * 0.5, 6, 0.85)
+end</code></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- CORE ACOUSTICS + GAMING + PERSONALIZATION (Editorial clean list, zero SaaS card boxes) -->
+    <section id="details" class="block rule-top">
+      <div class="wrap">
+        <div class="editorial-rows">
+          <div class="ed-row">
+            <div class="ed-left">
+              <h2 data-i18n="d1_h">听歌、看片、打游戏</h2>
+            </div>
+            <div class="ed-right">
+              <div class="ed-item">
+                <h3 data-i18n="d1_1_t">不发糊，没水声</h3>
+                <p data-i18n="d1_1_p">很多虚拟环绕一开，人声就变空、高频就发毛。SpatialStage 用自己写的正交上混（FP12），主唱和低音留在前面，只把伴奏和氛围往外散，实测 9 音调制杂音比传统减法环绕低 43.9 dB。</p>
+              </div>
+              <div class="ed-item">
+                <h3 data-i18n="d1_2_t">影院和音乐厅</h3>
+                <p data-i18n="d1_2_p">除了默认的听音室，还可以切到商业影院或交响音乐厅，听音距离从 0.8 米到 10 米随便拉。看大片或者听管弦乐，不会像干干的近场那样憋屈。</p>
+              </div>
+              <div class="ed-item">
+                <h3 data-i18n="d1_3_t">游戏低延迟，语音不串味</h3>
+                <p data-i18n="d1_3_p">遇到原生 5.1/7.1 游戏会自动直通渲染，独占模式总延迟约 18–22 ms。可以只勾选特定软件，也可以全局开启，微信、Discord、腾讯会议默认直通不变声。按 Win+Alt+V 随时 2 ms 切回原声，软件异常退出也会有看门狗自动还原系统声音，不怕电脑静音。</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="ed-row">
+            <div class="ed-left">
+              <h2 data-i18n="d2_h">耳机校准、听觉和耳模</h2>
+              <p class="ed-lead" data-i18n="d2_lead">不用再单独折腾 Equalizer APO 和一堆配置文件。</p>
+              <div class="shot-tabs" role="tablist">
+                <button class="shot-tab is-active" data-detail-img="img/ui_equalizer.webp" role="tab" aria-selected="true" data-i18n="dt_eq">Pro-Q 均衡</button>
+                <button class="shot-tab" data-detail-img="img/ui_hearing.webp" role="tab" aria-selected="false" data-i18n="dt_ear">听觉与耳模</button>
+                <button class="shot-tab" data-detail-img="img/ui_apps.webp" role="tab" aria-selected="false" data-i18n="dt_app">应用与诊断</button>
+              </div>
+            </div>
+            <div class="ed-right">
+              <figure class="inline-shot">
+                <img id="detailShotImg" src="img/ui_equalizer.webp" alt="SpatialStage Pro-Q 均衡与耳机优化界面" width="1320" height="840" loading="lazy" />
+              </figure>
+              <div class="ed-triple">
+                <div>
+                  <h3 data-i18n="d2_1_t">8,849 款耳机库 + Pro-Q</h3>
+                  <p data-i18n="d2_1_p">直接搜型号就能套用 HD 650、哈曼或平直曲线。16 段画布上拖点调频、滚轮调 Q 值，自带等响度补偿，不会因为声音变大误以为调好了。</p>
+                </div>
+                <div>
+                  <h3 data-i18n="d2_2_t">1 分钟左右耳校准</h3>
+                  <p data-i18n="d2_2_p">如果总觉得人声稍微偏左或偏右，跑一遍 6 频段左右耳测试，会自动把偏掉的结像拉回中间。（仅做听感平衡，非医疗建议）</p>
+                </div>
+                <div>
+                  <h3 data-i18n="d2_3_t">4 套真耳模型 + .sofa</h3>
+                  <p data-i18n="d2_3_p">内置 OBR KU100、MIT KEMAR、SADIE II H20 和 D2，也支持导入个人 .sofa 或 HeSuVi WAV，都能切影院和音乐厅。</p>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- BENCHMARKS & PAPER -->
+    <section id="benchmarks" class="block rule-top">
+      <div class="wrap">
+        <div class="split-head">
+          <h2 data-i18n="bm_h2">实测数据和论文</h2>
+          <p>
+            <span data-i18n="bm_p">算法和对比数据都整理进了 10 页英文技术论文，仓库里附了复现脚本。每次更新都会跑回归测试，保证默认听歌路径和原版逐采样完全一致（0.000e+00）。</span>
+            <a class="underline-link" href="https://github.com/lambdacdm/SpatialStage/blob/main/paper/spatialstage_fp12.pdf" target="_blank" rel="noopener" data-i18n="bm_pdf">看论文 PDF ↗</a>
+          </p>
+        </div>
+
+        <div class="table-scroll">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th data-i18n="tb_m">测试项（48 kHz · 编译后 C++20）</th>
+                <th>Virtual 2.0</th>
+                <th data-i18n="tb_p71">被动 7.1</th>
+                <th>Linear LS-PAE</th>
+                <th data-i18n="tb_sub">减法 7.1 参考</th>
+                <th class="hi">SpatialStage FP12</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td data-i18n="tb_1">7 首实曲包围感 IACC（越低越开阔）</td>
+                <td class="mono">0.562</td>
+                <td class="mono">0.433</td>
+                <td class="mono">0.368</td>
+                <td class="mono">0.344</td>
+                <td class="mono hi">0.297 ± 0.080</td>
+              </tr>
+              <tr>
+                <td data-i18n="tb_2">6–10 kHz 音色偏差（越低越保真）</td>
+                <td class="mono">0.50 dB</td>
+                <td class="mono">2.17 dB</td>
+                <td class="mono">1.44 dB</td>
+                <td class="mono">3.18 dB</td>
+                <td class="mono hi">1.60 dB</td>
+              </tr>
+              <tr>
+                <td data-i18n="tb_3">9 音调制杂音 宽带 / &gt;4 kHz（越低越干净）</td>
+                <td class="mono">-117.2 / -126.3</td>
+                <td class="mono">-116.8 / -127.8</td>
+                <td class="mono">-111.0 / -121.9</td>
+                <td class="mono">-34.8 / -39.1</td>
+                <td class="mono hi">-78.7 / -113.8 dB</td>
+              </tr>
+              <tr>
+                <td data-i18n="tb_4">流行 +6 dB 摆位分离（ILD / ITD）</td>
+                <td class="mono">+5.0 dB / 104 μs</td>
+                <td class="mono">+2.8 dB / 292 μs</td>
+                <td class="mono">+4.5 dB / 104 μs</td>
+                <td class="mono">+12.3 dB / 646 μs</td>
+                <td class="mono hi">+13.2 dB / 729 μs</td>
+              </tr>
+              <tr>
+                <td data-i18n="tb_5">影院 90° 硬左定位（严格单调）</td>
+                <td class="mono">+11.0 dB / 313 μs</td>
+                <td class="mono">+2.3 dB / 521 μs</td>
+                <td class="mono">+11.4 dB / 688 μs</td>
+                <td class="mono">+9.5 dB / 583 μs</td>
+                <td class="mono hi">+14.1 dB / 688 μs</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- SIMPLE DOWNLOAD & 3-LINE SETUP -->
+    <section id="download" class="block rule-top">
+      <div class="wrap dl-row">
+        <div class="dl-left">
+          <h2 data-i18n="dl_h2">怎么上手</h2>
+          <ol class="plain-steps">
+            <li data-i18n="dl_s1">去 GitHub Releases 下便携压缩包，解压点开 SpatialStage.exe。</li>
+            <li data-i18n="dl_s2">第一次用需要先装个免费的虚拟声卡（VB-CABLE 或 Voicemeeter），在 Windows 声音面板里改成 7.1。</li>
+            <li data-i18n="dl_s3">选好你的耳机，勾选要开的软件或者开全局。随时按 Win+Alt+V 对比原声。</li>
+          </ol>
+        </div>
+
+        <div class="dl-right">
+          <a class="ink-btn lg full" href="https://github.com/lambdacdm/SpatialStage/releases/latest" target="_blank" rel="noopener" data-i18n="dl_main">下载 SpatialStage v1.8.0</a>
+          <a class="paper-btn lg full" href="https://github.com/lambdacdm/SpatialStage" target="_blank" rel="noopener" data-i18n="dl_gh">去 GitHub 看源码</a>
+          <p class="dl-tiny mono">Windows 10 / 11 x64 · MIT License · ~11.4 MB</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-stack">
+      <div class="footer-top">
+        <span>SpatialStage · <span data-i18n="ft_mit">MIT 开源</span></span>
+        <a href="https://github.com/lambdacdm/SpatialStage/blob/main/THIRD_PARTY_LICENSES.txt" target="_blank" rel="noopener" data-i18n="ft_lic">第三方开源与数据集署名</a>
+      </div>
+      <div class="footer-audio">
+        <span data-i18n="ft_aud">试听音频（CC BY 许可，已做等响度空间化处理）：</span>
+        <a href="https://ccmixter.org/files/raja_ffm/64835" target="_blank" rel="noopener">Never Again — raja_ffm (CC BY 3.0)</a> ·
+        <a href="https://www.scottbuckley.com.au/library/ride-the-wind/" target="_blank" rel="noopener">Ride The Wind — Scott Buckley (CC BY 4.0)</a> ·
+        <a href="https://ccmixter.org/files/dotjot/67669" target="_blank" rel="noopener">Falls Through Walls (80s edit) — dotjot (CC BY 3.0)</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>
