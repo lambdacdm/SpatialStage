@@ -1,0 +1,2 @@
+// Room-only single-RC manifest for pure-DSP tools & tests (dsp_tests, render_wav_bench, calibrate_modes, bake_*).
+#include "room_assets.rc.inc"

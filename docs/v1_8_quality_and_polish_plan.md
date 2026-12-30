@@ -230,5 +230,5 @@
 | Step 0 · 基线快照 & 对抗审查定稿 | `DONE` | `HEAD=a271a68` clean；黄金 WAV 已存；3 路红队审查 12 FATAL / 16 MAJOR 全部闭环定稿 |
 | Step 1 · Bug 修复 + 去重 + 拆测试 | `DONE` | 4 个 Bug 全修；`spatial_engine.cpp` 净减 156 行；`dsp_tests` 拆 5 TU + `--filter`；32/32 DSP + 全量 Bridge + 6/6 黄金 WAV SHA256 `0.000e+00` 通过 |
 | Step 2 · 真多耳模 + SOFA 大厅 + 多采样率 | `DONE` | 内嵌 DF-EQ 实测 MIT KEMAR + SADIE H20 + SADIE D2 (77.2 KB zlib)；全部 3OA 耳模 & 3D `.sofa` 统一接入物理影院/音乐厅（省 37 MiB）；44.1–192 kHz 桥接自适应 + STA 采样率握手；34/34 DSP + 全量 Bridge + 6/6 黄金 WAV `0.000e+00` + 双尺寸 DX11 冒烟全过 |
-| Step 3 · 冷启动 + RAM + 0 FPS + 资产压缩 | `IN_PROGRESS` | — |
-| Step 4 · README + 版本 + 论文勘误 + 终验 | `PENDING` | — |
+| Step 3 · 冷启动 + RAM + 0 FPS + 资产压缩 | `DONE` | 6 档标准采样率 0-ULP OBR 常量表（冷启动 `prepare(48k)` 降至 `2.0 ms`，`memcmp==0`）；`Discrete71Convolver` + `WorkshopEngine` 无锁懒分配（空载省 ~14.2 MiB）+ 延迟编译工坊脚本；静音工坊 0-FPS 休眠门控；无损差分+zlib 压缩房间资产入 Win32 RCDATA（删 23.82 MB 源码文本，`SpatialStage.exe` 瘦身 `1.17 MiB` 至 `11.43 MiB`）；UI 安全函数切片；35/35 DSP + 全量 Bridge + 6/6 黄金 WAV SHA256 `0.000e+00` + 5/5 DX11 冒烟全过 |
+| Step 4 · README + 版本 + 论文勘误 + 终验 | `IN_PROGRESS` | — |

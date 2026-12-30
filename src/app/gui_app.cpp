@@ -481,6 +481,9 @@ void SpatialStageApp::smokeForceGreenMode() noexcept {
     if (!smokeTestMode_) return;
     smokeForceGreen_ = true;
     uiIsGreenMode_ = true;
+    if (activeSceneSlot() == SceneSlot::Workshop) {
+        ensureWorkshopScriptCompiled();
+    }
     applyActiveSceneToParams();
     syncFlavorUiAfterSceneChange();
     syncHeadphoneUiAfterSceneChange();
@@ -614,6 +617,9 @@ void SpatialStageApp::selectScene(SceneSlot slot, bool isManual, bool showOsd) {
         config_.activeBlueScene = slot;
     }
 
+    if (activeSceneSlot() == SceneSlot::Workshop) {
+        ensureWorkshopScriptCompiled();
+    }
     applyActiveSceneToParams();
     syncFlavorUiAfterSceneChange();
     syncHeadphoneUiAfterSceneChange();
@@ -688,6 +694,9 @@ void SpatialStageApp::resetCurrentSceneToDefault() {
             config_.params.workshopParams[i] = wsUi_.activeParams[i].defaultVal;
             config_.workshopSavedParams[i]   = wsUi_.activeParams[i].defaultVal;
         }
+    }
+    if (activeSceneSlot() == SceneSlot::Workshop) {
+        ensureWorkshopScriptCompiled();
     }
     applyActiveSceneToParams();
     syncFlavorUiAfterSceneChange();
@@ -1100,6 +1109,9 @@ void SpatialStageApp::tickPeriodic(bool windowVisible) {
     if (wsUi_.toastTimerSec > 0.0f) {
         wsUi_.toastTimerSec = std::max(0.0f, wsUi_.toastTimerSec - wallDt);
     }
+    if (wsUi_.postEditSyncSec > 0.0f) {
+        wsUi_.postEditSyncSec = std::max(0.0f, wsUi_.postEditSyncSec - wallDt);
+    }
 
     // Apply worker-discovered preference updates back to GUI config cleanly
     WorkerPrefSync prefSync{};
@@ -1243,6 +1255,8 @@ UiFrameFingerprint SpatialStageApp::computeUiFrameFingerprint() const noexcept {
     fp.levelerStrength = static_cast<int>(config_.params.levelerStrength);
     fp.personalHearingEnabled = config_.params.personalHearingEnabled;
     fp.personalHearingEpoch = config_.params.personalHearingEpoch;
+    fp.workshopPostEditSync = (wsUi_.postEditSyncSec > 0.0f);
+    fp.workshopScriptCompiled = wsUi_.scriptCompiled;
     return fp;
 }
 
@@ -1255,7 +1269,12 @@ bool SpatialStageApp::hasActiveVisualMotion() const noexcept {
                                 (activeSceneSlot() == SceneSlot::Workshop) &&
                                 config_.params.workshopEnabled &&
                                 config_.params.spatialEnabled && !gameOverlayEngaged_;
-        if (isWorkshop) return true;
+        if (isWorkshop) {
+            // True 0-FPS idle when system audio is silent!
+            // Strictly NEVER gate on hoveredOrb; only animate on live audio, active orb drag, or brief post-edit sync!
+            if (wsUi_.draggingOrb >= 0 || wsUi_.postEditSyncSec > 0.0f) return true;
+            if (engine_.meters().inRmsDb.load(std::memory_order_relaxed) > -68.0f) return true;
+        }
         if (earUi_.radarAuditionGlowSec > 0.0f) return true;
         if (domeHoverAxis_ != DomeDragAxis::None && domeHoverSec_ < 0.12f) return true;
         if (engine_.meters().outRmsDb.load(std::memory_order_relaxed) > -68.0f) return true;

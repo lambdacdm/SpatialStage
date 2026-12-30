@@ -132,6 +132,7 @@ bool SpatialStageApp::drawWorkshopDome(float width, float height) {
             config_.params.workshopOrbGainMul[u]     = 1.0f;
             resumeWorkshopIfSuspended();
             wsUi_.draggingOrb = -1;
+            wsUi_.postEditSyncSec = 0.20f;
             changed = true;
         } else {
             const float wheel = ImGui::GetIO().MouseWheel;
@@ -140,6 +141,7 @@ bool SpatialStageApp::drawWorkshopDome(float width, float height) {
                 config_.params.workshopOrbGainMul[u] =
                     std::clamp(config_.params.workshopOrbGainMul[u] + wheel * 0.08f, 0.0f, 2.0f);
                 resumeWorkshopIfSuspended();
+                wsUi_.postEditSyncSec = 0.20f;
                 changed = true;
             }
             const bool lClick = ImGui::IsMouseClicked(ImGuiMouseButton_Left);
@@ -167,6 +169,7 @@ bool SpatialStageApp::drawWorkshopDome(float width, float height) {
         if (!lDown && !rDown) {
             wsUi_.draggingOrb = -1;
             wsUi_.dragElevMode = false;
+            wsUi_.postEditSyncSec = 0.20f;
         } else {
             const size_t d = static_cast<size_t>(wsUi_.draggingOrb);
             const auto& ob = wsUi_.liveTel.objects[d];

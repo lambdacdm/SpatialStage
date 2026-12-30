@@ -1624,6 +1624,7 @@ void testV17AdjustableRoomCinemaAndDistance() {
 
         // T_DIST_7b: Commercial Cinema & ConcertHall 48 kHz Real-Time CPU Load Benchmark (1000 blocks = 5.33 s audio)
         for (int bi = 0; bi < 2; ++bi) {
+            SpatialEngine::enableAudioThreadFtzDaz();
             auto engCpuP = std::make_unique<SpatialEngine>();
             engCpuP->prepare(48000);
             SpatialParams pCpu{};

@@ -101,6 +101,7 @@ public:
     WorkshopTelemetrySnapshot readTelemetryUi() noexcept { return telemetryBuf_.read(); }
 
     // Diagnostic stats for deterministic unit tests (RT alloc & GC endurance gates)
+    bool isRtAllocated() const noexcept { return rtReady_.load(std::memory_order_acquire); }
     bool hasActiveSlot() const noexcept { return slots_ && rtSlot_ >= 0; }
     size_t activeSlotLiveBytes() const noexcept {
         return (slots_ && rtSlot_ >= 0) ? (*slots_)[static_cast<size_t>(rtSlot_)].pool.liveBytes() : 0;
@@ -114,8 +115,8 @@ public:
     uint64_t activeSlotAllocCalls() const noexcept {
         return (slots_ && rtSlot_ >= 0) ? (*slots_)[static_cast<size_t>(rtSlot_)].pool.allocCalls() : 0;
     }
-    float debugBeatBpm() const noexcept  { return meterDet_.beatLocked ? meterDet_.curBpm : 0.0f; }
-    float debugBeatConf() const noexcept { return meterDet_.beatLocked ? meterDet_.beatConf : 0.0f; }
+    float debugBeatBpm() const noexcept  { return (rtReady_.load(std::memory_order_acquire) && meterDet_.beatLocked) ? meterDet_.curBpm : 0.0f; }
+    float debugBeatConf() const noexcept { return (rtReady_.load(std::memory_order_acquire) && meterDet_.beatLocked) ? meterDet_.beatConf : 0.0f; }
 
 private:
     struct TptOnePole {
@@ -295,6 +296,7 @@ private:
     // 10:FL, 11:FR, 12:FC, 13:LFE, 14:RL, 15:RR, 16:SL, 17:SR
     static constexpr int kNumRingCh    = 18;
 
+    void prepareRtBuffersLocked();
     void prepareStft(int sampleRate);
     void resetStft() noexcept;
     void runStftBlock(const float* inL, const float* inR,
@@ -366,8 +368,9 @@ private:
     float delaySmoothAlpha_ = 0.00083f;
     int xfadeTotalSamples_ = 720; // 15 ms
 
-    // Lock-free 3-slot Lua VM hot-swap controller (allocated ONCE in prepare() -> keeps SpatialEngine stack-safe!)
+    // Lock-free 3-slot Lua VM hot-swap controller (lazily allocated on first Workshop compile -> saves ~6.3 MiB on boot!)
     std::mutex uiCompileMu_; // UI-thread only! RT thread NEVER touches this mutex.
+    std::atomic<bool> rtReady_{false};
     std::unique_ptr<std::array<WorkshopVmSlot, 3>> slots_;
     std::atomic<int> pendingSlot_{-1};
     int rtSlot_ = -1;

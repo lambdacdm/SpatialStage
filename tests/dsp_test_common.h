@@ -94,3 +94,4 @@ void testV18MultiEarUnified3OAPhysicalRooms();
 void testUnifiedLowLatencyDirectBypass();
 void testStep1BugFixesAndRegressions();
 void testV18MultiSampleRateEngineAndDirectSleep();
+void testStep3ColdStartTablesLazyRamAndRoomAssets();

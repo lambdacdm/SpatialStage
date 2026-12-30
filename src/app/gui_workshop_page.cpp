@@ -129,6 +129,38 @@ void SpatialStageApp::initWorkshopUi() {
 
     const auto& builtins = getBuiltinWorkshopPresets();
     const int savedIdx = config_.workshopPresetIndex;
+    if (savedIdx >= 0 && savedIdx < static_cast<int>(builtins.size())) {
+        const auto& bp = builtins[static_cast<size_t>(savedIdx)];
+        wsUi_.activeTitle    = bp.title;
+        wsUi_.activeAuthor   = bp.author;
+        wsUi_.activeCategory = bp.category;
+        wsUi_.activeDesc     = bp.desc;
+        if (config_.workshopUserPrompt.empty() && !bp.userPrompt.empty()) {
+            copyStringToBuf(bp.userPrompt, wsUi_.promptBuf.data(), wsUi_.promptBuf.size());
+            ++wsUi_.promptEpoch;
+        }
+    } else if (savedIdx >= static_cast<int>(builtins.size())) {
+        const size_t uIdx = static_cast<size_t>(savedIdx - static_cast<int>(builtins.size()));
+        if (uIdx < wsUi_.userPresets.size()) {
+            wsUi_.activeTitle    = wsUi_.userPresets[uIdx].title;
+            wsUi_.activeAuthor   = wsUi_.userPresets[uIdx].author;
+            wsUi_.activeCategory = wsUi_.userPresets[uIdx].category;
+            wsUi_.activeDesc     = wsUi_.userPresets[uIdx].desc;
+        }
+    }
+
+    // Step 3A/3B: Defer Lua compilation & 6.3 MiB WorkshopEngine RT buffer allocation unless
+    // booting directly into the Workshop scene!
+    wsUi_.scriptCompiled = false;
+    if (activeSceneSlot() == SceneSlot::Workshop || config_.params.workshopEnabled) {
+        ensureWorkshopScriptCompiled();
+    }
+}
+
+void SpatialStageApp::ensureWorkshopScriptCompiled() {
+    if (wsUi_.scriptCompiled) return;
+    const auto& builtins = getBuiltinWorkshopPresets();
+    const int savedIdx = config_.workshopPresetIndex;
     const bool preserveSavedParams = config_.workshopHasSavedParams;
 
     bool loadedOk = false;
@@ -162,6 +194,7 @@ void SpatialStageApp::initWorkshopUi() {
             ++wsUi_.promptEpoch;
         }
     }
+    wsUi_.scriptCompiled = true;
 }
 
 void SpatialStageApp::loadWorkshopPresetByIndex(int idx, bool autoEnable) {
@@ -242,6 +275,7 @@ bool SpatialStageApp::applyWorkshopScriptText(std::string_view raw,
         return false;
     }
 
+    wsUi_.scriptCompiled = true;
     wsUi_.lastCompileOk = true;
     wsUi_.lastErrorLine = 0;
     wsUi_.lastErrorMsg.clear();
@@ -253,6 +287,10 @@ bool SpatialStageApp::applyWorkshopScriptText(std::string_view raw,
     wsUi_.activeParams   = res.params;
     wsUi_.highlightPasteStep = false;
     wsUi_.draggingOrb = -1;
+    wsUi_.postEditSyncSec = 0.20f;
+    wsUi_.orbHistory = {};
+    wsUi_.wasWorkshopSilent = true;
+    wsUi_.liveTel = engine_.readWorkshopTelemetryUi();
 
     copyStringToBuf(res.cleanCode, wsUi_.codeBuf.data(), wsUi_.codeBuf.size());
     ++wsUi_.codeEpoch;
@@ -408,13 +446,27 @@ bool SpatialStageApp::saveWorkshopSsfxFileDialog() {
 // =============================================================================
 
 void SpatialStageApp::renderPageWorkshop(float width, float height) {
+    ensureWorkshopScriptCompiled();
     wsUi_.liveTel = engine_.readWorkshopTelemetryUi();
-    const float dtUi = std::clamp(ImGui::GetIO().DeltaTime, 0.001f, 0.1f);
-    wsUi_.orbTrailAccumSec += dtUi;
-    if (wsUi_.orbTrailAccumSec >= 0.045f) {
+    const bool isSilentNow =
+        (engine_.meters().inRmsDb.load(std::memory_order_relaxed) <= -68.0f) &&
+        (engine_.meters().outRmsDb.load(std::memory_order_relaxed) <= -68.0f) &&
+        (telDisp_.outPeakLEma <= 0.005f) && (telDisp_.outPeakREma <= 0.005f);
+    if (wsUi_.wasWorkshopSilent && !isSilentNow) {
+        // Clear stale comet trails when waking from 0-FPS silent idle
+        wsUi_.orbHistory = {};
         wsUi_.orbTrailAccumSec = 0.0f;
-        wsUi_.orbHistoryHead = (wsUi_.orbHistoryHead + 1) % WorkshopUiState::kTrailLen;
-        wsUi_.orbHistory[static_cast<size_t>(wsUi_.orbHistoryHead)] = wsUi_.liveTel.objects;
+    }
+    wsUi_.wasWorkshopSilent = isSilentNow;
+
+    if (!isSilentNow || wsUi_.draggingOrb >= 0 || wsUi_.postEditSyncSec > 0.0f) {
+        const float dtUi = std::clamp(ImGui::GetIO().DeltaTime, 0.001f, 0.1f);
+        wsUi_.orbTrailAccumSec += dtUi;
+        if (wsUi_.orbTrailAccumSec >= 0.045f) {
+            wsUi_.orbTrailAccumSec = 0.0f;
+            wsUi_.orbHistoryHead = (wsUi_.orbHistoryHead + 1) % WorkshopUiState::kTrailLen;
+            wsUi_.orbHistory[static_cast<size_t>(wsUi_.orbHistoryHead)] = wsUi_.liveTel.objects;
+        }
     }
 
     ImGui::BeginChild("##page_workshop", ImVec2(width, height), ImGuiChildFlags_None,
@@ -642,6 +694,7 @@ void SpatialStageApp::renderPageWorkshop(float width, float height) {
                 }
 
                 if (paramChanged) {
+                    wsUi_.postEditSyncSec = 0.20f;
                     resumeWorkshopIfSuspended();
                     saveCurrentWorkshopMemory();
                     pushParamsAndSave(false);

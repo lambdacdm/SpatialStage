@@ -229,62 +229,73 @@ bool Discrete71Convolver::prepare(int sampleRate, float refBinauralEnergy) {
     refBinauralEnergy_ = (refBinauralEnergy > 1e-6f && std::isfinite(refBinauralEnergy))
         ? refBinauralEnergy : 0.36f; // ~-4.4 dB typical OBR KU100 diffuse binaural energy
 
-    rtFft_.prepare(kFftSize);
-    buildFft_.prepare(kFftSize);
-
-    for (int s = 0; s < kNumSpeakers; ++s) {
-        prevIn_[s].allocate(kBlockSize);
-        fdlRing_[s].allocate(static_cast<size_t>(kMaxParts) * kFftSize);
-    }
-    olsTime_.allocate(kFftSize);
-    accL_.allocate(kFftSize);
-    accR_.allocate(kFftSize);
-    ifftOutL_.allocate(kFftSize);
-    ifftOutR_.allocate(kFftSize);
-
-    for (int k = 0; k < kNumSlots; ++k) {
-        slots_[k] = std::make_unique<KernelSlot>();
-        for (int s = 0; s < kNumSpeakers; ++s) {
-            slots_[k]->specL[s].allocate(static_cast<size_t>(kMaxParts) * kFftSize);
-            slots_[k]->specR[s].allocate(static_cast<size_t>(kMaxParts) * kFftSize);
-        }
-        slots_[k]->numParts = 1;
-        slots_[k]->inUseByRt.store(false, std::memory_order_relaxed);
-    }
-
     prepared_ = true;
-    resetRtState();
-
-    // Seed Slot 0 with built-in KEMAR so RT slot 0 is always a valid ready kernel!
-    buildAndPublishSlot(PinnaProfileId::Kemar, RoomProfile::Direct, 1.0f, false, nullptr);
-    const int p = pendingSlot_.exchange(-1, std::memory_order_acq_rel);
-    if (p >= 0 && p < kNumSlots) {
-        rtCurSlot_ = p;
-        publishedCurSlot_.store(p, std::memory_order_relaxed);
+    // Lazy RAM (Step 3B): Do NOT allocate the 7.88 MiB 4-slot FDL pool on default OBR KU100 boot!
+    // If already allocated (e.g. live SR re-prepare while stopped), simply clear RT state cleanly.
+    if (rtPool_) {
+        resetRtState();
     }
     return true;
 }
 
-void Discrete71Convolver::resetRtState() noexcept {
+void Discrete71Convolver::ensureRtPoolAllocatedLocked() {
+    if (!buildFftPrepared_) {
+        buildFft_.prepare(kFftSize);
+        buildFftPrepared_ = true;
+    }
+    if (rtPool_) return;
+
+    auto pool = std::make_unique<RtPool>();
+    pool->rtFft.prepare(kFftSize);
     for (int s = 0; s < kNumSpeakers; ++s) {
-        prevIn_[s].zero();
-        fdlRing_[s].zero();
+        pool->prevIn[s].allocate(kBlockSize);
+        pool->fdlRing[s].allocate(static_cast<size_t>(kMaxParts) * kFftSize);
+    }
+    pool->olsTime.allocate(kFftSize);
+    pool->accL.allocate(kFftSize);
+    pool->accR.allocate(kFftSize);
+    pool->ifftOutL.allocate(kFftSize);
+    pool->ifftOutR.allocate(kFftSize);
+    for (int k = 0; k < kNumSlots; ++k) {
+        pool->slots[k] = std::make_unique<KernelSlot>();
+        for (int s = 0; s < kNumSpeakers; ++s) {
+            pool->slots[k]->specL[s].allocate(static_cast<size_t>(kMaxParts) * kFftSize);
+            pool->slots[k]->specR[s].allocate(static_cast<size_t>(kMaxParts) * kFftSize);
+        }
+        pool->slots[k]->numParts = 1;
+        pool->slots[k]->inUseByRt.store(false, std::memory_order_relaxed);
+    }
+    fdlHead_ = 0;
+    rtCurSlot_ = 0;
+    rtPrevSlot_ = -1;
+    rtFadeRem_ = 0;
+    pendingSlot_.store(-1, std::memory_order_relaxed);
+    publishedCurSlot_.store(0, std::memory_order_relaxed);
+    rtPool_ = std::move(pool);
+}
+
+void Discrete71Convolver::resetRtState() noexcept {
+    if (!rtReady_.load(std::memory_order_acquire) || !rtPool_) return;
+    auto& pool = *rtPool_;
+    for (int s = 0; s < kNumSpeakers; ++s) {
+        pool.prevIn[s].zero();
+        pool.fdlRing[s].zero();
     }
     fdlHead_ = 0;
     rtFadeRem_ = 0;
-    if (rtPrevSlot_ >= 0 && rtPrevSlot_ < kNumSlots && slots_[rtPrevSlot_]) {
-        slots_[rtPrevSlot_]->inUseByRt.store(false, std::memory_order_release);
+    if (rtPrevSlot_ >= 0 && rtPrevSlot_ < kNumSlots && pool.slots[rtPrevSlot_]) {
+        pool.slots[rtPrevSlot_]->inUseByRt.store(false, std::memory_order_release);
     }
     rtPrevSlot_ = -1;
 
     // Immediately adopt any newly published kernel slot on offline reset / stop-start (zero stale crossfade!)
     const int next = pendingSlot_.exchange(-1, std::memory_order_acq_rel);
-    if (next >= 0 && next < kNumSlots && slots_[next]) {
-        if (rtCurSlot_ >= 0 && rtCurSlot_ < kNumSlots && rtCurSlot_ != next && slots_[rtCurSlot_]) {
-            slots_[rtCurSlot_]->inUseByRt.store(false, std::memory_order_release);
+    if (next >= 0 && next < kNumSlots && pool.slots[next]) {
+        if (rtCurSlot_ >= 0 && rtCurSlot_ < kNumSlots && rtCurSlot_ != next && pool.slots[rtCurSlot_]) {
+            pool.slots[rtCurSlot_]->inUseByRt.store(false, std::memory_order_release);
         }
         rtCurSlot_ = next;
-        slots_[rtCurSlot_]->inUseByRt.store(true, std::memory_order_release);
+        pool.slots[rtCurSlot_]->inUseByRt.store(true, std::memory_order_release);
         publishedCurSlot_.store(rtCurSlot_, std::memory_order_relaxed);
     }
 }
@@ -720,17 +731,35 @@ bool Discrete71Convolver::buildAndPublishSlot(PinnaProfileId profile, RoomProfil
 
     applyDecayAndNormalize(ir14, decayPct, isDry, m);
 
+    const bool firstInit = !rtReady_.load(std::memory_order_acquire);
+    ensureRtPoolAllocatedLocked();
+    auto& pool = *rtPool_;
+
+    if (firstInit) {
+        // First activation: compile directly into Slot 0 BEFORE releasing rtReady_ (zero RT race!)
+        compileSlotFromIr14(*pool.slots[0], ir14, m);
+        pool.slots[0]->inUseByRt.store(true, std::memory_order_relaxed);
+        rtCurSlot_ = 0;
+        rtPrevSlot_ = -1;
+        rtFadeRem_ = 0;
+        pendingSlot_.store(-1, std::memory_order_relaxed);
+        publishedCurSlot_.store(0, std::memory_order_relaxed);
+        rtReady_.store(true, std::memory_order_release);
+        if (outMetrics) *outMetrics = m;
+        return true;
+    }
+
     // Claim a free slot from the 4-slot pool (wait-free vs RT: skip any slot currently inUseByRt or publishedCurSlot_)
     // First reclaim any unconsumed pending slot so rapid 120 Hz Decay drags always have a free slot!
     const int reclaimed = pendingSlot_.exchange(-1, std::memory_order_acq_rel);
     int targetSlot = -1;
-    if (reclaimed >= 0 && reclaimed < kNumSlots && !slots_[reclaimed]->inUseByRt.load(std::memory_order_acquire)) {
+    if (reclaimed >= 0 && reclaimed < kNumSlots && !pool.slots[reclaimed]->inUseByRt.load(std::memory_order_acquire)) {
         targetSlot = reclaimed;
     } else {
         const int curPub = publishedCurSlot_.load(std::memory_order_acquire);
         for (int k = 0; k < kNumSlots; ++k) {
             if (k == curPub) continue;
-            if (!slots_[k]->inUseByRt.load(std::memory_order_acquire)) {
+            if (!pool.slots[k]->inUseByRt.load(std::memory_order_acquire)) {
                 targetSlot = k;
                 break;
             }
@@ -738,7 +767,7 @@ bool Discrete71Convolver::buildAndPublishSlot(PinnaProfileId profile, RoomProfil
     }
     if (targetSlot < 0) return false;
 
-    compileSlotFromIr14(*slots_[targetSlot], ir14, m);
+    compileSlotFromIr14(*pool.slots[targetSlot], ir14, m);
     pendingSlot_.store(targetSlot, std::memory_order_release);
     if (outMetrics) *outMetrics = m;
     return true;
@@ -1537,74 +1566,82 @@ bool Discrete71Convolver::copyCustomRawIr14(std::array<std::vector<float>, 14>& 
 }
 
 PinnaSlotMetrics Discrete71Convolver::activeMetricsRt() const noexcept {
+    if (!rtReady_.load(std::memory_order_acquire) || !rtPool_) return PinnaSlotMetrics{};
     const int idx = std::clamp(publishedCurSlot_.load(std::memory_order_acquire), 0, kNumSlots - 1);
-    return (slots_[idx]) ? slots_[idx]->metrics : PinnaSlotMetrics{};
+    return (rtPool_->slots[idx]) ? rtPool_->slots[idx]->metrics : PinnaSlotMetrics{};
 }
 
 void Discrete71Convolver::runSlotFdl(const KernelSlot& slot, float* outL, float* outR) noexcept {
-    accL_.zero();
-    accR_.zero();
+    auto& pool = *rtPool_;
+    pool.accL.zero();
+    pool.accR.zero();
     const float invN = 1.0f / static_cast<float>(kFftSize);
     const int nParts = std::clamp(slot.numParts, 1, kMaxParts);
 
     for (int s = 0; s < kNumSpeakers; ++s) {
         const float* spL = slot.specL[s].data();
         const float* spR = slot.specR[s].data();
-        const float* ring = fdlRing_[s].data();
+        const float* ring = pool.fdlRing[s].data();
         for (int p = 0; p < nParts; ++p) {
             const int rIdx = (fdlHead_ - p) & (kMaxParts - 1);
             const float* xPart = ring + static_cast<size_t>(rIdx) * kFftSize;
             const size_t hOff = static_cast<size_t>(p) * kFftSize;
-            rtFft_.convolveAccumulateUnorderedAligned(xPart, spL + hOff, accL_.data(), invN);
-            rtFft_.convolveAccumulateUnorderedAligned(xPart, spR + hOff, accR_.data(), invN);
+            pool.rtFft.convolveAccumulateUnorderedAligned(xPart, spL + hOff, pool.accL.data(), invN);
+            pool.rtFft.convolveAccumulateUnorderedAligned(xPart, spR + hOff, pool.accR.data(), invN);
         }
     }
 
-    rtFft_.inverseUnorderedAligned(accL_.data(), ifftOutL_.data());
-    rtFft_.inverseUnorderedAligned(accR_.data(), ifftOutR_.data());
+    pool.rtFft.inverseUnorderedAligned(pool.accL.data(), pool.ifftOutL.data());
+    pool.rtFft.inverseUnorderedAligned(pool.accR.data(), pool.ifftOutR.data());
     // Overlap-Save valid linear convolution output sits directly in [256..511]!
-    std::memcpy(outL, ifftOutL_.data() + kBlockSize, sizeof(float) * kBlockSize);
-    std::memcpy(outR, ifftOutR_.data() + kBlockSize, sizeof(float) * kBlockSize);
+    std::memcpy(outL, pool.ifftOutL.data() + kBlockSize, sizeof(float) * kBlockSize);
+    std::memcpy(outR, pool.ifftOutR.data() + kBlockSize, sizeof(float) * kBlockSize);
 }
 
 void Discrete71Convolver::processBlock(const float* const spk7[kNumSpeakers],
                                        float* outL, float* outR) noexcept {
     if (!prepared_ || !outL || !outR) return;
+    if (!rtReady_.load(std::memory_order_acquire) || !rtPool_) {
+        std::memset(outL, 0, sizeof(float) * kBlockSize);
+        std::memset(outR, 0, sizeof(float) * kBlockSize);
+        return;
+    }
+    auto& pool = *rtPool_;
 
     // 1. Check for newly published wait-free kernel slot ONLY when not mid-crossfade
     if (rtFadeRem_ == 0) {
         const int next = pendingSlot_.exchange(-1, std::memory_order_acq_rel);
         if (next >= 0 && next < kNumSlots && next != rtCurSlot_) {
-            slots_[next]->inUseByRt.store(true, std::memory_order_release);
+            pool.slots[next]->inUseByRt.store(true, std::memory_order_release);
             rtPrevSlot_ = rtCurSlot_;
             rtCurSlot_ = next;
             rtFadeRem_ = fadeTotal_;
             publishedCurSlot_.store(rtCurSlot_, std::memory_order_release);
         }
     }
-    slots_[rtCurSlot_]->inUseByRt.store(true, std::memory_order_relaxed);
+    pool.slots[rtCurSlot_]->inUseByRt.store(true, std::memory_order_relaxed);
 
     // 2. Advance shared Overlap-Save FDL ring for all 7 speakers (ZERO per-slot mutable tail!)
     fdlHead_ = (fdlHead_ + 1) & (kMaxParts - 1);
     for (int s = 0; s < kNumSpeakers; ++s) {
         const float* in = spk7 ? spk7[s] : nullptr;
-        float* prev = prevIn_[s].data();
-        std::memcpy(olsTime_.data(), prev, sizeof(float) * kBlockSize);
+        float* prev = pool.prevIn[s].data();
+        std::memcpy(pool.olsTime.data(), prev, sizeof(float) * kBlockSize);
         if (in) {
-            std::memcpy(olsTime_.data() + kBlockSize, in, sizeof(float) * kBlockSize);
+            std::memcpy(pool.olsTime.data() + kBlockSize, in, sizeof(float) * kBlockSize);
             std::memcpy(prev, in, sizeof(float) * kBlockSize);
         } else {
-            std::memset(olsTime_.data() + kBlockSize, 0, sizeof(float) * kBlockSize);
+            std::memset(pool.olsTime.data() + kBlockSize, 0, sizeof(float) * kBlockSize);
             std::memset(prev, 0, sizeof(float) * kBlockSize);
         }
-        rtFft_.forwardUnorderedAligned(olsTime_.data(),
-                                       fdlRing_[s].data() + static_cast<size_t>(fdlHead_) * kFftSize);
+        pool.rtFft.forwardUnorderedAligned(pool.olsTime.data(),
+                                           pool.fdlRing[s].data() + static_cast<size_t>(fdlHead_) * kFftSize);
     }
 
     // 3. Evaluate active slot (plus smooth 10 ms OLS crossfade when transitioning!)
     if (rtFadeRem_ > 0 && rtPrevSlot_ >= 0 && rtPrevSlot_ < kNumSlots) {
-        runSlotFdl(*slots_[rtPrevSlot_], tmpOutL_.data(), tmpOutR_.data());
-        runSlotFdl(*slots_[rtCurSlot_], outL, outR);
+        runSlotFdl(*pool.slots[rtPrevSlot_], tmpOutL_.data(), tmpOutR_.data());
+        runSlotFdl(*pool.slots[rtCurSlot_], outL, outR);
         const float invF = 1.0f / static_cast<float>(fadeTotal_);
         for (int i = 0; i < kBlockSize; ++i) {
             const float t = (rtFadeRem_ > 0) ? (1.0f - static_cast<float>(rtFadeRem_) * invF) : 1.0f;
@@ -1613,11 +1650,11 @@ void Discrete71Convolver::processBlock(const float* const spk7[kNumSpeakers],
             outR[i] = tmpOutR_[static_cast<size_t>(i)] + t * (outR[i] - tmpOutR_[static_cast<size_t>(i)]);
         }
         if (rtFadeRem_ == 0) {
-            slots_[rtPrevSlot_]->inUseByRt.store(false, std::memory_order_release);
+            pool.slots[rtPrevSlot_]->inUseByRt.store(false, std::memory_order_release);
             rtPrevSlot_ = -1;
         }
     } else {
-        runSlotFdl(*slots_[rtCurSlot_], outL, outR);
+        runSlotFdl(*pool.slots[rtCurSlot_], outL, outR);
     }
 }
 

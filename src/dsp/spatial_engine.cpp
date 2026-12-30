@@ -1,4 +1,5 @@
 #include "dsp/spatial_engine.h"
+#include "dsp/obr_calibration_tables.h"
 
 #include <algorithm>
 #include <cmath>
@@ -47,10 +48,15 @@ bool SpatialEngine::prepare(int sampleRate) {
     const float refEnergy = std::clamp(refGain * refGain, 0.10f, 1.5f);
     discreteConvolver_.prepare(sampleRate, refEnergy);
 
-    // Measure OBR 3OA BS.1770 diffuse-field reference energies for {Ambient, Direct, Reverberant}
-    // via unit-impulse probing (touches 0 lines of obr_pool.* -> 0.000e+00 OBR parity guaranteed!).
+    // Look up 0-ULP pre-baked OBR 3OA BS.1770 diffuse-field reference energies for standard SRs
+    // (eliminates 1,136 OBR decodes + 96 x 16384-pt FFTs on cold startup; falls back dynamically for non-table SRs!).
     float ref3OAEnergy[3] = { 0.36f, 0.36f, 0.36f };
-    {
+    auto bakedCal = std::make_unique<obr_cal::BakedObrSrCal>();
+    if (obr_cal::lookupBakedCalibration(sampleRate, *bakedCal)) {
+        ref3OAEnergy[0] = bakedCal->ref3OAEnergy[0];
+        ref3OAEnergy[1] = bakedCal->ref3OAEnergy[1];
+        ref3OAEnergy[2] = bakedCal->ref3OAEnergy[2];
+    } else {
         std::array<float, kBlockSize> impBlk{}, zeroBlk{}, oL{}, oR{};
         impBlk[0] = 1.0f;
         const float* inPtrs[16] = {};

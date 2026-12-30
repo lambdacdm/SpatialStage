@@ -196,6 +196,8 @@ struct WorkshopCompileResult {
     RoomProfile roomProfile = RoomProfile::Ambient;
     VirtualRoom virtualRoom = VirtualRoom::ListeningRoom;
     float roomDistanceM = 1.5f;
+    WorkshopSceneFrame initialFrame{};
+    bool hasInitialFrame = false;
 };
 
 }  // namespace spatial

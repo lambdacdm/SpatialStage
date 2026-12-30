@@ -179,7 +179,39 @@ private:
     void renderLeftPresetSidebar(float width, float height);
     void renderLiveSceneAppStrip(SceneSlot slot, bool isGreen, float width, float stripH);
     void renderPageSoundstage(float width, float height);
+    void renderSoundstageOnboardingCard(ImDrawList* rdl, float colPadX, float colPadTop, float rw);
+    struct SoundstageAdvSliderCtx {
+        float px = 0.0f;
+        float inW = 0.0f;
+        float segBtnH = 30.0f;
+        bool compact = false;
+        SceneSlot curSlot = SceneSlot::Music;
+        bool isGreen = false;
+        bool enabled = true;
+        bool isNative = false;
+        bool isHt = false;
+        bool isEaryMode = false;
+        bool isDiscreteOnlyPinna = false;
+        bool isWetBrirActive = false;
+        VirtualRoom curVr = VirtualRoom::ListeningRoom;
+        float distMinM = 0.5f;
+        float distMaxM = 4.0f;
+        float distDefM = 1.5f;
+    };
+    void renderSoundstageAdvancedSliders(const SoundstageAdvSliderCtx& ctx, bool& changed);
     void renderPageEqualizer(float width, float height);
+    struct ProQPresetPopupCtx {
+        ImVec2 colP0{};
+        ImVec2 colP1{};
+        ImVec2 winScrP0{};
+        float topY = 0.0f;
+        int curFrame = 0;
+        EqPresetId curActiveId = EqPresetId::None;
+        bool customSlotActive = false;
+        bool hpBound = false;
+        bool isHt = false;
+    };
+    void renderProQPresetLibraryPopup(const ProQPresetPopupCtx& ctx);
     void renderPageHearing(float width, float height);
     void renderPageAppsGlobal(float width, float height);
     void renderPageWorkshop(float width, float height);
@@ -255,6 +287,7 @@ private:
 
     // Spatial Workshop UI helpers (gui_workshop_page.cpp & gui_workshop_dome.cpp)
     void initWorkshopUi();
+    void ensureWorkshopScriptCompiled();
     void refreshUserWorkshopPresets();
     void loadWorkshopPresetByIndex(int idx, bool autoEnable);
     bool applyWorkshopScriptText(std::string_view raw, bool autoEnable, bool saveAsDraft,

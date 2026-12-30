@@ -35,7 +35,9 @@ set(SPATIAL_DSP_SOURCES
     src/dsp/fft_wrapper.cpp
     src/dsp/upmixer_widestage_3oa.cpp
     src/dsp/upmixer_widestage_3oa_avx2.cpp
+    src/dsp/obr_calibration_tables.cpp
     src/dsp/obr_pool.cpp
+    src/dsp/room_asset_registry.cpp
     src/dsp/cinema_room_asset.cpp
     src/dsp/concert_room_asset.cpp
     src/dsp/adjustable_room_3oa.cpp
@@ -112,6 +114,8 @@ add_executable(dsp_tests
     tests/dsp_tests_eq_hearing.cpp
     tests/dsp_tests_pinna_rooms.cpp
     tests/dsp_tests_bypass.cpp
+    src/platform/win32_dsp_assets.cpp
+    assets/dsp_rooms_only.rc
 )
 target_link_libraries(dsp_tests PRIVATE spatial_app_core)
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/libmysofa/share/MIT_KEMAR_normal_pinna.sofa")
@@ -120,14 +124,33 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/libmysofa/share/MIT_KEMAR_nor
     )
 endif()
 
-add_executable(calibrate_modes tools/calibrate_modes.cpp)
+add_executable(calibrate_modes
+    tools/calibrate_modes.cpp
+    src/platform/win32_dsp_assets.cpp
+    assets/dsp_rooms_only.rc
+)
 target_link_libraries(calibrate_modes PRIVATE spatial_dsp)
 
-add_executable(render_wav_bench tools/render_wav_bench.cpp)
+add_executable(render_wav_bench
+    tools/render_wav_bench.cpp
+    src/platform/win32_dsp_assets.cpp
+    assets/dsp_rooms_only.rc
+)
 target_link_libraries(render_wav_bench PRIVATE spatial_dsp)
 
-add_executable(bake_builtin_hrirs tools/bake_builtin_hrirs.cpp)
+add_executable(bake_builtin_hrirs
+    tools/bake_builtin_hrirs.cpp
+    src/platform/win32_dsp_assets.cpp
+    assets/dsp_rooms_only.rc
+)
 target_link_libraries(bake_builtin_hrirs PRIVATE spatial_dsp)
+
+add_executable(bake_obr_calibration_tables
+    tools/bake_obr_calibration_tables.cpp
+    src/platform/win32_dsp_assets.cpp
+    assets/dsp_rooms_only.rc
+)
+target_link_libraries(bake_obr_calibration_tables PRIVATE spatial_dsp)
 
 # Phase 2 Out-of-process crash & shutdown watchdog (<150 KB, 0% CPU while idle)
 add_executable(spatial_watchdog WIN32 tools/spatial_watchdog.cpp)
@@ -135,10 +158,11 @@ target_include_directories(spatial_watchdog PRIVATE src)
 target_link_libraries(spatial_watchdog PRIVATE ole32 runtimeobject shell32 user32)
 
 # Phase 2/4 Automated drift resampler, Home Theater 7.1, SessionSentinel, AppRouter SEH, UpdateChecker & AutoEqStore test suite
-# NOTE: assets/autoeq_db.rc MUST be attached directly to executables (NEVER a STATIC lib, or MSVC link.exe drops RCDATA 401!)
+# NOTE: Single combined .rc attached directly to executables (NEVER a STATIC lib, and strictly ONE .rc per EXE -> zero LNK1241!)
 add_executable(audio_bridge_tests
     tests/audio_bridge_tests.cpp
-    assets/autoeq_db.rc
+    src/platform/win32_dsp_assets.cpp
+    assets/spatialstage_full.rc
 )
 target_link_libraries(audio_bridge_tests PRIVATE spatial_app_net)
 
@@ -174,7 +198,8 @@ add_executable(SpatialStage WIN32
     src/app/gui_settings_page.cpp
     src/app/gui_app.cpp
     src/app/main.cpp
-    assets/autoeq_db.rc
+    src/platform/win32_dsp_assets.cpp
+    assets/spatialstage_full.rc
 )
 target_compile_definitions(SpatialStage PRIVATE
     SPATIALSTAGE_VERSION_STR="${PROJECT_VERSION}"

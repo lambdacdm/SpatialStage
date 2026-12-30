@@ -54,7 +54,7 @@ public:
     Obr3OAPool(const Obr3OAPool&) = delete;
     Obr3OAPool& operator=(const Obr3OAPool&) = delete;
 
-    bool prepare(int sampleRate, int blockSize);
+    bool prepare(int sampleRate, int blockSize, bool forceDynamicCalibration = false);
 
     int sampleRate() const noexcept { return sampleRate_; }
     int blockSize() const noexcept { return blockSize_; }
@@ -99,7 +99,7 @@ public:
                              int numSamples, bool lfeMinus10Db) const noexcept;
 
 private:
-    bool buildDecoder(int idx, const char* assetPrefix);
+    bool buildDecoder(int idx, const char* assetPrefix, bool deriveRoomCal);
     void buildEncodingMatrices();
     void measureDirectPeakDelay();
 

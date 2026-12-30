@@ -610,12 +610,19 @@ WorkshopEngine::~WorkshopEngine() {
 }
 
 void WorkshopEngine::prepare(int sampleRate, const Obr3OAPool& obrPool) {
-    if (!slots_) {
-        slots_ = std::make_unique<std::array<WorkshopVmSlot, 3>>();
-    }
     sampleRate_ = std::max(8000, sampleRate);
     xfadeTotalSamples_ = std::max(64, static_cast<int>(std::lround(0.015 * static_cast<double>(sampleRate_))));
     delaySmoothAlpha_ = 1.0f - std::exp(-1.0f / std::max(1.0f, static_cast<float>(sampleRate_) * 0.025f));
+    nearProxG_ = tptGFromHz(210.0f, static_cast<float>(sampleRate_));
+
+    // Precompute scalar STFT latency & delay ring capacities (0 heap bytes!)
+    const int srMult = (sampleRate_ > 128000) ? 4 : ((sampleRate_ > 64000) ? 2 : 1);
+    anaSize_     = 1024 * srMult;
+    hopSize_     = 64 * srMult;
+    fftSize_     = 2048 * srMult;
+    stftLatency_ = anaSize_ - hopSize_;
+    ringCap_     = nextPow2(static_cast<int>(std::ceil(static_cast<double>(sampleRate_) * 1.15)) + stftLatency_ + 512);
+    ringMask_    = ringCap_ - 1;
 
     // Derive exact binaural center loudness scale so C(0°, gain=1) matches L(+30°)+R(-30°)
     {
@@ -640,21 +647,47 @@ void WorkshopEngine::prepare(int sampleRate, const Obr3OAPool& obrPool) {
         centerScale_ = std::clamp(static_cast<float>(std::sqrt(pStereo / pCenter)), 1.25f, 1.85f);
     }
 
+    // Lazy RAM (Step 3B): On normal boot when Workshop hasn't been entered, allocate ZERO bytes (~6.3 MiB saved)!
+    // If Workshop was already initialized (e.g. live SR switch while audio bridge is stopped), rebuild RT buffers cleanly.
+    std::lock_guard<std::mutex> uiLock(uiCompileMu_);
+    if (rtReady_.load(std::memory_order_acquire)) {
+        prepareRtBuffersLocked();
+    }
+}
+
+void WorkshopEngine::prepareRtBuffersLocked() {
+    if (!slots_) {
+        slots_ = std::make_unique<std::array<WorkshopVmSlot, 3>>();
+    }
     prepareStft(sampleRate_);
     wsLr4_.prepare(sampleRate_, 80.0f, 16384);
     bassLp4_.prepare(static_cast<double>(sampleRate_), 80.0);
     meterDet_.prepare(sampleRate_);
-    nearProxG_ = tptGFromHz(210.0f, static_cast<float>(sampleRate_));
 
-    // Shared 10-channel circular delay pool (>= 1.15s + stftLatency_)
     ringCap_ = nextPow2(static_cast<int>(std::ceil(static_cast<double>(sampleRate_) * 1.15)) + stftLatency_ + 512);
     ringMask_ = ringCap_ - 1;
     for (int c = 0; c < kNumRingCh; ++c) {
         ring_[static_cast<size_t>(c)].assign(static_cast<size_t>(ringCap_), 0.0f);
     }
     ringWrite_ = 0;
+    ringValidSamples_ = 0;
 
-    resetDspStateOnly();
+    // Reset DSP states cleanly (note: resetDspStateOnly guards on rtReady_, so clear directly here!)
+    resetStft();
+    wsLr4_.reset();
+    bassLp4_.reset();
+    meterDet_.reset();
+    bassBypassMix_ = 1.0f;
+    bassBypassInited_ = false;
+    lastBassDelaySamp_ = 0;
+    nearDrainBlocks_ = 0;
+    nearAlignL_.fill(0.0f);
+    nearAlignR_.fill(0.0f);
+    nearAlignWrite_ = 0;
+    banks_[0].reset();
+    banks_[1].reset();
+    xfadeSamplesLeft_ = 0;
+    std::memset(radarSmooth_, 0, sizeof(radarSmooth_));
 }
 
 void WorkshopEngine::prepareStft(int sampleRate) {
@@ -733,6 +766,7 @@ void WorkshopEngine::resetStft() noexcept {
 }
 
 void WorkshopEngine::resetDspStateOnly(bool nativeSurround) noexcept {
+    if (!rtReady_.load(std::memory_order_acquire)) return;
     resetStft();
     wsLr4_.reset();
     bassLp4_.reset();
@@ -767,7 +801,10 @@ void WorkshopEngine::resetDspStateOnly(bool nativeSurround) noexcept {
 
 WorkshopCompileResult WorkshopEngine::compileAndPublishScript(std::string_view rawInput) {
     std::lock_guard<std::mutex> uiLock(uiCompileMu_);
-    if (!slots_) {
+    const bool firstInit = !rtReady_.load(std::memory_order_acquire);
+    if (firstInit) {
+        prepareRtBuffersLocked();
+    } else if (!slots_) {
         slots_ = std::make_unique<std::array<WorkshopVmSlot, 3>>();
     }
     auto& slots = *slots_;
@@ -809,10 +846,40 @@ WorkshopCompileResult WorkshopEngine::compileAndPublishScript(std::string_view r
         (distCm << 4);
     compiledRoomSpec_.store(packedSpec, std::memory_order_release);
 
+    // Seed static t=0 telemetry snapshot immediately so the 3D Orbital Sound Dome displays accurate
+    // initial orbs even when system audio is silent (0-FPS idle gate)!
+    if (res.hasInitialFrame) {
+        WorkshopTelemetrySnapshot initTel{};
+        initTel.activeRoom = res.roomProfile;
+        initTel.virtualRoom = res.virtualRoom;
+        initTel.roomDistanceM = res.roomDistanceM;
+        initTel.usesStft = slot.usesStftStereo;
+        initTel.inputChannels = 2;
+        const uint32_t objN = std::min<uint32_t>(res.initialFrame.objectCount, static_cast<uint32_t>(kMaxWorkshopObjects));
+        initTel.objectCount = objN;
+        for (uint32_t m = 0; m < objN; ++m) {
+            const auto& ob = res.initialFrame.objects[m];
+            auto& dst = initTel.objects[m];
+            dst.azDeg = ob.azDeg;
+            dst.elDeg = ob.elDeg;
+            dst.rawAzDeg = ob.azDeg;
+            dst.rawElDeg = ob.elDeg;
+            dst.gain = ob.gain;
+            dst.visRadius = ob.visRadius;
+            dst.source = static_cast<uint8_t>(ob.source);
+            dst.colorGroup = workshopSourceColorGroup(ob.source);
+            dst.active = 1;
+        }
+        telemetryBuf_.write(initTel);
+    }
+
     slot.state.store(WorkshopSlotState::Published, std::memory_order_relaxed);
     const int superseded = pendingSlot_.exchange(idx, std::memory_order_acq_rel);
     if (superseded >= 0) {
         slots[static_cast<size_t>(superseded)].state.store(WorkshopSlotState::Free, std::memory_order_release);
+    }
+    if (firstInit) {
+        rtReady_.store(true, std::memory_order_release);
     }
     return res;
 }
@@ -1493,6 +1560,23 @@ void WorkshopEngine::processBlock(const float* inL, const float* inR,
                                   int obrPeakDelaySamples) noexcept {
     const bool hasNative = (nativeCh != nullptr && nativeChCount >= 6);
     const bool isHomeTheater = (outHtLfe != nullptr);
+
+    if (!rtReady_.load(std::memory_order_acquire)) {
+        for (int q = 0; q < kNumSH; ++q) {
+            if (outShAmb && outShAmb[q]) std::memset(outShAmb[q], 0, sizeof(float) * kBlockSize);
+            if (outShDir && outShDir[q]) std::memset(outShDir[q], 0, sizeof(float) * kBlockSize);
+        }
+        if (outLoDelL) std::memset(outLoDelL, 0, sizeof(float) * kBlockSize);
+        if (outLoDelR) std::memset(outLoDelR, 0, sizeof(float) * kBlockSize);
+        if (outRadar32) std::memset(outRadar32, 0, sizeof(float) * kRadarSectors);
+        if (outHtLfe) std::memset(outHtLfe, 0, sizeof(float) * kBlockSize);
+        if (outNearL) std::memset(outNearL, 0, sizeof(float) * kBlockSize);
+        if (outNearR) std::memset(outNearR, 0, sizeof(float) * kBlockSize);
+        outInfo = BlockOutputInfo{};
+        outInfo.activeRoom = fallbackRoom;
+        outInfo.useBassBypass = false;
+        return;
+    }
 
     // 1. Wait-free pickup of any newly compiled Lua VM slot
     const int nextSlot = pendingSlot_.exchange(-1, std::memory_order_acq_rel);

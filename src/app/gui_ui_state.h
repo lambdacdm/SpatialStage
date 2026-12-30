@@ -153,6 +153,8 @@ struct UiFrameFingerprint {
     int levelerStrength = 0;
     bool personalHearingEnabled = false;
     uint32_t personalHearingEpoch = 0;
+    bool workshopPostEditSync = false;
+    bool workshopScriptCompiled = false;
 
     bool operator==(const UiFrameFingerprint&) const noexcept = default;
 };
@@ -359,6 +361,7 @@ struct WorkshopUiState {
     std::array<char, 32768> codeBuf{};
     int codeEpoch = 0;
     bool codeDirty = false;
+    bool scriptCompiled = false;
     bool lastCompileOk = true;
     int lastErrorLine = 0;
     std::string lastErrorMsg;
@@ -366,6 +369,8 @@ struct WorkshopUiState {
     std::string toastText;
     ImU32 toastCol = 0;
     float toastTimerSec = 0.0f;
+    float postEditSyncSec = 0.0f;   // 0.20 s window after preset/slider/orb edit so 3D dome refreshes cleanly even while silent
+    bool wasWorkshopSilent = true;  // Tracks silence -> active transitions to clear stale comet trails
 
     // Interactive 3D dome orb dragging & guidance state
     int hoveredOrb = -1;

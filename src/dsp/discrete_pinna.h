@@ -107,6 +107,8 @@ public:
 
     // RT-safe read of active slot timing & bass alignment metrics (published atomically with slot!).
     PinnaSlotMetrics activeMetricsRt() const noexcept;
+    // Diagnostic helper verifying lazy RAM deferral (false on default KU100 boot until first build!).
+    bool isRtAllocated() const noexcept { return rtReady_.load(std::memory_order_acquire); }
 
     // Helper: expose 14ch raw HeSuVi WAV channel mapping test entry point
     static const char* profileDisplayName(PinnaProfileId id) noexcept;
@@ -123,6 +125,19 @@ private:
         std::atomic<bool> inUseByRt{false};
     };
 
+    struct RtPool {
+        RealFFT rtFft;
+        AlignedFloatBuf prevIn[kNumSpeakers];   // 256 samples per speaker
+        AlignedFloatBuf olsTime;                // 512 samples
+        AlignedFloatBuf fdlRing[kNumSpeakers];  // kMaxParts * kFftSize per speaker
+        AlignedFloatBuf accL;                   // 512 samples
+        AlignedFloatBuf accR;                   // 512 samples
+        AlignedFloatBuf ifftOutL;               // 512 samples
+        AlignedFloatBuf ifftOutR;               // 512 samples
+        std::unique_ptr<KernelSlot> slots[kNumSlots];
+    };
+
+    void ensureRtPoolAllocatedLocked();
     void synthesizeBuiltIn14ch(PinnaProfileId profile, int sampleRate,
                                std::array<std::vector<float>, 14>& out14) const;
     void applyDryEarlyReflections(std::array<std::vector<float>, 14>& ir14,
@@ -142,23 +157,18 @@ private:
     int fadeTotal_ = 480;
     float refBinauralEnergy_ = 1.0f;
     bool prepared_ = false;
+    bool buildFftPrepared_ = false;
 
-    // RT FFT + Overlap-Save input history + shared FDL ring (ALL heap-allocated in prepare()!)
-    RealFFT rtFft_;
+    // Lazy heap-allocated RT pool (~7.88 MiB saved on default OBR KU100 boot!).
+    // Published once via rtReady_ release/acquire barrier -> 100% wait-free & 0 RT allocs!
     RealFFT buildFft_;
-    AlignedFloatBuf prevIn_[kNumSpeakers];   // 256 samples per speaker
-    AlignedFloatBuf olsTime_;                // 512 samples
-    AlignedFloatBuf fdlRing_[kNumSpeakers];  // kMaxParts * kFftSize per speaker
-    AlignedFloatBuf accL_;                   // 512 samples
-    AlignedFloatBuf accR_;                   // 512 samples
-    AlignedFloatBuf ifftOutL_;               // 512 samples
-    AlignedFloatBuf ifftOutR_;               // 512 samples
+    std::unique_ptr<RtPool> rtPool_;
+    std::atomic<bool> rtReady_{false};
     std::array<float, kBlockSize> tmpOutL_{};
     std::array<float, kBlockSize> tmpOutR_{};
     int fdlHead_ = 0;
 
-    // Wait-free 4-slot kernel pool
-    std::unique_ptr<KernelSlot> slots_[kNumSlots];
+    // Wait-free 4-slot kernel pool indices
     std::atomic<int> pendingSlot_{-1};
     int rtCurSlot_ = 0;
     int rtPrevSlot_ = -1;

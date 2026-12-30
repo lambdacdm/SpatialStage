@@ -719,6 +719,351 @@ void SpatialStageApp::renderSceneEqPresetBlock(SceneSlot slot, bool isGreen, flo
 }
 
 // =============================================================================
+// PAGE 0 HELPERS: ONBOARDING CARD & ADVANCED SURROUND SLIDERS (STEP 3E SLICE)
+// =============================================================================
+void SpatialStageApp::renderSoundstageOnboardingCard(ImDrawList* rdl, float colPadX,
+                                                     float colPadTop, float rw) {
+    const float cardX = colPadX;
+    const float cardY = colPadTop;
+    const float cardPadX = dp(22.0f);
+    const float cardPadY = dp(20.0f);
+    const float innerW = rw - cardPadX * 2.0f;
+    const ImVec2 cardScrP0(ImGui::GetWindowPos().x + cardX, ImGui::GetWindowPos().y + cardY);
+
+    rdl->ChannelsSplit(2);
+    rdl->ChannelsSetCurrent(1);
+
+    ImGui::SetCursorPos(ImVec2(cardX + cardPadX, cardY + cardPadY));
+    ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, typo::kCardTitle);
+    ImGui::TextColored(ImVec4(0.95f, 0.97f, 1.0f, 1.0f), "安装免费虚拟声卡，开启空间音效");
+    ImGui::PopFont();
+
+    ImGui::Dummy(ImVec2(0, dp(4)));
+    ImGui::SetCursorPosX(cardX + cardPadX);
+    ImGui::PushFont(fonts_.regular, typo::kBody);
+    DrawWrappedTextUtf8("Windows 需要借助虚拟声卡将系统音频送入空间引擎，装一次永久免维护。",
+                        innerW, ImVec4(0.70f, 0.78f, 0.88f, 1.0f), dp(2.0f));
+    ImGui::PopFont();
+
+    ImGui::Dummy(ImVec2(0, dp(16)));
+    ImGui::PushFont(fonts_.regular, typo::kControl);
+    const float badgeD = dp(26.0f);
+    const float txtX = cardX + cardPadX + badgeD + dp(12.0f);
+    const float txtMaxW = std::max(dp(120.0f), innerW - badgeD - dp(12.0f));
+    const float stepLineH = ImGui::GetTextLineHeight();
+    auto drawOnboardStep = [&](const char* num, const char* body) {
+        const float rowY = ImGui::GetCursorPosY();
+        ImGui::SetCursorPos(ImVec2(cardX + cardPadX, rowY));
+        const ImVec2 sp = ImGui::GetCursorScreenPos();
+        const ImVec2 c(sp.x + badgeD * 0.5f, sp.y + stepLineH * 0.5f);
+        rdl->AddCircleFilled(c, badgeD * 0.5f, IM_COL32(38, 216, 246, 40), 20);
+        rdl->AddCircle(c, badgeD * 0.5f, IM_COL32(38, 216, 246, 185), 20, 1.15f);
+        ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, typo::kCaption);
+        const ImVec2 nts = ImGui::CalcTextSize(num);
+        rdl->AddText(ImVec2(c.x - nts.x * 0.5f, c.y - nts.y * 0.5f), kColCyanBright, num);
+        ImGui::PopFont();
+
+        ImGui::SetCursorPos(ImVec2(txtX, rowY));
+        DrawWrappedTextUtf8(body, txtMaxW, ImVec4(0.88f, 0.93f, 0.99f, 1.0f), dp(3.0f));
+        ImGui::Dummy(ImVec2(0, dp(12)));
+    };
+
+    drawOnboardStep("1", "下载并安装免费 VB-Cable：前往官网安装（也可使用 Voicemeeter），装完无需常驻打开。");
+    drawOnboardStep("2", "安装后点击「刷新检测」即可开声；若玩原生 7.1 游戏，可在声音面板「配置」中选 7.1 环绕。");
+    ImGui::PopFont();
+
+    ImGui::Dummy(ImVec2(0, dp(8)));
+    const float bGap = dp(12.0f);
+    const float bHalfW = std::floor((innerW - bGap) * 0.5f);
+    const float bPrimaryH = dp(44.0f);
+    const float bSecH = dp(40.0f);
+    ImGui::PushFont(fonts_.regular, typo::kAction);
+
+    // Full-width primary CTA (blue highlight shifts cleanly to "安装后刷新检测" once user clicks download!)
+    ImGui::SetCursorPosX(cardX + cardPadX);
+    if (DolbyOutlineButton("下载免费 VB-Cable##ob_vbc", ImVec2(innerW, bPrimaryH), dpiScale_, !onboardingDownloadClicked_)) {
+        onboardingDownloadClicked_ = true;
+        audioCtrl_.capturePreInstallDefaults();
+        ShellExecuteW(nullptr, L"open", L"https://vb-audio.com/Cable/", nullptr, nullptr, SW_SHOWNORMAL);
+    }
+
+    ImGui::Dummy(ImVec2(0, dp(10)));
+    ImGui::PushFont(fonts_.regular, typo::kBody);
+    ImGui::SetCursorPosX(cardX + cardPadX);
+    if (DolbyOutlineButton("刷新检测##ob_ref", ImVec2(bHalfW, bSecH), dpiScale_, onboardingDownloadClicked_)) {
+        audioCtrl_.restorePreInstallDefaultsAndRefresh();
+    }
+    ImGui::SameLine(0, bGap);
+    if (DolbyOutlineButton("打开系统声音面板 (7.1)##ob_cpl", ImVec2(bHalfW, bSecH), dpiScale_)) {
+        ShellExecuteW(nullptr, L"open", L"mmsys.cpl", nullptr, nullptr, SW_SHOWNORMAL);
+    }
+    ImGui::PopFont();
+    ImGui::PopFont();
+
+    const float cardActualH = (ImGui::GetItemRectMax().y - cardScrP0.y) + cardPadY;
+    rdl->ChannelsSetCurrent(0);
+    rdl->AddRectFilled(cardScrP0, ImVec2(cardScrP0.x + rw, cardScrP0.y + cardActualH),
+                       IM_COL32(16, 23, 38, 195), dp(12.0f));
+    rdl->AddRect(cardScrP0, ImVec2(cardScrP0.x + rw, cardScrP0.y + cardActualH),
+                 IM_COL32(38, 216, 246, 95), dp(12.0f));
+    rdl->AddRectFilled(ImVec2(cardScrP0.x, cardScrP0.y + dp(12.0f)),
+                       ImVec2(cardScrP0.x + dp(3.0f), cardScrP0.y + cardActualH - dp(12.0f)),
+                       kColCyan, 1.5f);
+    rdl->ChannelsMerge();
+
+    ImGui::SetCursorPos(ImVec2(cardX + dp(4.0f), cardY + cardActualH + dp(12.0f)));
+    ImGui::PushFont(fonts_.regular, typo::kCaption);
+    DrawWrappedTextUtf8("装好后顶部「均衡 / 听觉 / 应用」与左侧预设将自动解锁；「设置」页随时可用。",
+                        rw - dp(8.0f), ImVec4(0.55f, 0.62f, 0.74f, 0.92f), dp(2.0f));
+    ImGui::PopFont();
+}
+
+void SpatialStageApp::renderSoundstageAdvancedSliders(const SoundstageAdvSliderCtx& ctx, bool& changed) {
+    const float px = ctx.px;
+    const float inW = ctx.inW;
+    const float segBtnH = ctx.segBtnH;
+    const bool compact = ctx.compact;
+    const SceneSlot curSlot = ctx.curSlot;
+    const bool isGreen = ctx.isGreen;
+    const bool enabled = ctx.enabled;
+    const bool isNative = ctx.isNative;
+    const bool isHt = ctx.isHt;
+    const bool isEaryMode = ctx.isEaryMode;
+    const bool isDiscreteOnlyPinna = ctx.isDiscreteOnlyPinna;
+    const bool isWetBrirActive = ctx.isWetBrirActive;
+    const VirtualRoom curVr = ctx.curVr;
+    const bool isStereo20 = !isHt && !isNative && (config_.params.engineMode == EngineMode::VirtualStereo20);
+
+    // Quantized 0.1 m Listening Distance slider inside Advanced Drawer (always accessible in all scenes!)
+    if (!isHt) {
+        const bool advDistActive = enabled && !isWetBrirActive;
+        const float dRowY = ImGui::GetCursorPosY();
+        ImGui::SetCursorPosX(px);
+        ImGui::PushFont(fonts_.regular, compact ? typo::kBody : typo::kControlStrong);
+        ImGui::TextColored(advDistActive ? ImVec4(0.84f, 0.89f, 0.96f, 1.0f) : ImVec4(0.50f, 0.56f, 0.66f, 1.0f), "听音距离");
+        ImGui::PopFont();
+        char dBuf[24];
+        std::snprintf(dBuf, sizeof(dBuf), "%.1f m", clampListeningDistanceM(curVr, config_.params.listeningDistanceM));
+        ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, typo::kBody);
+        ImGui::SetCursorPos(ImVec2(px + inW - ImGui::CalcTextSize(dBuf).x, dRowY));
+        ImGui::TextColored(advDistActive ? ImVec4(0.15f, 0.85f, 0.96f, 1.0f) : ImVec4(0.50f, 0.56f, 0.66f, 0.9f), "%s", dBuf);
+        ImGui::PopFont();
+        if (!advDistActive) ImGui::BeginDisabled();
+        ImGui::SetCursorPosX(px);
+        float dVal = clampListeningDistanceM(curVr, config_.params.listeningDistanceM);
+        if (DolbyHSlider("##adv_dist", inW, &dVal, ctx.distMinM, ctx.distMaxM, ctx.distDefM, dpiScale_)) {
+            const float qDist = std::clamp(std::round(dVal * 10.0f) / 10.0f, ctx.distMinM, ctx.distMaxM);
+            if (std::abs(qDist - config_.params.listeningDistanceM) > 0.005f) {
+                config_.params.listeningDistanceM = qDist;
+                ++capsuleEpoch_;
+                changed = true;
+            }
+        }
+        if (ImGui::IsItemDeactivatedAfterEdit()) {
+            syncPinnaRoomIfNeeded(config_.params.roomProfile, nullptr, nullptr, /*isDragging=*/false);
+        }
+        if (!advDistActive) ImGui::EndDisabled();
+        ImGui::Dummy(ImVec2(0, compact ? dp(4.0f) : dp(6.0f)));
+    }
+
+#ifdef SPATIALSTAGE_INTERNAL_AB_BENCH
+    {
+        const bool in71Mode = enabled && !isNative && !isHt &&
+                              (config_.params.engineMode == EngineMode::WideStage71OBR ||
+                               config_.params.engineMode == EngineMode::EaryRef ||
+                               isDiscreteOnlyPinna);
+        const float algY = ImGui::GetCursorPosY();
+        ImGui::SetCursorPosX(px);
+        ImGui::PushFont(fonts_.regular, compact ? typo::kBody : typo::kControlStrong);
+        ImGui::TextColored(enabled ? ImVec4(0.84f, 0.89f, 0.96f, 1.0f) : ImVec4(0.50f, 0.56f, 0.66f, 1.0f), "7.1 环绕算法");
+        ImGui::PopFont();
+        ImGui::PushFont(fonts_.regular, typo::kCaption);
+        const char* algNote = in71Mode ? "当前生效" : "虚拟 7.1 时生效";
+        ImGui::SetCursorPos(ImVec2(px + inW - ImGui::CalcTextSize(algNote).x, algY + dp(1.0f)));
+        if (in71Mode) ImGui::TextColored(ImVec4(0.15f, 0.85f, 0.96f, 1.0f), "%s", algNote);
+        else          ImGui::TextDisabled("%s", algNote);
+        ImGui::PopFont();
+
+        ImGui::SetCursorPos(ImVec2(px, algY + (compact ? dp(21.0f) : dp(24.0f))));
+        if (!enabled || isNative || isHt) ImGui::BeginDisabled();
+        ImGui::PushFont(fonts_.regular, compact ? typo::kAction : typo::kControl);
+        const char* algLbls[2] = {
+            "SpatialStage",
+            (inW < dp(430.0f)) ? "Eary Expander" : "Eary's Spatial Expander"
+        };
+        int algIdx = (preferred71Engine_ == EngineMode::EaryRef) ? 1 : 0;
+        if (DolbySegmented("##adv_71_alg", algLbls, 2, &algIdx, inW, segBtnH, dpiScale_)) {
+            preferred71Engine_ = (algIdx == 1) ? EngineMode::EaryRef : EngineMode::WideStage71OBR;
+            if (in71Mode) {
+                config_.params.engineMode = preferred71Engine_;
+                changed = true;
+            }
+        }
+        ImGui::PopFont();
+        if (!enabled || isNative || isHt) ImGui::EndDisabled();
+        ImGui::Dummy(ImVec2(0, compact ? dp(5.0f) : dp(8.0f)));
+    }
+#endif
+
+    // Latency & Resolution Mode
+    const bool latDisabled = !enabled || isNative || isStereo20 || isEaryMode;
+    {
+        const float latY = ImGui::GetCursorPosY();
+        ImGui::SetCursorPosX(px);
+        ImGui::PushFont(fonts_.regular, compact ? typo::kBody : typo::kControlStrong);
+        ImGui::TextColored(latDisabled ? ImVec4(0.50f, 0.56f, 0.66f, 1.0f) : ImVec4(0.84f, 0.89f, 0.96f, 1.0f),
+                           "延迟与解析模式");
+        ImGui::PopFont();
+        ImGui::SetCursorPos(ImVec2(px, latY + (compact ? dp(21.0f) : dp(24.0f))));
+        if (latDisabled) ImGui::BeginDisabled();
+        ImGui::PushFont(fonts_.regular, compact ? typo::kAction : typo::kControl);
+        const char* latLbls[3] = { "低延迟 9.3ms", "平衡 20ms", "高解析 40ms" };
+        int latIdx = static_cast<int>(config_.params.latencyMode);
+        if (DolbySegmented("##adv_lat", latLbls, 3, &latIdx, inW, segBtnH, dpiScale_)) {
+            config_.params.latencyMode = static_cast<LatencyMode>(latIdx);
+            changed = true;
+        }
+        ImGui::PopFont();
+        if (latDisabled) ImGui::EndDisabled();
+        ImGui::Dummy(ImVec2(0, compact ? dp(6.0f) : dp(9.0f)));
+    }
+
+    // Surround Acoustic Fine-Tuning Sliders
+    const SceneProfile defProf = ConfigStore::defaultSceneProfile(isGreen, curSlot);
+    auto advSlider = [&](const char* sliderId, const char* lbl, const char* tip,
+                         float* val, float vmin, float vmax, float vdef, const char* fmt, bool pctScale) {
+        const float sRowY = ImGui::GetCursorPosY();
+        ImGui::SetCursorPosX(px);
+        ImGui::PushFont(fonts_.regular, compact ? typo::kBody : typo::kControlStrong);
+        ImGui::Text("%s", lbl);
+        if (tip && *tip && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
+            DolbyTooltip(tip, dpiScale_);
+        }
+        ImGui::PopFont();
+        char vb[28];
+        std::snprintf(vb, sizeof(vb), fmt, pctScale ? (*val * 100.0f) : *val);
+        ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, typo::kBody);
+        ImGui::SetCursorPos(ImVec2(px + inW - ImGui::CalcTextSize(vb).x, sRowY));
+        ImGui::TextColored(ImVec4(0.15f, 0.85f, 0.96f, 1.0f), "%s", vb);
+        ImGui::PopFont();
+        ImGui::SetCursorPosX(px);
+        if (DolbyHSlider(sliderId, inW, val, vmin, vmax, vdef, dpiScale_)) {
+            changed = true;
+        }
+        if (tip && *tip && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
+            DolbyTooltip(tip, dpiScale_);
+        }
+        ImGui::Dummy(ImVec2(0, compact ? dp(4.0f) : dp(6.0f)));
+    };
+
+    if (isEaryMode) {
+        if (!enabled) ImGui::BeginDisabled();
+        advSlider("##adv_eary_leak", "中置泄漏", "正中能量向左右前场铺开",
+                  &config_.params.earyLeakCenter, 0.0f, 1.5f, 0.00f, "%.2f", false);
+        advSlider("##adv_eary_xtalk", "Crosstalk（串扰平滑）", "相邻声道轻微串扰过渡",
+                  &config_.params.earyCrosstalk, 0.0f, 0.5f, 0.10f, "%.2f", false);
+        advSlider("##adv_eary_rear", "Rear Bias（后置偏置）", "侧向与后置环绕能量倾向",
+                  &config_.params.earyRearBias, 0.0f, 1.0f, 0.50f, "%.2f", false);
+        advSlider("##adv_eary_lfe_hz", "LFE 分频点", nullptr,
+                  &config_.params.earyLfeCutoffHz, 40.0f, 200.0f, 80.0f, "%.0f Hz", false);
+        advSlider("##adv_eary_lfe_db", "LFE 增益", nullptr,
+                  &config_.params.earyLfeLevelDb, -12.1f, 12.0f, 0.0f, "%+.1f dB", false);
+        if (!enabled) ImGui::EndDisabled();
+    } else {
+        const bool isWideMode = enabled && !isNative &&
+                                (isHt || config_.params.engineMode == EngineMode::WideStage3OA ||
+                                 config_.params.engineMode == EngineMode::WideStage71OBR);
+        const bool vocActive = enabled && (isWideMode || (isNative && !isHt));
+        const bool diffAmbActive = enabled && !isNative && !isHt && !isDiscreteOnlyPinna &&
+                                   (config_.params.engineMode == EngineMode::WideStage3OA) &&
+                                   (config_.params.roomProfile != RoomProfile::Direct);
+
+        if (!isWideMode) ImGui::BeginDisabled();
+        advSlider("##adv_leak", "中置泄漏",
+                  isWideMode ? "正中人声向左右前场铺开"
+                             : (!enabled ? "开启环绕声虚拟后可调" : "仅全景声 / 虚拟 7.1 模式生效"),
+                  &config_.params.leakCenter, 0.0f, 1.5f, defProf.leakCenter, "%.2f", false);
+        if (!isWideMode) ImGui::EndDisabled();
+
+        if (curSlot != SceneSlot::Movie) {
+            if (!vocActive) ImGui::BeginDisabled();
+            advSlider("##adv_voc", "人声直达清晰度",
+                      vocActive ? "提升正中人声清晰度"
+                                : (!enabled ? "开启环绕声虚拟后可调" : "仅全景声 / 虚拟 7.1 / 原生多声道生效"),
+                      &config_.params.vocalDirectMix, 0.0f, 1.0f, defProf.vocalDirectMix, "%.0f%%", true);
+            if (!vocActive) ImGui::EndDisabled();
+        }
+
+        if (!diffAmbActive) ImGui::BeginDisabled();
+        advSlider("##adv_diff_amb", "房间混响融合度",
+                  diffAmbActive ? "侧后方声场进入虚拟房间的混响比例"
+                                : (!enabled ? "开启环绕声虚拟后可调" : "仅全景声 + 环境反射 / 混响生效"),
+                  &config_.params.diffuseAmbientSend, 0.0f, 1.0f, defProf.diffuseAmbientSend, "%.0f%%", true);
+        if (!diffAmbActive) ImGui::EndDisabled();
+
+        ImGui::Dummy(ImVec2(0, dp(2.0f)));
+        const bool shortTogLbl = (inW < dp(360.0f));
+        if (!isWideMode) ImGui::BeginDisabled();
+        ImGui::SetCursorPosX(px);
+        ImGui::PushFont(fonts_.regular, compact ? typo::kBody : typo::kControl);
+        if (DolbyToggle("##adv_bass_bp", &config_.params.bassBypassEnabled,
+                        shortTogLbl ? "低频纯净保护 (80Hz)：已开" : "低频纯净保护（80Hz 立体声直达）：已开",
+                        shortTogLbl ? "低频纯净保护 (80Hz)：已关" : "低频纯净保护（80Hz 立体声直达）：已关",
+                        dpiScale_)) {
+            changed = true;
+        }
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
+            DolbyTooltip(isWideMode ? "80Hz 以下低频立体声直出，避免低音发散"
+                                    : (!enabled ? "开启环绕声虚拟后可调" : "仅全景声 / 虚拟 7.1 上混模式生效"),
+                         dpiScale_);
+        }
+        ImGui::PopFont();
+        if (!isWideMode) ImGui::EndDisabled();
+    }
+
+    if (!isHt) {
+        ImGui::Dummy(ImVec2(0, dp(6.0f)));
+        const bool natLfeActive = enabled && isNative;
+        const bool shortTogLbl = (inW < dp(360.0f));
+        if (!natLfeActive) ImGui::BeginDisabled();
+        ImGui::SetCursorPosX(px);
+        ImGui::PushFont(fonts_.regular, compact ? typo::kBody : typo::kControl);
+        if (DolbyToggle("##adv_lfe_dry", &config_.params.nativeLfeDryBypass,
+                        shortTogLbl ? "原生 7.1 低音干声直出：已开" : "原生 7.1 低音干声直出（去房间混响尾）：已开",
+                        shortTogLbl ? "原生 7.1 低音干声直出：已关" : "原生 7.1 低音干声直出（去房间混响尾）：已关",
+                        dpiScale_)) {
+            changed = true;
+        }
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
+            DolbyTooltip(natLfeActive ? "低音炮声道绕过房间混响，保持紧实下潜"
+                                      : (!enabled ? "开启环绕声虚拟后可调" : "接入原生 5.1/7.1 音频时生效"),
+                         dpiScale_);
+        }
+        ImGui::PopFont();
+        if (!natLfeActive) ImGui::EndDisabled();
+    }
+
+    if (isHt) {
+        ImGui::Dummy(ImVec2(0, dp(6.0f)));
+        const bool lfeTrimActive = enabled && !isNative && config_.params.bassBypassEnabled;
+        if (!lfeTrimActive) ImGui::BeginDisabled();
+        ImGui::SetCursorPosX(px);
+        ImGui::PushFont(fonts_.regular, compact ? typo::kBody : typo::kControl);
+        if (DolbyToggle("##adv_lfe_trim", &config_.params.lfeTrimMinus10Db,
+                        "HDMI 功放 LFE -10 dB 校准：已开", "HDMI 功放 LFE -10 dB 校准：已关", dpiScale_)) {
+            changed = true;
+        }
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
+            DolbyTooltip(lfeTrimActive ? "适配 +10 dB 解码 LFE 的 AV 功放"
+                                       : "仅家庭影院 2.0 上混模式生效",
+                         dpiScale_);
+        }
+        ImGui::PopFont();
+        if (!lfeTrimActive) ImGui::EndDisabled();
+    }
+}
+
+// =============================================================================
 // VIEW 1: 空间声场 (CONTEXT-AWARE 4-SCENE BLUE/GREEN HERO INTERFACE)
 // =============================================================================
 void SpatialStageApp::renderPageSoundstage(float width, float height) {
@@ -1025,100 +1370,7 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
 
     // ---- MISSING VIRTUAL SINK: REPLACE RIGHT CONTROL PANEL WITH SPACIOUS 3-STEP ONBOARDING CARD ----
     if (missingVirtualSink) {
-        const float cardX = colPadX;
-        const float cardY = colPadTop;
-        const float cardPadX = dp(22.0f);
-        const float cardPadY = dp(20.0f);
-        const float innerW = rw - cardPadX * 2.0f;
-        const ImVec2 cardScrP0(ImGui::GetWindowPos().x + cardX, ImGui::GetWindowPos().y + cardY);
-
-        rdl->ChannelsSplit(2);
-        rdl->ChannelsSetCurrent(1);
-
-        ImGui::SetCursorPos(ImVec2(cardX + cardPadX, cardY + cardPadY));
-        ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, typo::kCardTitle);
-        ImGui::TextColored(ImVec4(0.95f, 0.97f, 1.0f, 1.0f), "安装免费虚拟声卡，开启空间音效");
-        ImGui::PopFont();
-
-        ImGui::Dummy(ImVec2(0, dp(4)));
-        ImGui::SetCursorPosX(cardX + cardPadX);
-        ImGui::PushFont(fonts_.regular, typo::kBody);
-        DrawWrappedTextUtf8("Windows 需要借助虚拟声卡将系统音频送入空间引擎，装一次永久免维护。",
-                            innerW, ImVec4(0.70f, 0.78f, 0.88f, 1.0f), dp(2.0f));
-        ImGui::PopFont();
-
-        ImGui::Dummy(ImVec2(0, dp(16)));
-        ImGui::PushFont(fonts_.regular, typo::kControl);
-        const float badgeD = dp(26.0f);
-        const float txtX = cardX + cardPadX + badgeD + dp(12.0f);
-        const float txtMaxW = std::max(dp(120.0f), innerW - badgeD - dp(12.0f));
-        const float stepLineH = ImGui::GetTextLineHeight();
-        auto drawOnboardStep = [&](const char* num, const char* body) {
-            const float rowY = ImGui::GetCursorPosY();
-            ImGui::SetCursorPos(ImVec2(cardX + cardPadX, rowY));
-            const ImVec2 sp = ImGui::GetCursorScreenPos();
-            const ImVec2 c(sp.x + badgeD * 0.5f, sp.y + stepLineH * 0.5f);
-            rdl->AddCircleFilled(c, badgeD * 0.5f, IM_COL32(38, 216, 246, 40), 20);
-            rdl->AddCircle(c, badgeD * 0.5f, IM_COL32(38, 216, 246, 185), 20, 1.15f);
-            ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, typo::kCaption);
-            const ImVec2 nts = ImGui::CalcTextSize(num);
-            rdl->AddText(ImVec2(c.x - nts.x * 0.5f, c.y - nts.y * 0.5f), kColCyanBright, num);
-            ImGui::PopFont();
-
-            ImGui::SetCursorPos(ImVec2(txtX, rowY));
-            DrawWrappedTextUtf8(body, txtMaxW, ImVec4(0.88f, 0.93f, 0.99f, 1.0f), dp(3.0f));
-            ImGui::Dummy(ImVec2(0, dp(12)));
-        };
-
-        drawOnboardStep("1", "下载并安装免费 VB-Cable：前往官网安装（也可使用 Voicemeeter），装完无需常驻打开。");
-        drawOnboardStep("2", "安装后点击「刷新检测」即可开声；若玩原生 7.1 游戏，可在声音面板「配置」中选 7.1 环绕。");
-        ImGui::PopFont();
-
-        ImGui::Dummy(ImVec2(0, dp(8)));
-        const float bGap = dp(12.0f);
-        const float bHalfW = std::floor((innerW - bGap) * 0.5f);
-        const float bPrimaryH = dp(44.0f);
-        const float bSecH = dp(40.0f);
-        ImGui::PushFont(fonts_.regular, typo::kAction);
-
-        // Full-width primary CTA (blue highlight shifts cleanly to "安装后刷新检测" once user clicks download!)
-        ImGui::SetCursorPosX(cardX + cardPadX);
-        if (DolbyOutlineButton("下载免费 VB-Cable##ob_vbc", ImVec2(innerW, bPrimaryH), dpiScale_, !onboardingDownloadClicked_)) {
-            onboardingDownloadClicked_ = true;
-            audioCtrl_.capturePreInstallDefaults();
-            ShellExecuteW(nullptr, L"open", L"https://vb-audio.com/Cable/", nullptr, nullptr, SW_SHOWNORMAL);
-        }
-
-        ImGui::Dummy(ImVec2(0, dp(10)));
-        ImGui::PushFont(fonts_.regular, typo::kBody);
-        ImGui::SetCursorPosX(cardX + cardPadX);
-        if (DolbyOutlineButton("刷新检测##ob_ref", ImVec2(bHalfW, bSecH), dpiScale_, onboardingDownloadClicked_)) {
-            audioCtrl_.restorePreInstallDefaultsAndRefresh();
-        }
-        ImGui::SameLine(0, bGap);
-        if (DolbyOutlineButton("打开系统声音面板 (7.1)##ob_cpl", ImVec2(bHalfW, bSecH), dpiScale_)) {
-            ShellExecuteW(nullptr, L"open", L"mmsys.cpl", nullptr, nullptr, SW_SHOWNORMAL);
-        }
-        ImGui::PopFont();
-        ImGui::PopFont();
-
-        const float cardActualH = (ImGui::GetItemRectMax().y - cardScrP0.y) + cardPadY;
-        rdl->ChannelsSetCurrent(0);
-        rdl->AddRectFilled(cardScrP0, ImVec2(cardScrP0.x + rw, cardScrP0.y + cardActualH),
-                           IM_COL32(16, 23, 38, 195), dp(12.0f));
-        rdl->AddRect(cardScrP0, ImVec2(cardScrP0.x + rw, cardScrP0.y + cardActualH),
-                     IM_COL32(38, 216, 246, 95), dp(12.0f));
-        rdl->AddRectFilled(ImVec2(cardScrP0.x, cardScrP0.y + dp(12.0f)),
-                           ImVec2(cardScrP0.x + dp(3.0f), cardScrP0.y + cardActualH - dp(12.0f)),
-                           kColCyan, 1.5f);
-        rdl->ChannelsMerge();
-
-        ImGui::SetCursorPos(ImVec2(cardX + dp(4.0f), cardY + cardActualH + dp(12.0f)));
-        ImGui::PushFont(fonts_.regular, typo::kCaption);
-        DrawWrappedTextUtf8("装好后顶部「均衡 / 听觉 / 应用」与左侧预设将自动解锁；「设置」页随时可用。",
-                            rw - dp(8.0f), ImVec4(0.55f, 0.62f, 0.74f, 0.92f), dp(2.0f));
-        ImGui::PopFont();
-
+        renderSoundstageOnboardingCard(rdl, colPadX, colPadTop, rw);
         if (compact) ImGui::PopStyleVar();
         ImGui::EndChild();
         ImGui::EndChild();
@@ -1644,235 +1896,24 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
                 ImGui::Dummy(ImVec2(0, compact ? dp(5.0f) : dp(8.0f)));
             }
 
-            // Quantized 0.1 m Listening Distance slider inside Advanced Drawer (always accessible in all scenes!)
-            if (!isHt) {
-                const bool advDistActive = enabled && !isWetBrirActive;
-                const float dRowY = ImGui::GetCursorPosY();
-                ImGui::SetCursorPosX(px);
-                ImGui::PushFont(fonts_.regular, compact ? typo::kBody : typo::kControlStrong);
-                ImGui::TextColored(advDistActive ? ImVec4(0.84f, 0.89f, 0.96f, 1.0f) : ImVec4(0.50f, 0.56f, 0.66f, 1.0f), "听音距离");
-                ImGui::PopFont();
-                char dBuf[24];
-                std::snprintf(dBuf, sizeof(dBuf), "%.1f m", clampListeningDistanceM(curVr, config_.params.listeningDistanceM));
-                ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, typo::kBody);
-                ImGui::SetCursorPos(ImVec2(px + inW - ImGui::CalcTextSize(dBuf).x, dRowY));
-                ImGui::TextColored(advDistActive ? ImVec4(0.15f, 0.85f, 0.96f, 1.0f) : ImVec4(0.50f, 0.56f, 0.66f, 0.9f), "%s", dBuf);
-                ImGui::PopFont();
-                if (!advDistActive) ImGui::BeginDisabled();
-                ImGui::SetCursorPosX(px);
-                float dVal = clampListeningDistanceM(curVr, config_.params.listeningDistanceM);
-                if (DolbyHSlider("##adv_dist", inW, &dVal, distMinM, distMaxM, distDefM, dpiScale_)) {
-                    // Exact 0.1 m quantization ensures "1.5 m" hits bit-exact native OBR fast-path!
-                    const float qDist = std::clamp(std::round(dVal * 10.0f) / 10.0f, distMinM, distMaxM);
-                    if (std::abs(qDist - config_.params.listeningDistanceM) > 0.005f) {
-                        config_.params.listeningDistanceM = qDist;
-                        ++capsuleEpoch_;
-                        changed = true;
-                    }
-                }
-                if (ImGui::IsItemDeactivatedAfterEdit()) {
-                    syncPinnaRoomIfNeeded(config_.params.roomProfile, nullptr, nullptr, /*isDragging=*/false);
-                }
-                if (!advDistActive) ImGui::EndDisabled();
-                ImGui::Dummy(ImVec2(0, compact ? dp(4.0f) : dp(6.0f)));
-            }
-
-#ifdef SPATIALSTAGE_INTERNAL_AB_BENCH
-            {
-                const bool in71Mode = enabled && !isNative && !isHt &&
-                                      (config_.params.engineMode == EngineMode::WideStage71OBR ||
-                                       config_.params.engineMode == EngineMode::EaryRef ||
-                                       isDiscreteOnlyPinna);
-                const float algY = ImGui::GetCursorPosY();
-                ImGui::SetCursorPosX(px);
-                ImGui::PushFont(fonts_.regular, compact ? typo::kBody : typo::kControlStrong);
-                ImGui::TextColored(enabled ? ImVec4(0.84f, 0.89f, 0.96f, 1.0f) : ImVec4(0.50f, 0.56f, 0.66f, 1.0f), "7.1 环绕算法");
-                ImGui::PopFont();
-                ImGui::PushFont(fonts_.regular, typo::kCaption);
-                const char* algNote = in71Mode ? "当前生效" : "虚拟 7.1 时生效";
-                ImGui::SetCursorPos(ImVec2(px + inW - ImGui::CalcTextSize(algNote).x, algY + dp(1.0f)));
-                if (in71Mode) ImGui::TextColored(ImVec4(0.15f, 0.85f, 0.96f, 1.0f), "%s", algNote);
-                else          ImGui::TextDisabled("%s", algNote);
-                ImGui::PopFont();
-
-                ImGui::SetCursorPos(ImVec2(px, algY + (compact ? dp(21.0f) : dp(24.0f))));
-                if (!enabled || isNative || isHt) ImGui::BeginDisabled();
-                ImGui::PushFont(fonts_.regular, compact ? typo::kAction : typo::kControl);
-                const char* algLbls[2] = {
-                    "SpatialStage",
-                    (inW < dp(430.0f)) ? "Eary Expander" : "Eary's Spatial Expander"
-                };
-                int algIdx = (preferred71Engine_ == EngineMode::EaryRef) ? 1 : 0;
-                if (DolbySegmented("##adv_71_alg", algLbls, 2, &algIdx, inW, segBtnH, dpiScale_)) {
-                    preferred71Engine_ = (algIdx == 1) ? EngineMode::EaryRef : EngineMode::WideStage71OBR;
-                    if (in71Mode) {
-                        config_.params.engineMode = preferred71Engine_;
-                        changed = true;
-                    }
-                }
-                ImGui::PopFont();
-                if (!enabled || isNative || isHt) ImGui::EndDisabled();
-                ImGui::Dummy(ImVec2(0, compact ? dp(5.0f) : dp(8.0f)));
-            }
-#endif
-
-            // Latency & Resolution Mode
-            const bool latDisabled = !enabled || isNative || isStereo20 || isEaryMode;
-            {
-                const float latY = ImGui::GetCursorPosY();
-                ImGui::SetCursorPosX(px);
-                ImGui::PushFont(fonts_.regular, compact ? typo::kBody : typo::kControlStrong);
-                ImGui::TextColored(latDisabled ? ImVec4(0.50f, 0.56f, 0.66f, 1.0f) : ImVec4(0.84f, 0.89f, 0.96f, 1.0f),
-                                   "延迟与解析模式");
-                ImGui::PopFont();
-                ImGui::SetCursorPos(ImVec2(px, latY + (compact ? dp(21.0f) : dp(24.0f))));
-                if (latDisabled) ImGui::BeginDisabled();
-                ImGui::PushFont(fonts_.regular, compact ? typo::kAction : typo::kControl);
-                const char* latLbls[3] = { "低延迟 9.3ms", "平衡 20ms", "高解析 40ms" };
-                int latIdx = static_cast<int>(config_.params.latencyMode);
-                if (DolbySegmented("##adv_lat", latLbls, 3, &latIdx, inW, segBtnH, dpiScale_)) {
-                    config_.params.latencyMode = static_cast<LatencyMode>(latIdx);
-                    changed = true;
-                }
-                ImGui::PopFont();
-                if (latDisabled) ImGui::EndDisabled();
-                ImGui::Dummy(ImVec2(0, compact ? dp(6.0f) : dp(9.0f)));
-            }
-
-            // Surround Acoustic Fine-Tuning Sliders
-            const SceneProfile defProf = ConfigStore::defaultSceneProfile(isGreen, curSlot);
-            auto advSlider = [&](const char* sliderId, const char* lbl, const char* tip,
-                                 float* val, float vmin, float vmax, float vdef, const char* fmt, bool pctScale) {
-                const float sRowY = ImGui::GetCursorPosY();
-                ImGui::SetCursorPosX(px);
-                ImGui::PushFont(fonts_.regular, compact ? typo::kBody : typo::kControlStrong);
-                ImGui::Text("%s", lbl);
-                if (tip && *tip && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
-                    DolbyTooltip(tip, dpiScale_);
-                }
-                ImGui::PopFont();
-                char vb[28];
-                std::snprintf(vb, sizeof(vb), fmt, pctScale ? (*val * 100.0f) : *val);
-                ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, typo::kBody);
-                ImGui::SetCursorPos(ImVec2(px + inW - ImGui::CalcTextSize(vb).x, sRowY));
-                ImGui::TextColored(ImVec4(0.15f, 0.85f, 0.96f, 1.0f), "%s", vb);
-                ImGui::PopFont();
-                ImGui::SetCursorPosX(px);
-                if (DolbyHSlider(sliderId, inW, val, vmin, vmax, vdef, dpiScale_)) {
-                    changed = true;
-                }
-                if (tip && *tip && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
-                    DolbyTooltip(tip, dpiScale_);
-                }
-                ImGui::Dummy(ImVec2(0, compact ? dp(4.0f) : dp(6.0f)));
-            };
-
-            if (isEaryMode) {
-                if (!enabled) ImGui::BeginDisabled();
-                advSlider("##adv_eary_leak", "中置泄漏", "正中能量向左右前场铺开",
-                          &config_.params.earyLeakCenter, 0.0f, 1.5f, 0.00f, "%.2f", false);
-                advSlider("##adv_eary_xtalk", "Crosstalk（串扰平滑）", "相邻声道轻微串扰过渡",
-                          &config_.params.earyCrosstalk, 0.0f, 0.5f, 0.10f, "%.2f", false);
-                advSlider("##adv_eary_rear", "Rear Bias（后置偏置）", "侧向与后置环绕能量倾向",
-                          &config_.params.earyRearBias, 0.0f, 1.0f, 0.50f, "%.2f", false);
-                advSlider("##adv_eary_lfe_hz", "LFE 分频点", nullptr,
-                          &config_.params.earyLfeCutoffHz, 40.0f, 200.0f, 80.0f, "%.0f Hz", false);
-                advSlider("##adv_eary_lfe_db", "LFE 增益", nullptr,
-                          &config_.params.earyLfeLevelDb, -12.1f, 12.0f, 0.0f, "%+.1f dB", false);
-                if (!enabled) ImGui::EndDisabled();
-            } else {
-                const bool isWideMode = enabled && !isNative &&
-                                        (isHt || config_.params.engineMode == EngineMode::WideStage3OA ||
-                                         config_.params.engineMode == EngineMode::WideStage71OBR);
-                const bool vocActive = enabled && (isWideMode || (isNative && !isHt));
-                const bool diffAmbActive = enabled && !isNative && !isHt && !isDiscreteOnlyPinna &&
-                                           (config_.params.engineMode == EngineMode::WideStage3OA) &&
-                                           (config_.params.roomProfile != RoomProfile::Direct);
-
-                if (!isWideMode) ImGui::BeginDisabled();
-                advSlider("##adv_leak", "中置泄漏",
-                          isWideMode ? "正中人声向左右前场铺开"
-                                     : (!enabled ? "开启环绕声虚拟后可调" : "仅全景声 / 虚拟 7.1 模式生效"),
-                          &config_.params.leakCenter, 0.0f, 1.5f, defProf.leakCenter, "%.2f", false);
-                if (!isWideMode) ImGui::EndDisabled();
-
-                // Movie already exposes 人声对白增强 bound to vocalDirectMix right above -> omit duplicate!
-                if (curSlot != SceneSlot::Movie) {
-                    if (!vocActive) ImGui::BeginDisabled();
-                    advSlider("##adv_voc", "人声直达清晰度",
-                              vocActive ? "提升正中人声清晰度"
-                                        : (!enabled ? "开启环绕声虚拟后可调" : "仅全景声 / 虚拟 7.1 / 原生多声道生效"),
-                              &config_.params.vocalDirectMix, 0.0f, 1.0f, defProf.vocalDirectMix, "%.0f%%", true);
-                    if (!vocActive) ImGui::EndDisabled();
-                }
-
-                if (!diffAmbActive) ImGui::BeginDisabled();
-                advSlider("##adv_diff_amb", "房间混响融合度",
-                          diffAmbActive ? "侧后方声场进入虚拟房间的混响比例"
-                                        : (!enabled ? "开启环绕声虚拟后可调" : "仅全景声 + 环境反射 / 混响生效"),
-                          &config_.params.diffuseAmbientSend, 0.0f, 1.0f, defProf.diffuseAmbientSend, "%.0f%%", true);
-                if (!diffAmbActive) ImGui::EndDisabled();
-
-                ImGui::Dummy(ImVec2(0, dp(2.0f)));
-                const bool shortTogLbl = (inW < dp(360.0f));
-                if (!isWideMode) ImGui::BeginDisabled();
-                ImGui::SetCursorPosX(px);
-                ImGui::PushFont(fonts_.regular, compact ? typo::kBody : typo::kControl);
-                if (DolbyToggle("##adv_bass_bp", &config_.params.bassBypassEnabled,
-                                shortTogLbl ? "低频纯净保护 (80Hz)：已开" : "低频纯净保护（80Hz 立体声直达）：已开",
-                                shortTogLbl ? "低频纯净保护 (80Hz)：已关" : "低频纯净保护（80Hz 立体声直达）：已关",
-                                dpiScale_)) {
-                    changed = true;
-                }
-                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
-                    DolbyTooltip(isWideMode ? "80Hz 以下低频立体声直出，避免低音发散"
-                                            : (!enabled ? "开启环绕声虚拟后可调" : "仅全景声 / 虚拟 7.1 上混模式生效"),
-                                 dpiScale_);
-                }
-                ImGui::PopFont();
-                if (!isWideMode) ImGui::EndDisabled();
-            }
-
-            if (!isHt) {
-                ImGui::Dummy(ImVec2(0, dp(6.0f)));
-                const bool natLfeActive = enabled && isNative;
-                const bool shortTogLbl = (inW < dp(360.0f));
-                if (!natLfeActive) ImGui::BeginDisabled();
-                ImGui::SetCursorPosX(px);
-                ImGui::PushFont(fonts_.regular, compact ? typo::kBody : typo::kControl);
-                if (DolbyToggle("##adv_lfe_dry", &config_.params.nativeLfeDryBypass,
-                                shortTogLbl ? "原生 7.1 低音干声直出：已开" : "原生 7.1 低音干声直出（去房间混响尾）：已开",
-                                shortTogLbl ? "原生 7.1 低音干声直出：已关" : "原生 7.1 低音干声直出（去房间混响尾）：已关",
-                                dpiScale_)) {
-                    changed = true;
-                }
-                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
-                    DolbyTooltip(natLfeActive ? "低音炮声道绕过房间混响，保持紧实下潜"
-                                              : (!enabled ? "开启环绕声虚拟后可调" : "接入原生 5.1/7.1 音频时生效"),
-                                 dpiScale_);
-                }
-                ImGui::PopFont();
-                if (!natLfeActive) ImGui::EndDisabled();
-            }
-
-            if (isHt) {
-                ImGui::Dummy(ImVec2(0, dp(6.0f)));
-                const bool lfeTrimActive = enabled && !isNative && config_.params.bassBypassEnabled;
-                if (!lfeTrimActive) ImGui::BeginDisabled();
-                ImGui::SetCursorPosX(px);
-                ImGui::PushFont(fonts_.regular, compact ? typo::kBody : typo::kControl);
-                if (DolbyToggle("##adv_lfe_trim", &config_.params.lfeTrimMinus10Db,
-                                "HDMI 功放 LFE -10 dB 校准：已开", "HDMI 功放 LFE -10 dB 校准：已关", dpiScale_)) {
-                    changed = true;
-                }
-                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
-                    DolbyTooltip(lfeTrimActive ? "适配 +10 dB 解码 LFE 的 AV 功放"
-                                               : "仅家庭影院 2.0 上混模式生效",
-                                 dpiScale_);
-                }
-                ImGui::PopFont();
-                if (!lfeTrimActive) ImGui::EndDisabled();
-            }
+            SoundstageAdvSliderCtx sCtx{};
+            sCtx.px = px;
+            sCtx.inW = inW;
+            sCtx.segBtnH = segBtnH;
+            sCtx.compact = compact;
+            sCtx.curSlot = curSlot;
+            sCtx.isGreen = isGreen;
+            sCtx.enabled = enabled;
+            sCtx.isNative = isNative;
+            sCtx.isHt = isHt;
+            sCtx.isEaryMode = isEaryMode;
+            sCtx.isDiscreteOnlyPinna = isDiscreteOnlyPinna;
+            sCtx.isWetBrirActive = isWetBrirActive;
+            sCtx.curVr = curVr;
+            sCtx.distMinM = distMinM;
+            sCtx.distMaxM = distMaxM;
+            sCtx.distDefM = distDefM;
+            renderSoundstageAdvancedSliders(sCtx, changed);
 
             ImGui::Dummy(ImVec2(0, dp(8.0f)));
         }

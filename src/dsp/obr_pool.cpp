@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "dsp/fft_wrapper.h"
+#include "dsp/obr_calibration_tables.h"
 #include "obr/ambisonic_binaural_decoder/resampler.h"
 #include "obr/ambisonic_binaural_decoder/sh_hrir_creator.h"
 #include "obr/ambisonic_encoder/ambisonic_encoder.h"
@@ -14,7 +15,7 @@
 
 namespace spatial {
 
-bool Obr3OAPool::prepare(int sampleRate, int blockSize) {
+bool Obr3OAPool::prepare(int sampleRate, int blockSize, bool forceDynamicCalibration) {
     if (sampleRate < 22050 || sampleRate > 192000 || blockSize < 1) return false;
     if (!obr::Resampler::AreSampleRatesSupported(48000, sampleRate) && sampleRate != 48000) {
         return false;
@@ -27,18 +28,38 @@ bool Obr3OAPool::prepare(int sampleRate, int blockSize) {
     shInBuf_ = obr::AudioBuffer(static_cast<size_t>(kNumSH), static_cast<size_t>(blockSize_));
     binOutBuf_ = obr::AudioBuffer(2, static_cast<size_t>(blockSize_));
 
+    std::unique_ptr<obr_cal::BakedObrSrCal> baked;
+    bool useBaked = false;
+    if (!forceDynamicCalibration && blockSize_ == 256) {
+        baked = std::make_unique<obr_cal::BakedObrSrCal>();
+        useBaked = obr_cal::lookupBakedCalibration(sampleRate_, *baked);
+    }
+
     // RoomProfile enum order: 0=Ambient, 1=Direct, 2=Reverberant
-    if (!buildDecoder(static_cast<int>(RoomProfile::Ambient),     "3OAAmbient"))     return false;
-    if (!buildDecoder(static_cast<int>(RoomProfile::Direct),      "3OADirect"))      return false;
-    if (!buildDecoder(static_cast<int>(RoomProfile::Reverberant), "3OAReverberant")) return false;
+    if (!buildDecoder(static_cast<int>(RoomProfile::Ambient),     "3OAAmbient",     !useBaked)) return false;
+    if (!buildDecoder(static_cast<int>(RoomProfile::Direct),      "3OADirect",      !useBaked)) return false;
+    if (!buildDecoder(static_cast<int>(RoomProfile::Reverberant), "3OAReverberant", !useBaked)) return false;
 
     buildEncodingMatrices();
-    measureDirectPeakDelay();
+    if (useBaked) {
+        measuredPeakDelay_ = baked->measuredPeakDelay;
+        measuredLowFreqDelay_ = baked->measuredLowFreqDelay;
+        for (int r = 0; r < 3; ++r) {
+            roomCal_[r].autoSideDeg = baked->rooms[r].autoSideDeg;
+            roomCal_[r].autoRearDeg = baked->rooms[r].autoRearDeg;
+            roomCal_[r].frontalLowFreqGain = baked->rooms[r].frontalLowFreqGain;
+            roomCal_[r].frontalVocalGain = baked->rooms[r].frontalVocalGain;
+            std::memcpy(roomCal_[r].wDf, baked->rooms[r].wDf, sizeof(roomCal_[r].wDf));
+            std::memcpy(roomCal_[r].binauralGram, baked->rooms[r].binauralGram, sizeof(roomCal_[r].binauralGram));
+        }
+    } else {
+        measureDirectPeakDelay();
+    }
     clearAllStates();
     return true;
 }
 
-bool Obr3OAPool::buildDecoder(int idx, const char* assetPrefix) {
+bool Obr3OAPool::buildDecoder(int idx, const char* assetPrefix, bool deriveRoomCal) {
     obr::Resampler resampler;
     std::string leftName  = std::string(assetPrefix) + "L";
     std::string rightName = std::string(assetPrefix) + "R";
@@ -47,8 +68,8 @@ bool Obr3OAPool::buildDecoder(int idx, const char* assetPrefix) {
     auto shR = obr::CreateShHrirsFromAssets(rightName, sampleRate_, &resampler);
     if (!shL || !shR) return false;
 
-    // Layer-3 Renderer-Only HRIR Physical Self-Derivation (computed ONCE at prepare(), zero retained RAM!)
-    {
+    // Layer-3 Renderer-Only HRIR Physical Self-Derivation (skipped on standard SRs via 0-ULP baked table!)
+    if (deriveRoomCal) {
         RoomHrirCal& cal = roomCal_[idx];
         cal.autoSideDeg = 58.0f;
         cal.autoRearDeg = 120.0f;

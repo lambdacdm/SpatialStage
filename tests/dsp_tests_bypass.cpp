@@ -1,5 +1,9 @@
 #include "dsp_test_common.h"
 
+#include <cstring>
+
+#include "dsp/room_asset_registry.h"
+
 using namespace spatial;
 
 void testUnifiedLowLatencyDirectBypass() {
@@ -734,5 +738,107 @@ void testV18MultiSampleRateEngineAndDirectSleep() {
         CHECK(g_rtAllocCount == 0 && !anyNanHall && eHall > 0.2 && eng.adjustableRoom().publishedActiveTaps() > 8000,
               "%d Hz SADIE H20 + Physical Cinema Hall: eHall=%.3f (>0.2), taps=%d (>8000), nan=%d, allocs=%d",
               sr, eHall, eng.adjustableRoom().publishedActiveTaps(), anyNanHall ? 1 : 0, g_rtAllocCount);
+    }
+}
+
+void testStep3ColdStartTablesLazyRamAndRoomAssets() {
+    std::printf("\n=== Test 35: Step 3 0-ULP Cold-Start Tables, Wait-Free Lazy RAM & Lossless Compressed Room Assets ===\n");
+
+    // 1. 0-ULP IEEE-754 bit-exact parity: Baked OBR calibration table vs Dynamic FFT derivation
+    for (int sr : { 44100, 48000, 96000, 192000 }) {
+        Obr3OAPool bakedPool, dynPool;
+        CHECK(bakedPool.prepare(sr, 256, /*forceDynamicCalibration=*/false) &&
+              dynPool.prepare(sr, 256, /*forceDynamicCalibration=*/true),
+              "Obr3OAPool baked & dynamic prepare(%d) succeeded", sr);
+
+        bool exact = (bakedPool.measuredDirectPeakDelay() == dynPool.measuredDirectPeakDelay()) &&
+                     (bakedPool.measuredLowFreqDelay() == dynPool.measuredLowFreqDelay());
+        for (int r = 0; r < 3; ++r) {
+            const auto& cb = bakedPool.roomCal(static_cast<RoomProfile>(r));
+            const auto& cd = dynPool.roomCal(static_cast<RoomProfile>(r));
+            if (std::memcmp(&cb.autoSideDeg, &cd.autoSideDeg, sizeof(float)) != 0 ||
+                std::memcmp(&cb.autoRearDeg, &cd.autoRearDeg, sizeof(float)) != 0 ||
+                std::memcmp(&cb.frontalLowFreqGain, &cd.frontalLowFreqGain, sizeof(float)) != 0 ||
+                std::memcmp(&cb.frontalVocalGain, &cd.frontalVocalGain, sizeof(float)) != 0 ||
+                std::memcmp(cb.wDf, cd.wDf, sizeof(cb.wDf)) != 0 ||
+                std::memcmp(cb.binauralGram, cd.binauralGram, sizeof(cb.binauralGram)) != 0) {
+                exact = false;
+            }
+        }
+        CHECK(exact, "Obr3OAPool @ %d Hz baked calibration matches dynamic FFT derivation 0-ULP (memcmp==0)", sr);
+    }
+
+    // 2. Cold SpatialEngine::prepare(48000) latency + Wait-Free Lazy RAM deferral (~14.2 MiB saved on default boot!)
+    {
+        auto engP = std::make_unique<SpatialEngine>();
+        auto& eng = *engP;
+        const auto t0 = std::chrono::steady_clock::now();
+        CHECK(eng.prepare(48000), "SpatialEngine::prepare(48000) succeeded");
+        const double prepMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+
+        const bool discLazy = !eng.discreteConvolver().isRtAllocated();
+        const bool wsLazy = !eng.workshopEngine().isRtAllocated();
+        CHECK(discLazy && wsLazy,
+              "Cold boot lazy RAM verified: discreteAllocated=%d workshopAllocated=%d (both 0, prepare=%.1f ms)",
+              discLazy ? 0 : 1, wsLazy ? 0 : 1, prepMs);
+
+        // Calling RT processBlock before Workshop/Discrete allocation must stay 0-alloc & finite!
+        std::array<float, 256> iL{}, iR{}, oL{}, oR{};
+        for (int i = 0; i < 256; ++i) { iL[static_cast<size_t>(i)] = 0.2f * std::sin(0.05f * i); iR[static_cast<size_t>(i)] = -iL[static_cast<size_t>(i)]; }
+        SpatialParams p{};
+        p.spatialEnabled = true;
+        p.workshopEnabled = true;
+        eng.publishParams(p);
+        bool allFinite = true;
+        {
+            ScopedForbidRtAlloc guard;
+            eng.processStereoBlock(iL.data(), iR.data(), oL.data(), oR.data());
+            for (int i = 0; i < 256; ++i) {
+                if (!std::isfinite(oL[static_cast<size_t>(i)]) || !std::isfinite(oR[static_cast<size_t>(i)])) allFinite = false;
+            }
+        }
+        CHECK(g_rtAllocCount == 0 && allFinite && !eng.workshopEngine().isRtAllocated(),
+              "Unallocated Workshop RT guard outputs clean silence with 0 RT allocs (allocs=%d)", g_rtAllocCount);
+
+        // Compile Workshop script -> lazily allocates Workshop RT buffers AND immediately seeds static t=0 telemetry!
+        const char* lua =
+            "-- @ssfx: 1.0\n-- @title: LazySeed\n"
+            "function update(t, dt, meter, out)\n"
+            "  out.add(\"L\",  45, 0, 0.9)\n"
+            "  out.add(\"R\", -45, 0, 0.9)\n"
+            "end\n";
+        const auto cr = eng.compileAndPublishWorkshopScript(lua);
+        const auto initTel = eng.readWorkshopTelemetryUi();
+        CHECK(cr.ok && eng.workshopEngine().isRtAllocated() && initTel.objectCount == 2u,
+              "Workshop lazy activation + static t=0 telemetry seed: ok=%d rtAlloc=%d initOrbs=%u (expected 2)",
+              cr.ok ? 1 : 0, eng.workshopEngine().isRtAllocated() ? 1 : 0, initTel.objectCount);
+
+        // Build discrete slot -> lazily allocates Discrete71Convolver RT pool & runs 0-alloc RT!
+        CHECK(eng.discreteConvolverMut().buildAndPublishSlot(PinnaProfileId::Kemar, RoomProfile::Direct, 1.0f, false) &&
+              eng.discreteConvolver().isRtAllocated(),
+              "Discrete71Convolver lazy activation on first buildAndPublishSlot succeeded");
+    }
+
+    // 3. Lossless compressed Win32 RCDATA Room Assets (Cinema 402 & Concert 403)
+    {
+        const auto bCin = assets::findBlob(assets::RoomAssetId::Cinema48k);
+        const auto bCon = assets::findBlob(assets::RoomAssetId::Concert48k);
+        std::array<std::vector<float>, 16> cinL{}, cinR{}, conL{}, conR{};
+        cinema_asset::unpackCinemaRoomOnly48k(cinL, cinR);
+        concert_asset::unpackConcertRoomOnly48k(conL, conR);
+
+        double cinE = 0.0, conE = 0.0;
+        bool finiteOk = true;
+        for (int q = 0; q < 16; ++q) {
+            for (float v : cinL[static_cast<size_t>(q)]) { if (!std::isfinite(v)) finiteOk = false; cinE += double(v) * v; }
+            for (float v : conL[static_cast<size_t>(q)]) { if (!std::isfinite(v)) finiteOk = false; conE += double(v) * v; }
+        }
+        CHECK(bCin.data != nullptr && bCin.size > 2000000u &&
+              bCon.data != nullptr && bCon.size > 4000000u &&
+              finiteOk && cinE > 0.01 && conE > 0.01 &&
+              cinL[0].size() == static_cast<size_t>(cinema_asset::kNumFrames) &&
+              conL[0].size() == static_cast<size_t>(concert_asset::kNumFrames),
+              "RCDATA compressed rooms registered & lossless unpacked: cin=%zuB (E=%.4f) con=%zuB (E=%.4f)",
+              bCin.size, cinE, bCon.size, conE);
     }
 }

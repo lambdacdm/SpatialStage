@@ -134,6 +134,237 @@ void SpatialStageApp::commitPendingInspectorEdit() {
 }
 
 // =============================================================================
+// SUB-PAGE 1 HELPER: OBSIDIAN-AURORA PRESET LIBRARY POPUP (STEP 3E SLICE)
+// =============================================================================
+void SpatialStageApp::renderProQPresetLibraryPopup(const ProQPresetPopupCtx& ctx) {
+    const auto& p = config_.params;
+    const auto& sp = activeSceneProfile();
+    const ImVec2 vpSz = ImGui::GetMainViewport()->Size;
+    const bool compactPop = (vpSz.y < dp(720.0f));
+    const float popPadX = dp(14.0f);
+    const float popPadY = dp(12.0f);
+    const float popW = std::min(dp(compactPop ? 364.0f : 396.0f),
+                                std::max(dp(296.0f), ctx.colP0.x - dp(20.0f)));
+    const float hdrH     = dp(26.0f);
+    const float segH     = dp(compactPop ? 28.0f : 30.0f);
+    const float cardH    = dp(compactPop ? 30.0f : 34.0f);
+    const float cardGap  = dp(compactPop ? 5.0f : 6.0f);
+    const float gridH    = 5.0f * cardH + 4.0f * cardGap;
+    const float slotHdrH = dp(18.0f);
+    const float slotH    = dp(compactPop ? 30.0f : 34.0f);
+    const float popH     = popPadY * 2.0f + hdrH + dp(8.0f) + segH + dp(10.0f) + gridH +
+                           dp(14.0f) + slotHdrH + dp(6.0f) + slotH;
+
+    const float popRightX = std::max(popW + dp(12.0f), ctx.colP0.x - dp(10.0f));
+    const float topSafeY  = ctx.winScrP0.y + ctx.topY;
+    const float popBotY   = std::clamp(std::max(ctx.colP1.y, topSafeY + popH), popH + dp(12.0f),
+                                       std::max(popH + dp(12.0f), vpSz.y - dp(12.0f)));
+
+    ImGui::SetNextWindowPos(ImVec2(popRightX, popBotY), ImGuiCond_Always, ImVec2(1.0f, 1.0f));
+    ImGui::SetNextWindowSize(ImVec2(popW, popH), ImGuiCond_Always);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(popPadX, popPadY));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, dp(12.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(dp(8.0f), dp(6.0f)));
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, ImVec4(0.055f, 0.074f, 0.122f, 0.985f));
+    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.149f, 0.847f, 0.965f, 0.48f));
+    const ImGuiWindowFlags libPopFlags = ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse |
+                                         ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize;
+    if (ImGui::BeginPopup("##proq_preset_menu", libPopFlags)) {
+        proQ_.presetLibClosedFrame = ctx.curFrame;
+        ImDrawList* pdl = ImGui::GetWindowDrawList();
+        const ImVec2 pwP0 = ImGui::GetWindowPos();
+        const ImVec2 pwSz = ImGui::GetWindowSize();
+        pdl->AddLine(ImVec2(pwP0.x + dp(16.0f), pwP0.y + 1.0f),
+                     ImVec2(pwP0.x + pwSz.x - dp(16.0f), pwP0.y + 1.0f),
+                     IM_COL32(255, 255, 255, 28), 1.0f);
+
+        const float innerW = pwSz.x - popPadX * 2.0f;
+        float py = popPadY;
+
+        ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, typo::kControlStrong);
+        const float titleH = ImGui::GetTextLineHeight();
+        ImGui::SetCursorPos(ImVec2(popPadX, py + (hdrH - titleH) * 0.5f));
+        ImGui::TextColored(ImVec4(0.95f, 0.97f, 1.0f, 1.0f), "预设库");
+        ImGui::PopFont();
+
+        const float closeSz = hdrH;
+        const float closeX = popPadX + innerW - closeSz;
+        ImGui::SetCursorPos(ImVec2(closeX, py));
+        if (DolbyIconButton("##preset_lib_close", VectorIcon::CloseX, ImVec2(closeSz, closeSz), dpiScale_)) {
+            ImGui::CloseCurrentPopup();
+        }
+
+        ImGui::PushFont(fonts_.regular, typo::kCaption);
+        const bool isFlatNow = !p.flavorEqEnabled || (ctx.curActiveId == EqPresetId::None && !ctx.customSlotActive && !sp.flavorManualModified);
+        const char* flatLbl = (ctx.hpBound && !ctx.isHt) ? "清空曲风" : "原声平坦";
+        const float flatW = ImGui::CalcTextSize(flatLbl).x + dp(16.0f);
+        ImGui::SetCursorPos(ImVec2(closeX - dp(6.0f) - flatW, py));
+        if (isFlatNow) ImGui::BeginDisabled();
+        if (DolbyOutlineButton(ctx.hpBound && !ctx.isHt ? "清空曲风##lib_flat" : "原声平坦##lib_flat",
+                               ImVec2(flatW, hdrH), dpiScale_, false, kColCyan)) {
+            applySceneFlavorPreset(EqPresetId::None, true, true);
+        }
+        if (isFlatNow) ImGui::EndDisabled();
+        ImGui::PopFont();
+
+        py += hdrH + dp(8.0f);
+
+        ImGui::PushFont(fonts_.regular, compactPop ? typo::kCaption : typo::kBody);
+        ImGui::SetCursorPos(ImVec2(popPadX, py));
+        const char* libTabs[3] = { "音乐", "电影", "游戏" };
+        proQ_.presetLibTab = std::clamp(proQ_.presetLibTab, 0, 2);
+        DolbySegmented("##preset_lib_tabs", libTabs, 3, &proQ_.presetLibTab, innerW, segH, dpiScale_,
+                       nullptr, nullptr, kColCyan);
+        ImGui::PopFont();
+        py += segH + dp(10.0f);
+
+        constexpr int kLibMiniPts = 24;
+        static const std::array<std::array<float, kLibMiniPts>, static_cast<size_t>(EqPresetId::Count)> kLibMiniCurves = []() {
+            std::array<std::array<float, kLibMiniPts>, static_cast<size_t>(EqPresetId::Count)> tbl{};
+            for (size_t id = 0; id < tbl.size(); ++id) {
+                eq_presets::samplePresetMiniCurve(static_cast<EqPresetId>(id), tbl[id].data(), kLibMiniPts);
+            }
+            return tbl;
+        }();
+
+        auto drawLibPresetCard = [&](EqPresetId pid, float x, float y, float w, float h, bool wideRow) {
+            const auto& def = eq_presets::get(pid);
+            const bool sel = (ctx.curActiveId == pid);
+            ImGui::SetCursorPos(ImVec2(x, y));
+            const ImVec2 cp0 = ImGui::GetCursorScreenPos();
+            const ImVec2 cp1(cp0.x + w, cp0.y + h);
+            char cid[40];
+            std::snprintf(cid, sizeof(cid), "##lib_card_%d", static_cast<int>(pid));
+            const bool clicked = ImGui::InvisibleButton(cid, ImVec2(w, h));
+            const bool hov = ImGui::IsItemHovered();
+            const bool act = ImGui::IsItemActive();
+
+            const float r = dp(7.0f);
+            const ImU32 bg = act ? IM_COL32(38, 216, 246, 56)
+                                 : (sel ? IM_COL32(38, 216, 246, hov ? 44 : 30)
+                                        : (hov ? IM_COL32(30, 42, 66, 215) : IM_COL32(19, 26, 40, 185)));
+            const ImU32 bd = sel ? IM_COL32(38, 216, 246, 200)
+                                 : (hov ? IM_COL32(190, 210, 236, 130) : IM_COL32(255, 255, 255, 26));
+            pdl->AddRectFilled(cp0, cp1, bg, r);
+            pdl->AddRect(cp0, cp1, bd, r, 0, sel ? 1.25f : 1.0f);
+            if (sel) {
+                const float railPad = dp(5.0f);
+                pdl->AddRectFilled(ImVec2(cp0.x + dp(2.0f), cp0.y + railPad),
+                                   ImVec2(cp0.x + dp(4.6f), cp1.y - railPad),
+                                   kColCyanBright, dp(1.3f));
+            }
+
+            const float sparkW = wideRow ? dp(74.0f) : dp(40.0f);
+            const float sparkH = std::min(h - dp(10.0f), dp(18.0f));
+            const float sparkR = cp1.x - dp(10.0f);
+            const float sparkL = sparkR - sparkW;
+            const float sparkMidY = cp0.y + h * 0.5f;
+            pdl->AddLine(ImVec2(sparkL, sparkMidY), ImVec2(sparkR, sparkMidY),
+                         IM_COL32(255, 255, 255, 26), 1.0f);
+            const auto& curve = kLibMiniCurves[static_cast<size_t>(pid)];
+            ImVec2 pts[kLibMiniPts];
+            for (int k = 0; k < kLibMiniPts; ++k) {
+                const float u = static_cast<float>(k) / static_cast<float>(kLibMiniPts - 1);
+                const float normDb = std::clamp(curve[static_cast<size_t>(k)] / 5.2f, -1.0f, 1.0f);
+                pts[k] = ImVec2(sparkL + u * sparkW, sparkMidY - normDb * (sparkH * 0.48f));
+            }
+            const ImU32 curveCol = sel ? kColCyanBright
+                                       : (hov ? IM_COL32(178, 202, 230, 215) : IM_COL32(130, 152, 184, 155));
+            pdl->AddPolyline(pts, kLibMiniPts, curveCol, ImDrawFlags_None, sel ? 1.6f : 1.25f);
+
+            const float txtL = cp0.x + (sel ? dp(10.0f) : dp(9.0f));
+            const float maxTxtW = std::max(dp(40.0f), sparkL - txtL - dp(9.0f));
+            const char* chosenLbl = (ImGui::CalcTextSize(def.fullLabel).x <= maxTxtW)
+                                        ? def.fullLabel : def.shortLabel;
+            const std::string dispLbl = TruncateUtf8ToWidth(chosenLbl, maxTxtW);
+            const float lH = ImGui::GetTextLineHeight();
+            pdl->AddText(ImVec2(txtL, cp0.y + (h - lH) * 0.5f),
+                         sel ? kColCyanBright : (hov ? kColTextPrimary : IM_COL32(224, 233, 246, 242)),
+                         dispLbl.c_str());
+
+            if (clicked) {
+                toggleOrApplySceneFlavorPreset(pid);
+            }
+        };
+
+        ImGui::PushFont(fonts_.regular, compactPop ? typo::kCaption : typo::kBody);
+        if (proQ_.presetLibTab == 0) {
+            const float colGap = dp(7.0f);
+            const float colW = std::floor((innerW - colGap) * 0.5f);
+            for (int i = 0; i < 10; ++i) {
+                const int row = i / 2;
+                const int col = i % 2;
+                const float cx = popPadX + (col == 0 ? 0.0f : (colW + colGap));
+                const float cw = (col == 0) ? colW : (innerW - colW - colGap);
+                const float cy = py + static_cast<float>(row) * (cardH + cardGap);
+                const auto pid = static_cast<EqPresetId>(static_cast<int>(EqPresetId::MusicPop) + i);
+                drawLibPresetCard(pid, cx, cy, cw, cardH, false);
+            }
+        } else if (proQ_.presetLibTab == 1) {
+            const float mGap = dp(compactPop ? 6.0f : 7.0f);
+            const float mRowH = std::floor((gridH - 3.0f * mGap) * 0.25f);
+            for (int i = 0; i < 4; ++i) {
+                const float cy = py + static_cast<float>(i) * (mRowH + mGap);
+                const auto pid = static_cast<EqPresetId>(static_cast<int>(EqPresetId::MovieCinema) + i);
+                drawLibPresetCard(pid, popPadX, cy, innerW, mRowH, true);
+            }
+        } else {
+            const float colGap = dp(7.0f);
+            const float colW = std::floor((innerW - colGap) * 0.5f);
+            for (int i = 0; i < 10; ++i) {
+                const int row = i / 2;
+                const int col = i % 2;
+                const float cx = popPadX + (col == 0 ? 0.0f : (colW + colGap));
+                const float cw = (col == 0) ? colW : (innerW - colW - colGap);
+                const float cy = py + static_cast<float>(row) * (cardH + cardGap);
+                const auto pid = static_cast<EqPresetId>(static_cast<int>(EqPresetId::GameCs2) + i);
+                drawLibPresetCard(pid, cx, cy, cw, cardH, false);
+            }
+        }
+        ImGui::PopFont();
+        py += gridH + dp(7.0f);
+
+        pdl->AddLine(ImVec2(pwP0.x + popPadX, pwP0.y + py),
+                     ImVec2(pwP0.x + popPadX + innerW, pwP0.y + py),
+                     kColHairlineMid, 1.0f);
+        py += dp(7.0f);
+
+        ImGui::PushFont(fonts_.regular, typo::kCaption);
+        ImGui::SetCursorPos(ImVec2(popPadX, py));
+        ImGui::TextColored(ImVec4(0.64f, 0.71f, 0.82f, 0.95f), "个人槽位");
+        ImGui::PopFont();
+        py += slotHdrH + dp(6.0f);
+
+        ImGui::PushFont(fonts_.regular, compactPop ? typo::kCaption : typo::kBody);
+        const float sGap = dp(7.0f);
+        const float sW = std::floor((innerW - sGap * 2.0f) / 3.0f);
+        for (int s = 0; s < 3; ++s) {
+            const auto& slot = config_.userEqSlots[static_cast<size_t>(s)];
+            const float sx = popPadX + static_cast<float>(s) * (sW + sGap);
+            const float sw = (s == 2) ? (innerW - (sW + sGap) * 2.0f) : sW;
+            const bool isSlotSel = ctx.customSlotActive && (sp.activeCustomEqSlot == s);
+            const std::string baseNm = slot.name.empty() ? ("调音 " + std::to_string(s + 1)) : slot.name;
+            const std::string rawLbl = slot.hasData ? baseNm : (baseNm + " · 空");
+            const std::string dispLbl = TruncateUtf8ToWidth(rawLbl, sw - dp(12.0f));
+            char sid[48];
+            std::snprintf(sid, sizeof(sid), "%s##lib_slot_%d", dispLbl.c_str(), s);
+
+            ImGui::SetCursorPos(ImVec2(sx, py));
+            if (!slot.hasData) ImGui::BeginDisabled();
+            if (DolbyOutlineButton(sid, ImVec2(sw, slotH), dpiScale_, isSlotSel, kColCyan)) {
+                applyUserEqSlot(s);
+            }
+            if (!slot.hasData) ImGui::EndDisabled();
+        }
+        ImGui::PopFont();
+
+        ImGui::EndPopup();
+    }
+    ImGui::PopStyleColor(2);
+    ImGui::PopStyleVar(3);
+}
+
+// =============================================================================
 // EQUALIZER SUB-TAB 0: 均衡 (STAGE-B SCENE FLAVOR / MANUAL PRO-Q CANVAS — ORTHOGONAL TO HEADPHONE AUTOEQ!)
 // =============================================================================
 void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
@@ -1409,242 +1640,17 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
         }
 
         // ---- LEFT-OPENING BESPOKE OBSIDIAN-AURORA PRESET LIBRARY GLASS PANEL ----
-        // Anchored strictly to the LEFT of the 快捷预设 column, bottom-aligned with colP1.y ->
-        // ZERO bottom clipping of 调音 1/2/3, ZERO cascading Win95 submenus, ZERO scrollbars!
-        const ImVec2 vpSz = ImGui::GetMainViewport()->Size;
-        const bool compactPop = (vpSz.y < dp(720.0f));
-        const float popPadX = dp(14.0f);
-        const float popPadY = dp(12.0f);
-        const float popW = std::min(dp(compactPop ? 364.0f : 396.0f),
-                                    std::max(dp(296.0f), colP0.x - dp(20.0f)));
-        const float hdrH     = dp(26.0f);
-        const float segH     = dp(compactPop ? 28.0f : 30.0f);
-        const float cardH    = dp(compactPop ? 30.0f : 34.0f);
-        const float cardGap  = dp(compactPop ? 5.0f : 6.0f);
-        const float gridH    = 5.0f * cardH + 4.0f * cardGap;
-        const float slotHdrH = dp(18.0f);
-        const float slotH    = dp(compactPop ? 30.0f : 34.0f);
-        const float popH     = popPadY * 2.0f + hdrH + dp(8.0f) + segH + dp(10.0f) + gridH +
-                               dp(14.0f) + slotHdrH + dp(6.0f) + slotH;
-
-        const float popRightX = std::max(popW + dp(12.0f), colP0.x - dp(10.0f));
-        const float topSafeY  = winScrP0.y + topY;
-        const float popBotY   = std::clamp(std::max(colP1.y, topSafeY + popH), popH + dp(12.0f),
-                                           std::max(popH + dp(12.0f), vpSz.y - dp(12.0f)));
-
-        ImGui::SetNextWindowPos(ImVec2(popRightX, popBotY), ImGuiCond_Always, ImVec2(1.0f, 1.0f));
-        ImGui::SetNextWindowSize(ImVec2(popW, popH), ImGuiCond_Always);
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(popPadX, popPadY));
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, dp(12.0f));
-        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(dp(8.0f), dp(6.0f)));
-        ImGui::PushStyleColor(ImGuiCol_PopupBg, ImVec4(0.055f, 0.074f, 0.122f, 0.985f));
-        ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.149f, 0.847f, 0.965f, 0.48f));
-        const ImGuiWindowFlags libPopFlags = ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse |
-                                             ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize;
-        if (ImGui::BeginPopup("##proq_preset_menu", libPopFlags)) {
-            proQ_.presetLibClosedFrame = curFrame;
-            ImDrawList* pdl = ImGui::GetWindowDrawList();
-            const ImVec2 pwP0 = ImGui::GetWindowPos();
-            const ImVec2 pwSz = ImGui::GetWindowSize();
-            // Subtle top glass rim sheen
-            pdl->AddLine(ImVec2(pwP0.x + dp(16.0f), pwP0.y + 1.0f),
-                         ImVec2(pwP0.x + pwSz.x - dp(16.0f), pwP0.y + 1.0f),
-                         IM_COL32(255, 255, 255, 28), 1.0f);
-
-            const float innerW = pwSz.x - popPadX * 2.0f;
-            float py = popPadY;
-
-            // 1. Header Row: [预设库] ... [原声平坦/清空曲风] [×]
-            ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, typo::kControlStrong);
-            const float titleH = ImGui::GetTextLineHeight();
-            ImGui::SetCursorPos(ImVec2(popPadX, py + (hdrH - titleH) * 0.5f));
-            ImGui::TextColored(ImVec4(0.95f, 0.97f, 1.0f, 1.0f), "预设库");
-            ImGui::PopFont();
-
-            const float closeSz = hdrH;
-            const float closeX = popPadX + innerW - closeSz;
-            ImGui::SetCursorPos(ImVec2(closeX, py));
-            if (DolbyIconButton("##preset_lib_close", VectorIcon::CloseX, ImVec2(closeSz, closeSz), dpiScale_)) {
-                ImGui::CloseCurrentPopup();
-            }
-
-            ImGui::PushFont(fonts_.regular, typo::kCaption);
-            const bool isFlatNow = !p.flavorEqEnabled || (curActiveId == EqPresetId::None && !customSlotActive && !sp.flavorManualModified);
-            const char* flatLbl = (hpBound && !isHt) ? "清空曲风" : "原声平坦";
-            const float flatW = ImGui::CalcTextSize(flatLbl).x + dp(16.0f);
-            ImGui::SetCursorPos(ImVec2(closeX - dp(6.0f) - flatW, py));
-            if (isFlatNow) ImGui::BeginDisabled();
-            if (DolbyOutlineButton(hpBound && !isHt ? "清空曲风##lib_flat" : "原声平坦##lib_flat",
-                                   ImVec2(flatW, hdrH), dpiScale_, false, kColCyan)) {
-                applySceneFlavorPreset(EqPresetId::None, true, true);
-            }
-            if (isFlatNow) ImGui::EndDisabled();
-            ImGui::PopFont();
-
-            py += hdrH + dp(8.0f);
-
-            // 2. 3-Way Category Segmented Bar (音乐 | 电影 | 游戏)
-            ImGui::PushFont(fonts_.regular, compactPop ? typo::kCaption : typo::kBody);
-            ImGui::SetCursorPos(ImVec2(popPadX, py));
-            const char* libTabs[3] = { "音乐", "电影", "游戏" };
-            proQ_.presetLibTab = std::clamp(proQ_.presetLibTab, 0, 2);
-            DolbySegmented("##preset_lib_tabs", libTabs, 3, &proQ_.presetLibTab, innerW, segH, dpiScale_,
-                           nullptr, nullptr, kColCyan);
-            ImGui::PopFont();
-            py += segH + dp(10.0f);
-
-            // 3. Preset Cards Grid (FIXED gridH across all 3 tabs -> ZERO jump when switching tabs!)
-            constexpr int kLibMiniPts = 24;
-            static const std::array<std::array<float, kLibMiniPts>, static_cast<size_t>(EqPresetId::Count)> kLibMiniCurves = []() {
-                std::array<std::array<float, kLibMiniPts>, static_cast<size_t>(EqPresetId::Count)> tbl{};
-                for (size_t id = 0; id < tbl.size(); ++id) {
-                    eq_presets::samplePresetMiniCurve(static_cast<EqPresetId>(id), tbl[id].data(), kLibMiniPts);
-                }
-                return tbl;
-            }();
-
-            auto drawLibPresetCard = [&](EqPresetId pid, float x, float y, float w, float h, bool wideRow) {
-                const auto& def = eq_presets::get(pid);
-                const bool sel = (curActiveId == pid);
-                ImGui::SetCursorPos(ImVec2(x, y));
-                const ImVec2 cp0 = ImGui::GetCursorScreenPos();
-                const ImVec2 cp1(cp0.x + w, cp0.y + h);
-                char cid[40];
-                std::snprintf(cid, sizeof(cid), "##lib_card_%d", static_cast<int>(pid));
-                const bool clicked = ImGui::InvisibleButton(cid, ImVec2(w, h));
-                const bool hov = ImGui::IsItemHovered();
-                const bool act = ImGui::IsItemActive();
-
-                const float r = dp(7.0f);
-                const ImU32 bg = act ? IM_COL32(38, 216, 246, 56)
-                                     : (sel ? IM_COL32(38, 216, 246, hov ? 44 : 30)
-                                            : (hov ? IM_COL32(30, 42, 66, 215) : IM_COL32(19, 26, 40, 185)));
-                const ImU32 bd = sel ? IM_COL32(38, 216, 246, 200)
-                                     : (hov ? IM_COL32(190, 210, 236, 130) : IM_COL32(255, 255, 255, 26));
-                pdl->AddRectFilled(cp0, cp1, bg, r);
-                pdl->AddRect(cp0, cp1, bd, r, 0, sel ? 1.25f : 1.0f);
-                if (sel) {
-                    const float railPad = dp(5.0f);
-                    pdl->AddRectFilled(ImVec2(cp0.x + dp(2.0f), cp0.y + railPad),
-                                       ImVec2(cp0.x + dp(4.6f), cp1.y - railPad),
-                                       kColCyanBright, dp(1.3f));
-                }
-
-                // Inline live mini EQ sparkline on the right
-                const float sparkW = wideRow ? dp(74.0f) : dp(40.0f);
-                const float sparkH = std::min(h - dp(10.0f), dp(18.0f));
-                const float sparkR = cp1.x - dp(10.0f);
-                const float sparkL = sparkR - sparkW;
-                const float sparkMidY = cp0.y + h * 0.5f;
-                pdl->AddLine(ImVec2(sparkL, sparkMidY), ImVec2(sparkR, sparkMidY),
-                             IM_COL32(255, 255, 255, 26), 1.0f);
-                const auto& curve = kLibMiniCurves[static_cast<size_t>(pid)];
-                ImVec2 pts[kLibMiniPts];
-                for (int k = 0; k < kLibMiniPts; ++k) {
-                    const float u = static_cast<float>(k) / static_cast<float>(kLibMiniPts - 1);
-                    const float normDb = std::clamp(curve[static_cast<size_t>(k)] / 5.2f, -1.0f, 1.0f);
-                    pts[k] = ImVec2(sparkL + u * sparkW, sparkMidY - normDb * (sparkH * 0.48f));
-                }
-                const ImU32 curveCol = sel ? kColCyanBright
-                                           : (hov ? IM_COL32(178, 202, 230, 215) : IM_COL32(130, 152, 184, 155));
-                pdl->AddPolyline(pts, kLibMiniPts, curveCol, ImDrawFlags_None, sel ? 1.6f : 1.25f);
-
-                // Clean label on the left (prefers fullLabel if it fits without crowding sparkline, else shortLabel!)
-                const float txtL = cp0.x + (sel ? dp(10.0f) : dp(9.0f));
-                const float maxTxtW = std::max(dp(40.0f), sparkL - txtL - dp(9.0f));
-                const char* chosenLbl = (ImGui::CalcTextSize(def.fullLabel).x <= maxTxtW)
-                                            ? def.fullLabel : def.shortLabel;
-                const std::string dispLbl = TruncateUtf8ToWidth(chosenLbl, maxTxtW);
-                const float lH = ImGui::GetTextLineHeight();
-                pdl->AddText(ImVec2(txtL, cp0.y + (h - lH) * 0.5f),
-                             sel ? kColCyanBright : (hov ? kColTextPrimary : IM_COL32(224, 233, 246, 242)),
-                             dispLbl.c_str());
-
-                if (clicked) {
-                    toggleOrApplySceneFlavorPreset(pid);
-                }
-            };
-
-            ImGui::PushFont(fonts_.regular, compactPop ? typo::kCaption : typo::kBody);
-            if (proQ_.presetLibTab == 0) {
-                // Music: 10 presets -> 2 columns x 5 rows
-                const float colGap = dp(7.0f);
-                const float colW = std::floor((innerW - colGap) * 0.5f);
-                for (int i = 0; i < 10; ++i) {
-                    const int row = i / 2;
-                    const int col = i % 2;
-                    const float cx = popPadX + (col == 0 ? 0.0f : (colW + colGap));
-                    const float cw = (col == 0) ? colW : (innerW - colW - colGap);
-                    const float cy = py + static_cast<float>(row) * (cardH + cardGap);
-                    const auto pid = static_cast<EqPresetId>(static_cast<int>(EqPresetId::MusicPop) + i);
-                    drawLibPresetCard(pid, cx, cy, cw, cardH, false);
-                }
-            } else if (proQ_.presetLibTab == 1) {
-                // Movie: 4 presets -> 1 column x 4 generous rows matching exact gridH!
-                const float mGap = dp(compactPop ? 6.0f : 7.0f);
-                const float mRowH = std::floor((gridH - 3.0f * mGap) * 0.25f);
-                for (int i = 0; i < 4; ++i) {
-                    const float cy = py + static_cast<float>(i) * (mRowH + mGap);
-                    const auto pid = static_cast<EqPresetId>(static_cast<int>(EqPresetId::MovieCinema) + i);
-                    drawLibPresetCard(pid, popPadX, cy, innerW, mRowH, true);
-                }
-            } else {
-                // Game: 10 presets -> 2 columns x 5 rows
-                const float colGap = dp(7.0f);
-                const float colW = std::floor((innerW - colGap) * 0.5f);
-                for (int i = 0; i < 10; ++i) {
-                    const int row = i / 2;
-                    const int col = i % 2;
-                    const float cx = popPadX + (col == 0 ? 0.0f : (colW + colGap));
-                    const float cw = (col == 0) ? colW : (innerW - colW - colGap);
-                    const float cy = py + static_cast<float>(row) * (cardH + cardGap);
-                    const auto pid = static_cast<EqPresetId>(static_cast<int>(EqPresetId::GameCs2) + i);
-                    drawLibPresetCard(pid, cx, cy, cw, cardH, false);
-                }
-            }
-            ImGui::PopFont();
-            py += gridH + dp(7.0f);
-
-            // Hairline divider above personal user slots
-            pdl->AddLine(ImVec2(pwP0.x + popPadX, pwP0.y + py),
-                         ImVec2(pwP0.x + popPadX + innerW, pwP0.y + py),
-                         kColHairlineMid, 1.0f);
-            py += dp(7.0f);
-
-            // 4. 个人槽位: 3-column horizontal strip [调音 1] [调音 2] [调音 3] (NEVER clipped!)
-            ImGui::PushFont(fonts_.regular, typo::kCaption);
-            ImGui::SetCursorPos(ImVec2(popPadX, py));
-            ImGui::TextColored(ImVec4(0.64f, 0.71f, 0.82f, 0.95f), "个人槽位");
-            ImGui::PopFont();
-            py += slotHdrH + dp(6.0f);
-
-            ImGui::PushFont(fonts_.regular, compactPop ? typo::kCaption : typo::kBody);
-            const float sGap = dp(7.0f);
-            const float sW = std::floor((innerW - sGap * 2.0f) / 3.0f);
-            for (int s = 0; s < 3; ++s) {
-                const auto& slot = config_.userEqSlots[static_cast<size_t>(s)];
-                const float sx = popPadX + static_cast<float>(s) * (sW + sGap);
-                const float sw = (s == 2) ? (innerW - (sW + sGap) * 2.0f) : sW;
-                const bool isSlotSel = customSlotActive && (sp.activeCustomEqSlot == s);
-                const std::string baseNm = slot.name.empty() ? ("调音 " + std::to_string(s + 1)) : slot.name;
-                const std::string rawLbl = slot.hasData ? baseNm : (baseNm + " · 空");
-                const std::string dispLbl = TruncateUtf8ToWidth(rawLbl, sw - dp(12.0f));
-                char sid[48];
-                std::snprintf(sid, sizeof(sid), "%s##lib_slot_%d", dispLbl.c_str(), s);
-
-                ImGui::SetCursorPos(ImVec2(sx, py));
-                if (!slot.hasData) ImGui::BeginDisabled();
-                if (DolbyOutlineButton(sid, ImVec2(sw, slotH), dpiScale_, isSlotSel, kColCyan)) {
-                    applyUserEqSlot(s);
-                }
-                if (!slot.hasData) ImGui::EndDisabled();
-            }
-            ImGui::PopFont();
-
-            ImGui::EndPopup();
-        }
-        ImGui::PopStyleColor(2);
-        ImGui::PopStyleVar(3);
+        ProQPresetPopupCtx popCtx{};
+        popCtx.colP0 = colP0;
+        popCtx.colP1 = colP1;
+        popCtx.winScrP0 = winScrP0;
+        popCtx.topY = topY;
+        popCtx.curFrame = curFrame;
+        popCtx.curActiveId = curActiveId;
+        popCtx.customSlotActive = customSlotActive;
+        popCtx.hpBound = hpBound;
+        popCtx.isHt = isHt;
+        renderProQPresetLibraryPopup(popCtx);
     }
 
     // Right-click node context popup

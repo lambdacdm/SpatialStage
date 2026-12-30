@@ -1295,10 +1295,14 @@ WorkshopCompileResult compileWorkshopScriptIntoSlot(WorkshopVmSlot& slot,
             destroyWorkshopSlotVm(slot);
             return res;
         }
-        if (b == 0 && dryFrame.hasExplicitRoom) {
-            resolvedRoomProfile = dryFrame.roomProfile;
-            resolvedVirtualRoom = dryFrame.virtualRoom;
-            resolvedRoomDistanceM = dryFrame.roomDistanceM;
+        if (b == 0) {
+            res.initialFrame = dryFrame;
+            res.hasInitialFrame = true;
+            if (dryFrame.hasExplicitRoom) {
+                resolvedRoomProfile = dryFrame.roomProfile;
+                resolvedVirtualRoom = dryFrame.virtualRoom;
+                resolvedRoomDistanceM = dryFrame.roomDistanceM;
+            }
         }
         dryUsesStftStereo = dryUsesStftStereo || slot.usesStftStereo;
     }
