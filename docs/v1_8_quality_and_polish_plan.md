@@ -231,4 +231,4 @@
 | Step 1 · Bug 修复 + 去重 + 拆测试 | `DONE` | 4 个 Bug 全修；`spatial_engine.cpp` 净减 156 行；`dsp_tests` 拆 5 TU + `--filter`；32/32 DSP + 全量 Bridge + 6/6 黄金 WAV SHA256 `0.000e+00` 通过 |
 | Step 2 · 真多耳模 + SOFA 大厅 + 多采样率 | `DONE` | 内嵌 DF-EQ 实测 MIT KEMAR + SADIE H20 + SADIE D2 (77.2 KB zlib)；全部 3OA 耳模 & 3D `.sofa` 统一接入物理影院/音乐厅（省 37 MiB）；44.1–192 kHz 桥接自适应 + STA 采样率握手；34/34 DSP + 全量 Bridge + 6/6 黄金 WAV `0.000e+00` + 双尺寸 DX11 冒烟全过 |
 | Step 3 · 冷启动 + RAM + 0 FPS + 资产压缩 | `DONE` | 6 档标准采样率 0-ULP OBR 常量表（冷启动 `prepare(48k)` 降至 `2.0 ms`，`memcmp==0`）；`Discrete71Convolver` + `WorkshopEngine` 无锁懒分配（空载省 ~14.2 MiB）+ 延迟编译工坊脚本；静音工坊 0-FPS 休眠门控；无损差分+zlib 压缩房间资产入 Win32 RCDATA（删 23.82 MB 源码文本，`SpatialStage.exe` 瘦身 `1.17 MiB` 至 `11.43 MiB`）；UI 安全函数切片；35/35 DSP + 全量 Bridge + 6/6 黄金 WAV SHA256 `0.000e+00` + 5/5 DX11 冒烟全过 |
-| Step 4 · README + 版本 + 论文勘误 + 终验 | `IN_PROGRESS` | — |
+| Step 4 · README + 版本 + 论文勘误 + 终验 | `DONE` | 版本号统一 `1.8.0`；重写 `README.md` 并对齐论文表 4/图 5 全部基准数据；补齐 MIT KEMAR + SADIE II (Apache-2.0) 协议署名；完成 `paper/spatialstage_fp12.tex` Abstract & §7 极简勘误（本机无 LaTeX 未重编 PDF）；终验 35/35 DSP + 全量 Bridge + 6/6 黄金 WAV SHA256 `0.000e+00` + 7/7 DX11 冒烟全过；本地已提交未推送远程 |
