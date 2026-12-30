@@ -317,7 +317,7 @@ void SpatialStageApp::renderSlimBanners() {
         drawBanner("##sfx_ban", IM_COL32(62, 44, 18, 195), IM_COL32(251, 191, 36, 130),
                    ImVec4(1.0f, 0.88f, 0.58f, 1.0f),
                    "输出设备开启了 Windows 自带音频增强或空间音效，建议关闭以免重复处理导致声音发闷。",
-                   "声音面板", []() { ShellExecuteW(nullptr, L"open", L"mmsys.cpl", nullptr, nullptr, SW_SHOWNORMAL); },
+                   "声音面板", []() { ShellExecuteW(nullptr, L"open", L"control.exe", L"mmsys.cpl,,0", nullptr, SW_SHOWNORMAL); },
                    &dismissSysFxWarn_);
     }
     if (uiSnap_.routerPolicyDegraded && !dismissPolicyWarn_) {
@@ -470,7 +470,7 @@ void SpatialStageApp::renderStatusFooter() {
     }
     ImGui::SameLine(0, dp(8));
     if (DolbyOutlineButton("声音面板##ft_cpl", ImVec2(btn2W, dp(36)), dpiScale_)) {
-        ShellExecuteW(nullptr, L"open", L"mmsys.cpl", nullptr, nullptr, SW_SHOWNORMAL);
+        ShellExecuteW(nullptr, L"open", L"control.exe", L"mmsys.cpl,,0", nullptr, SW_SHOWNORMAL);
     }
     ImGui::PopFont();
 

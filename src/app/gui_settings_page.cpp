@@ -322,7 +322,7 @@ void SpatialStageApp::renderPageSettings(float width, float height) {
         }
         ImGui::SameLine(0, bGap);
         if (DolbyOutlineButton("打开系统声音面板##set_cpl", ImVec2(bHalf, gBtnH), dpiScale_)) {
-            ShellExecuteW(nullptr, L"open", L"mmsys.cpl", nullptr, nullptr, SW_SHOWNORMAL);
+            ShellExecuteW(nullptr, L"open", L"control.exe", L"mmsys.cpl,,0", nullptr, SW_SHOWNORMAL);
         }
         ImGui::PopFont();
         ImGui::PopFont();

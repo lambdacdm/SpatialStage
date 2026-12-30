@@ -795,7 +795,7 @@ void SpatialStageApp::renderSoundstageOnboardingCard(ImDrawList* rdl, float colP
     }
     ImGui::SameLine(0, bGap);
     if (DolbyOutlineButton("打开系统声音面板 (7.1)##ob_cpl", ImVec2(bHalfW, bSecH), dpiScale_)) {
-        ShellExecuteW(nullptr, L"open", L"mmsys.cpl", nullptr, nullptr, SW_SHOWNORMAL);
+        ShellExecuteW(nullptr, L"open", L"control.exe", L"mmsys.cpl,,0", nullptr, SW_SHOWNORMAL);
     }
     ImGui::PopFont();
     ImGui::PopFont();

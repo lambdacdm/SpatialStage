@@ -487,7 +487,7 @@ void SpatialStageApp::renderPageAppsGlobal(float width, float height) {
         }
         ImGui::SameLine(0, dp(8.0f));
         if (DolbyOutlineButton("声音面板##diag_cpl", ImVec2(innerW - btnHalfW - dp(8.0f), btnH), dpiScale_)) {
-            ShellExecuteW(nullptr, L"open", L"mmsys.cpl", nullptr, nullptr, SW_SHOWNORMAL);
+            ShellExecuteW(nullptr, L"open", L"control.exe", L"mmsys.cpl,,0", nullptr, SW_SHOWNORMAL);
         }
         ImGui::PopFont();
     }

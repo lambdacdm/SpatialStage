@@ -72,9 +72,7 @@
 
 如果你关心底层声学算法与客观测量数据，可以阅读随仓库附带的 **10 页英文技术论文**：
 - 论文 PDF：[SpatialStage FP12: Phase-Preserving Orthogonal Stereo-to-Ambisonics Upmixing Co-Designed with Open Binaural Rendering (`paper/spatialstage_fp12.pdf`)](paper/spatialstage_fp12.pdf)（源码见 [`paper/spatialstage_fp12.tex`](paper/spatialstage_fp12.tex)）
-- 全部实测数据与复现脚本位于 [`paper/`](paper/)。
-
-> **比特精确承诺**：自 `v1.1.0` 发布论文以来，所有后续版本（直至 `v1.8.0`）在默认 `OBR KU100` 听音室正常听歌路径下，均通过自动化回归验证与 FP12 核心保持 **`0.000e+00`（逐样本比特精确一致）**。
+- 全部实测数据与复现脚本位于 [`paper/`](paper/)（论文中的实测数据在当前版本依然可复现）。
 
 ### 三层第一性原理引擎架构（**SpatialStage FP12** · `WideStage3OA` / `WideStage71OBR`）
 FP12 彻底告别了传统频域级联减法上混的水声毛刺，也绕开了沉重 ERB 协方差矩阵模糊瞬态与固定被动矩阵反相发虚的缺陷：
