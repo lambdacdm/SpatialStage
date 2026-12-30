@@ -23,12 +23,18 @@ enum class RoomProfile : int {
 
 enum class VirtualRoom : int {
     ListeningRoom = 0, // ITU-R BS.1116 Reference Room (5.8 x 5.2 x 4.3 m, r0 = 1.5 m, range 0.8..2.2 m)
-    CinemaHall = 1,    // Dolby Dubbing Stage (14.2 x 10.5 x 7.5 m, r0 = 3.0 m, range 0.8..4.5 m)
-    Count = 2
+    CinemaHall = 1,    // Commercial IMAX / Dolby Atmos Cinema (21.8 x 15.8 x 11.6 m, r0 = 4.5 m, range 0.8..6.5 m)
+    ConcertHall = 2,   // Classical Symphonic Concert Hall (35.0 x 16.6 x 17.8 m, r0 = 6.0 m, range 0.8..10.0 m)
+    Count = 3
 };
 
 inline constexpr float virtualRoomDefaultDistanceM(VirtualRoom room) noexcept {
-    return (room == VirtualRoom::CinemaHall) ? 3.0f : 1.5f;
+    switch (room) {
+        case VirtualRoom::CinemaHall:  return 4.5f;
+        case VirtualRoom::ConcertHall: return 6.0f;
+        case VirtualRoom::ListeningRoom:
+        default:                       return 1.5f;
+    }
 }
 
 inline constexpr float virtualRoomMinDistanceM(VirtualRoom /*room*/) noexcept {
@@ -36,7 +42,12 @@ inline constexpr float virtualRoomMinDistanceM(VirtualRoom /*room*/) noexcept {
 }
 
 inline constexpr float virtualRoomMaxDistanceM(VirtualRoom room) noexcept {
-    return (room == VirtualRoom::CinemaHall) ? 4.5f : 2.2f;
+    switch (room) {
+        case VirtualRoom::CinemaHall:  return 6.5f;
+        case VirtualRoom::ConcertHall: return 10.0f;
+        case VirtualRoom::ListeningRoom:
+        default:                       return 2.2f;
+    }
 }
 
 inline float clampListeningDistanceM(VirtualRoom room, float distM) noexcept {

@@ -1069,13 +1069,32 @@ static void testGamePresetResolverStateMachine() {
 
         GameAcousticProfile bad{};
         bad.roomProfile = 99;
+        bad.virtualRoom = 9;
+        bad.listeningDistanceM = 15.0f;
         bad.stretchMaxDeg = std::numeric_limits<float>::quiet_NaN();
         bad.nativeLfeGainDb = +99.0f;
         bad.nativeSurroundTrimDb = -50.0f;
         bad.sanitize();
-        CHECK(bad.roomProfile == 2 && std::isfinite(bad.stretchMaxDeg) &&
+        GameAcousticProfile badCin{};
+        badCin.virtualRoom = 1;
+        badCin.listeningDistanceM = 8.0f;
+        badCin.sanitize();
+        GameAcousticProfile badCinNan{};
+        badCinNan.virtualRoom = 1;
+        badCinNan.listeningDistanceM = std::numeric_limits<float>::quiet_NaN();
+        badCinNan.sanitize();
+        GameAcousticProfile badCon{};
+        badCon.virtualRoom = 2;
+        badCon.listeningDistanceM = std::numeric_limits<float>::quiet_NaN();
+        badCon.sanitize();
+        CHECK(bad.roomProfile == 2 && bad.virtualRoom == 2 &&
+              std::abs(bad.listeningDistanceM - 10.0f) < 1e-3f &&
+              badCin.virtualRoom == 1 && std::abs(badCin.listeningDistanceM - 6.5f) < 1e-3f &&
+              badCinNan.virtualRoom == 1 && std::abs(badCinNan.listeningDistanceM - 4.5f) < 1e-3f &&
+              badCon.virtualRoom == 2 && std::abs(badCon.listeningDistanceM - 6.0f) < 1e-3f &&
+              std::isfinite(bad.stretchMaxDeg) &&
               bad.nativeLfeGainDb == 6.0f && bad.nativeSurroundTrimDb == -3.0f,
-              "GameAcousticProfile::sanitize clamps out-of-range & NaN values safely");
+              "GameAcousticProfile::sanitize clamps out-of-range & NaN values (Cinema 0.8..6.5m, Concert 0.8..10.0m) safely");
     }
 
     // 2. Per-App vs Global Mode eligibility + Heuristic FPS never auto-Exclusive + Rhythm Opt-Out no-op

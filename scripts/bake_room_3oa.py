@@ -101,34 +101,79 @@ OCTAVE_CENTERS = [125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0]
 # =============================================================================
 ROOM_PRESETS = {
     "cinema": {
-        "name": "Dolby Dubbing Stage (Cinema Hall)",
-        # L=14.2m, W=10.5m, H=7.5m -> V=1118.25 m^3
-        # - Strict Louden (1971) optimal anti-standing-wave ratio: H : W : L = 1 : 1.40 : 1.89
-        # - Dolby Theatrical Dubbing Stage typical: W=8.5..12m, L=12..17m, H=5.5..8.0m
-        # - Max horizontal listening distance: W/2 - 0.75m = 4.5m;
-        # - Full 3D sphere r0=3.0m stays >= 0.70m clear of floor & ceiling (ZERO 1ms floor-slap comb!)
-        "dims": [14.2, 10.5, 7.5],
-        # Listener slightly off-center front/back & vertically, strictly centered L/R (y = W/2 = 5.25m)
-        "listener": [6.4, 5.25, 3.70],
-        "r0": 3.0,
-        # Target Eyring inputs tuned so MEASURED 3D ray-traced RT60 hits Dolby Dubbing Stage spec:
-        # ~0.45-0.48s @ 500-2000 Hz, ~0.55s @ 125-250 Hz (Bass Ratio ~1.18), ~0.34s @ 4-8 kHz
-        "target_rt60_bands": [0.43, 0.42, 0.41, 0.40, 0.39, 0.36, 0.32, 0.28],
-        # Realistic treated cinema wall/seating/diffuser scattering coefficients (125..16000 Hz)
-        "scattering_bands": [0.15, 0.22, 0.34, 0.45, 0.55, 0.62, 0.68, 0.72],
-        # Output IR length: 24576 samples @ 48 kHz = 512 ms (> -65 dB decay at RT60=0.45s!)
-        "ir_len": 24576,
-        # Static-headphone Ambient offset (dB relative to true 0 dB physical Sabine full room):
-        # Directly inherits Google + York AudioLab's measured static-headphone perceptual delta
-        # (OBR Ambient - OBR Reverberant = -4.75 dB). Reverberant = 0.0 dB (100% physical full room!).
+        "name": "Commercial IMAX / Dolby Atmos Flagship Cinema",
+        # L=21.8m, W=15.8m, H=11.6m -> V=3,995.5 m^3, S=1,561.1 m^2 (MFP=10.24 m)
+        # - Exact Dolby Atmos 4,000 m^3 commercial auditorium anchor + IMAX commercial PLF (3,000..8,000 m^3)
+        # - Strict non-commensurate Louden proportions (1 : 1.362 : 1.879), wide-screen W > H
+        # - GB/T 50356-2005 500 Hz spec for V=3,995.5 m^3: [0.52 s, 0.83 s]; Dolby/IMAX spec: 0.65..0.80 s
+        # - Listener [9.80, 7.90, 5.65]: 55.0% back from front screen (+X), exact L/R symmetry y=W/2,
+        #   3D sphere r0=4.5 m clearances = [5.30(rear), 7.50(front), 3.40(R), 3.40(L), 1.15(floor), 1.45(ceil)] m
+        #   (min clearance 1.15 m > 0.92 m -> ZERO overlap with 256-tap OBR Direct -> Corr == 1.000000!)
+        "dims": [21.8, 15.8, 11.6],
+        "listener": [9.80, 7.90, 5.65],
+        "r0": 4.5,
+        # Real 6-wall commercial cinema acoustic zoning (exact L/R north==south symmetry, cap <= 0.88):
+        # west (-X rear) heavy broadband absorber kills slap-back echo; floor upholstered cinema seats;
+        # east (+X screen) perforated baffle; ceiling acoustic clouds; north/south (±Y) lower abs + upper diff.
+        "wall_absorption_weights": {
+            "west": 1.50,
+            "east": 1.05,
+            "floor": 1.10,
+            "ceiling": 0.95,
+            "north": 0.88,
+            "south": 0.88,
+        },
+        # Pre-compensated for PRA 6-wall ShoeBox RT60 overshoot -> true Butterworth-4 T20:
+        # ~0.78 s @ 125-250 Hz (Bass Ratio ~1.13), ~0.70 s @ 500-1000 Hz, ~0.48 s @ 4-8 kHz
+        "target_rt60_bands": [0.64, 0.62, 0.59, 0.59, 0.54, 0.47, 0.38, 0.30],
+        "scattering_bands":  [0.18, 0.25, 0.36, 0.48, 0.58, 0.66, 0.72, 0.75],
+        # 45056 samples @ 48 kHz = 938.7 ms (exact 44x1024 block-FP & 4096 head + 20x2048 Stage-2 tail!)
+        # Reaches < -64 dB decay even at 125 Hz before smooth 50 ms cosine end taper!
+        "ir_len": 45056,
+        "end_fade_ms": 50.0,
+        # Same first-principles OBR static-headphone Ambient offset (-4.75 dB) & 0 dB physical Reverberant!
         "default_ambience_db": -4.75,
-        # Physical cinema front-screen LCR baffle-wall vs broad surround directivity Q-ratio (gentle 2.0 dB:
-        # keeps frontal/diffuse BS.1770 loudness lock <= 0.25 dB across all distances 0.8..4.5 m!).
-        "front_directivity_db": 2.0,
-        # First-principles 4th-order Butterworth Schroeder HPF (f_hpf = max(90 Hz, 2*f_s)); ZERO empirical shelves!
+        # Screen LCR baffle-wall vs broad surround directivity (1.5 dB paired with west=1.50x rear absorber:
+        # crisp dialogue + BS.1770 0-deg loudness drift within +/-0.15 dB through Rev 6.5 m!)
+        "front_directivity_db": 1.5,
         "schroeder_hpf_min_hz": 90.0,
         "ism_max_order": 4,
-        "n_rays": 24000,
+        # Vorlaender Eq. 11.12: R_rec=0.8m (< min clearance 1.15m) + 36,000 rays -> ~25 hits/4ms-bin!
+        "receiver_radius": 0.8,
+        "n_rays": 36000,
+        "energy_thres": 1e-8,
+        "cpp_namespace": "cinema_asset",
+        "cpp_fn": "unpackCinemaRoomOnly48k",
+    },
+    "concert": {
+        "name": "Classical Symphonic Concert Hall (Beranek Shoebox)",
+        # L=35.0m, W=16.6m, H=17.8m -> V=10,342 m^3, S=2,999 m^2 (MFP=13.79m)
+        # - Narrow-tall Musikverein-proportioned shoebox (H > W) so lateral side-wall reflections
+        #   arrive FIRST (25.0 ms stereo ITDG, exact Beranek 12-25 ms) BEFORE floor (35.3 ms) & ceiling!
+        # - Strictly non-commensurate ratios (2.11 : 1.00 : 1.07), off-center x/L=0.434, exact L/R symmetry y=W/2
+        # - Full 3D sphere r0=6.0m has >= 2.30 m clearance from ALL 6 boundaries (r0/r_c = 6.0/5.79 = 1.04)
+        "dims": [35.0, 16.6, 17.8],
+        "listener": [15.2, 8.30, 8.55],
+        "r0": 6.0,
+        # 8-band Eyring inputs (125..16000 Hz) pre-compensated for PRA shoebox RT60 overshoot so
+        # MEASURED RT60 hits occupied Beranek symphonic spec: ~1.95s @ 125Hz (BR~1.18), ~1.60s mid, ~0.72s @ 8k
+        "target_rt60_bands": [1.55, 1.52, 1.48, 1.45, 1.35, 1.10, 0.72, 0.46],
+        "scattering_bands":  [0.25, 0.35, 0.45, 0.55, 0.65, 0.72, 0.78, 0.80],
+        # 81920 samples @ 48 kHz = 1.707 s (exact 80x1024 block-FP & 40x2048 Stage-2 -> 2 head + 38 tail parts)
+        # Reaches -50..-52.5 dB even at 125 Hz and -62..-64 dB mid/HF before smooth 80 ms cosine taper!
+        "ir_len": 81920,
+        "end_fade_ms": 80.0,
+        # Same first-principles OBR static-headphone Ambient offset (-4.75 dB) & 0 dB physical Reverberant!
+        "default_ambience_db": -4.75,
+        # Gentle orchestral stage shell directivity (1.0 dB vs cinema baffle wall 2.0 dB -> open symphonic bloom)
+        "front_directivity_db": 1.0,
+        "schroeder_hpf_min_hz": 90.0,
+        "ism_max_order": 4,
+        # Vorlaender Eq. 11.12: R_rec=1.0m (< min clearance 2.30m) + 48,000 rays -> exact 20 hits/4ms-bin!
+        "receiver_radius": 1.0,
+        "n_rays": 48000,
+        "cpp_namespace": "concert_asset",
+        "cpp_fn": "unpackConcertRoomOnly48k",
     },
     "hall": {
         "name": "Recital / Medium Concert Hall (Beranek ISO 3382)",
@@ -238,25 +283,76 @@ def obr_sn3d_vec(vecs_3xn: np.ndarray) -> np.ndarray:
 # =============================================================================
 # First-Principles Eyring Wall Absorption Solver
 # =============================================================================
-def solve_eyring_absorption(dims, target_rt60_bands, air_abs_db_per_m=None):
+def solve_eyring_absorption(dims, target_rt60_bands, air_abs_np_per_m=None, c_sound: float = 344.02):
     """
     Solve exact Eyring equation including air attenuation for each octave band:
-      RT60 = 0.161 * V / (-S * ln(1 - alpha) + 4 * m_air * V)
+      RT60 = (24 * ln(10) / c) * V / (-S * ln(1 - alpha) + 4 * m_air * V)
     Returns absorption coefficients alpha in [0.05, 0.92].
     """
     L, W, H = dims
     V = L * W * H
     S = 2.0 * (L * W + L * H + W * H)
+    eyring_k = 24.0 * math.log(10.0) / c_sound
     alphas = []
     for i, rt in enumerate(target_rt60_bands):
-        # Convert air_abs (Nepers/m intensity coefficient in PRA: exp(-air_abs * d)) -> 4*m*V = air_abs * V
-        m_term = 0.0 if air_abs_db_per_m is None else float(air_abs_db_per_m[i]) * V
-        # Total Sabine-Eyring absorption needed
-        A_tot = 0.161 * V / max(rt, 0.08)
+        # Exact Eyring air term: intensity attenuation exp(-m*d) -> 4 * m * V (m in Np/m from PRA air_absorption)
+        m_term = 0.0 if air_abs_np_per_m is None else 4.0 * float(air_abs_np_per_m[i]) * V
+        A_tot = eyring_k * V / max(rt, 0.08)
         A_wall = max(A_tot - m_term, 0.05 * S)
         alpha = 1.0 - math.exp(-A_wall / S)
         alphas.append(float(np.clip(alpha, 0.05, 0.92)))
     return alphas
+
+
+def solve_zonal_eyring_absorption(dims, target_rt60_bands, wall_weights: dict,
+                                  air_abs_np_per_m=None, c_sound: float = 344.02,
+                                  alpha_lo: float = 0.05, alpha_hi: float = 0.88):
+    """
+    Solve exact area-weighted Eyring equation (matching pra.Room.rt60_theory('eyring'), NOT Millington-Sette!)
+    for 6 walls with relative absorption weights {east, west, north, south, ceiling, floor}:
+      alpha_bar = sum_w (S_w * clip(scale * weight_w, alpha_lo, alpha_hi)) / S_tot
+    such that -S_tot * ln(1 - alpha_bar) + 4 * m_air * V = (24 * ln(10) / c) * V / rt_target.
+    Returns (wall_alphas_dict, avg_alphas_list).
+    """
+    L, W, H = dims
+    V = L * W * H
+    wall_areas = {
+        "east": W * H,
+        "west": W * H,
+        "north": L * H,
+        "south": L * H,
+        "ceiling": L * W,
+        "floor": L * W,
+    }
+    S_tot = sum(wall_areas.values())
+    eyring_k = 24.0 * math.log(10.0) / c_sound
+    wall_alphas = {k: [] for k in wall_areas}
+    avg_alphas = []
+
+    for i, rt in enumerate(target_rt60_bands):
+        m_term = 0.0 if air_abs_np_per_m is None else 4.0 * float(air_abs_np_per_m[i]) * V
+        A_tot = eyring_k * V / max(rt, 0.08)
+        A_wall = max(A_tot - m_term, alpha_lo * S_tot)
+        target_bar = float(np.clip(1.0 - math.exp(-A_wall / S_tot), alpha_lo, alpha_hi))
+
+        lo, hi = 0.0, 20.0
+        for _ in range(48):
+            mid = 0.5 * (lo + hi)
+            bar = sum(wall_areas[w] * float(np.clip(mid * wall_weights[w], alpha_lo, alpha_hi))
+                      for w in wall_areas) / S_tot
+            if bar < target_bar:
+                lo = mid
+            else:
+                hi = mid
+        sc = 0.5 * (lo + hi)
+        actual_bar = 0.0
+        for w in wall_areas:
+            a_w = float(np.clip(sc * wall_weights[w], alpha_lo, alpha_hi))
+            wall_alphas[w].append(a_w)
+            actual_bar += wall_areas[w] * a_w / S_tot
+        avg_alphas.append(actual_bar)
+
+    return wall_alphas, avg_alphas
 
 
 # =============================================================================
@@ -327,7 +423,7 @@ def build_room_3oa_transfer(preset: dict, sr: int = 48000, seed: int = 20261229)
     ir_len = int(preset["ir_len"])
     ism_order = int(preset["ism_max_order"])
     n_rays = int(preset["n_rays"])
-    c = 343.0
+    pra.random.seed(seed)
 
     # 1. Exact 86-point Lebedev spherical quadrature (degree 15)
     leb_pts, leb_w = integrate.lebedev_rule(15)  # (3, 86), sum(w) = 4*pi
@@ -346,22 +442,36 @@ def build_room_3oa_transfer(preset: dict, sr: int = 48000, seed: int = 20261229)
         float(spk_pos[1].min()), float(dims[1] - spk_pos[1].max()),
         float(spk_pos[2].min()), float(dims[2] - spk_pos[2].max()),
     ]
-    print(f"[Geom] Room {dims} m | Listener {listener.tolist()} | r0={r0}m | wall clearances (m): {[round(v,2) for v in min_clear]}")
+    print(f"[Geom] Room {dims} m | Listener {listener.tolist()} | r0={r0}m | wall clearances [west,east,south,north,floor,ceil] (m): {[round(v,2) for v in min_clear]}")
     if min(min_clear) <= 0.05:
         raise ValueError(f"Virtual speaker sphere touches/exceeds room boundary! Clearances={min_clear}")
 
-    # 2. First-principles Eyring wall absorption (accounting for exact PRA ISO air absorption!)
+    # 2. First-principles Eyring wall absorption (accounting for exact PRA ISO air absorption & room.c!)
     _probe = pra.ShoeBox(dims, fs=sr, materials=pra.Material(0.4), air_absorption=True, temperature=20.0, humidity=50.0)
+    c = float(_probe.c)
     air_abs_pra = np.asarray(_probe.air_absorption, dtype=np.float64)
-    alphas = solve_eyring_absorption(dims, preset["target_rt60_bands"], air_abs_pra)
     scats = list(preset["scattering_bands"])
-    print(f"[Mat ] Eyring solved alpha (125..8k Hz): {[round(a, 3) for a in alphas]}")
-    print(f"[Mat ] Scattering coeff    (125..8k Hz): {scats}")
-
-    mat = pra.Material(
-        energy_absorption={"coeffs": alphas, "center_freqs": OCTAVE_CENTERS},
-        scattering={"coeffs": scats, "center_freqs": OCTAVE_CENTERS},
-    )
+    wall_weights = preset.get("wall_absorption_weights")
+    if wall_weights is not None:
+        wall_alphas, alphas = solve_zonal_eyring_absorption(dims, preset["target_rt60_bands"], wall_weights, air_abs_pra, c_sound=c)
+        print(f"[Mat ] Zonal area-weighted Eyring avg alpha (125..16k Hz): {[round(a, 3) for a in alphas]} (c={c:.2f} m/s)")
+        for wname in ("west", "east", "north", "south", "floor", "ceiling"):
+            print(f"[Mat ]   {wname:7s} alpha (125..16k): {[round(a, 3) for a in wall_alphas[wname]]}")
+        mat = {
+            wname: pra.Material(
+                energy_absorption={"coeffs": wall_alphas[wname], "center_freqs": OCTAVE_CENTERS},
+                scattering={"coeffs": scats, "center_freqs": OCTAVE_CENTERS},
+            )
+            for wname in ("east", "west", "north", "south", "ceiling", "floor")
+        }
+    else:
+        alphas = solve_eyring_absorption(dims, preset["target_rt60_bands"], air_abs_pra, c_sound=c)
+        print(f"[Mat ] Eyring solved alpha (125..16k Hz): {[round(a, 3) for a in alphas]} (c={c:.2f} m/s)")
+        mat = pra.Material(
+            energy_absorption={"coeffs": alphas, "center_freqs": OCTAVE_CENTERS},
+            scattering={"coeffs": scats, "center_freqs": OCTAVE_CENTERS},
+        )
+    print(f"[Mat ] Scattering coeff    (125..16k Hz): {scats}")
 
     # 3. 120-direction Fibonacci sphere for 3D directional ray-tracing histograms
     n_rt_dirs = 120
@@ -383,11 +493,13 @@ def build_room_3oa_transfer(preset: dict, sr: int = 48000, seed: int = 20261229)
         max_rand_disp=0.05,
     )
     hist_bin_size = 0.004  # 4 ms histogram bins (PRA default)
+    rec_radius = float(preset.get("receiver_radius", 0.5))
+    energy_thres = float(preset.get("energy_thres", 1e-7))
     room.set_ray_tracing(
-        receiver_radius=0.5,
+        receiver_radius=rec_radius,
         n_rays=n_rays,
-        energy_thres=1e-7,
-        time_thres=max(2.0, ir_len / sr + 0.5),
+        energy_thres=energy_thres,
+        time_thres=max(2.6, ir_len / sr + 0.6),
         hist_bin_size=hist_bin_size,
         receiver_n_directions=n_rt_dirs,
     )
@@ -616,8 +728,9 @@ def build_room_3oa_transfer(preset: dict, sr: int = 48000, seed: int = 20261229)
     sos_hpf = signal.butter(4, f_hpf / (sr * 0.5), btype="high", output="sos")
     T_room = signal.sosfilt(sos_hpf, T_room, axis=-1)
 
-    # Smooth 25 ms end taper to guarantee zero truncation click
-    fade_n = int(round(0.025 * sr))
+    # Smooth end taper (default 25 ms cinema, 80 ms concert hall) to guarantee zero truncation click
+    end_fade_ms = float(preset.get("end_fade_ms", 25.0))
+    fade_n = min(ir_len // 4, int(round((end_fade_ms / 1000.0) * sr)))
     w_end = 0.5 + 0.5 * np.cos(math.pi * np.arange(fade_n) / fade_n)
     T_room[:, :, -fade_n:] *= w_end[None, None, :]
 
@@ -739,7 +852,7 @@ def verify_brir_metrics(label: str, dL: np.ndarray, dR: np.ndarray,
     print(f"  Late Tail IACC(0°)  : {iacc_late:.3f} (ideal diffuse < 0.25)")
     print(f"  BS.1770 vs OBR Amb  : {lufs_delta:+.3f} dB")
 
-    # Octave-band room/direct ratio & band RT60
+    # Octave-band room/direct ratio & true ISO 3382 4th-order Butterworth band RT60 + tail decay
     nfft = 1
     while nfft < ir_len:
         nfft <<= 1
@@ -748,18 +861,19 @@ def verify_brir_metrics(label: str, dL: np.ndarray, dR: np.ndarray,
     FR = np.fft.rfft(rL, n=nfft, axis=1)
     pD = np.sum(SH_INV_2N1[:, None] * (np.abs(FD) ** 2), axis=0)
     pR = np.sum(SH_INV_2N1[:, None] * (np.abs(FR) ** 2), axis=0)
-    print("  Band(Hz)      | Room/Dir(dB) | Band RT60(T20)")
+    print("  Band(Hz)      | Room/Dir(dB) | Band RT60(T20) | End-50ms EDC")
+    end_probe = max(1, (ir_len - (pk_d + 48)) - int(0.050 * sr))
     for f1, f2 in [(125, 250), (250, 500), (500, 1000), (1000, 2000), (2000, 4000), (4000, 8000), (8000, 16000)]:
         m = (freqs >= f1) & (freqs < f2)
         rat = 10.0 * math.log10((pR[m].sum() + 1e-30) / (pD[m].sum() + 1e-30))
-        Xb = np.zeros_like(FR)
-        Xb[:, m] = FR[:, m]
-        xb = np.fft.irfft(Xb, n=nfft, axis=1)
+        sos_b = signal.butter(4, [f1 / (sr * 0.5), f2 / (sr * 0.5)], btype="band", output="sos")
+        xb = signal.sosfilt(sos_b, rL, axis=1)
         eb = np.sum(SH_INV_2N1[:, None] * (xb ** 2), axis=0)[pk_d + 48 : ir_len]
         edcb = np.cumsum(eb[::-1])[::-1]
         dbb = 10.0 * np.log10(edcb / (edcb[0] + 1e-30) + 1e-30)
         b_rt = (int(np.argmax(dbb <= -25.0)) - int(np.argmax(dbb <= -5.0))) / sr * 3.0
-        print(f"  {f1:5d}-{f2:5d}   | {rat:+11.2f}  | {b_rt:11.3f} s")
+        end_db = float(dbb[min(end_probe, len(dbb) - 1)])
+        print(f"  {f1:5d}-{f2:5d}   | {rat:+11.2f}  | {b_rt:11.3f} s  | {end_db:+9.1f} dB")
 
 
 def export_block_fp_cpp(hdr_path: Path, cpp_path: Path, H_room_L: np.ndarray, H_room_R: np.ndarray,
@@ -806,6 +920,12 @@ def export_block_fp_cpp(hdr_path: Path, cpp_path: Path, H_room_L: np.ndarray, H_
 
     r0 = float(preset["r0"])
     amb_db = float(preset["default_ambience_db"])
+    ns_name = str(preset.get("cpp_namespace", "cinema_asset"))
+    fn_name = str(preset.get("cpp_fn", "unpackCinemaRoomOnly48k"))
+    dims = preset["dims"]
+    vol = float(dims[0] * dims[1] * dims[2])
+    room_name = str(preset.get("name", "Virtual Room"))
+    hdr_inc = f"dsp/{hdr_path.name}"
 
     hdr = f"""#pragma once
 
@@ -813,7 +933,7 @@ def export_block_fp_cpp(hdr_path: Path, cpp_path: Path, H_room_L: np.ndarray, H_
 #include <cstdint>
 #include <vector>
 
-namespace spatial::cinema_asset {{
+namespace spatial::{ns_name} {{
 
 inline constexpr int kSampleRate = {sr};
 inline constexpr int kNumSH = 16;
@@ -824,11 +944,11 @@ inline constexpr float kRefDistanceM = {r0:.6f}f;
 inline constexpr float kAmbientGainDb = {amb_db:.6f}f;
 inline constexpr float kReverberantGainDb = 0.0f;
 
-// Unpack pure unscaled 48 kHz 16-ch physical Cinema Hall Room-Only 3OA BRIR (direct path excluded).
-void unpackCinemaRoomOnly48k(std::array<std::vector<float>, kNumSH>& outL,
+// Unpack pure unscaled 48 kHz 16-ch physical {room_name} Room-Only 3OA BRIR (direct path excluded).
+void {fn_name}(std::array<std::vector<float>, kNumSH>& outL,
                              std::array<std::vector<float>, kNumSH>& outR);
 
-}}  // namespace spatial::cinema_asset
+}}  // namespace spatial::{ns_name}
 """
     hdr_path.write_text(hdr, encoding="utf-8")
 
@@ -836,11 +956,11 @@ void unpackCinemaRoomOnly48k(std::array<std::vector<float>, kNumSH>& outL,
     words = np.frombuffer(q_data.tobytes(), dtype="<u8")
     lines = [
         "// Auto-generated by scripts/bake_room_3oa.py (MIT Pyroomacoustics + BSD-3 OBR KU100 Direct)",
-        "// Dolby Dubbing Stage (14.2 x 10.5 x 7.5 m, V=1118.25 m^3, r0=3.0 m, RT60~0.48 s)",
+        f"// {room_name} ({dims[0]} x {dims[1]} x {dims[2]} m, V={vol:.1f} m^3, r0={r0} m)",
         "// First-principles: 3D max-rE + min-phase ISM/RT restoration + 4th-order Schroeder HPF.",
-        '#include "dsp/cinema_room_asset.h"',
+        f'#include "{hdr_inc}"',
         "",
-        "namespace spatial::cinema_asset {",
+        f"namespace spatial::{ns_name} {{",
         "namespace {",
         "",
         f"alignas(16) constexpr float kBlockScale[2][kNumSH][kNumBlocks] = {{",
@@ -862,7 +982,7 @@ void unpackCinemaRoomOnly48k(std::array<std::vector<float>, kNumSH>& outL,
     lines.append("")
     lines.append("}  // namespace")
     lines.append("")
-    lines.append("void unpackCinemaRoomOnly48k(std::array<std::vector<float>, kNumSH>& outL,")
+    lines.append(f"void {fn_name}(std::array<std::vector<float>, kNumSH>& outL,")
     lines.append("                             std::array<std::vector<float>, kNumSH>& outR) {")
     lines.append("    for (int ch = 0; ch < kNumSH; ++ch) {")
     lines.append("        outL[static_cast<size_t>(ch)].assign(static_cast<size_t>(kNumFrames), 0.0f);")
@@ -896,7 +1016,7 @@ void unpackCinemaRoomOnly48k(std::array<std::vector<float>, kNumSH>& outL,
     lines.append("    }")
     lines.append("}")
     lines.append("")
-    lines.append("}  // namespace spatial::cinema_asset")
+    lines.append(f"}}  // namespace spatial::{ns_name}")
     lines.append("")
     cpp_path.write_text("\n".join(lines), encoding="utf-8")
     print(f"[C++ ] Wrote {hdr_path} ({hdr_path.stat().st_size} B) and {cpp_path} ({cpp_path.stat().st_size / 1024:.1f} KiB)")

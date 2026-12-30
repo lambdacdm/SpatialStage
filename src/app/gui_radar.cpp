@@ -54,9 +54,8 @@ bool SpatialStageApp::drawSpatialRadar(float width, float height) {
     const SceneSlot curSlot = activeSceneSlot();
     const bool allowSceneDrag = (curSlot != SceneSlot::Workshop);
     const bool canDragWidth = enabled && !isNative && !isStereo20 && allowSceneDrag;
-    const bool isDirectRoom = (config_.params.roomProfile == RoomProfile::Direct);
     const bool showDistRing = enabled && !isHt && !isWetBrirActive;
-    const bool canDragDist = showDistRing && !isDirectRoom;
+    const bool canDragDist = showDistRing;
 
     const VirtualRoom curVr = config_.params.virtualRoom;
     const float distMinM = virtualRoomMinDistanceM(curVr);
@@ -192,7 +191,7 @@ bool SpatialStageApp::drawSpatialRadar(float width, float height) {
             changed = true;
             domeDragAxis_ = DomeDragAxis::None;
         } else if (hoverAxis == DomeDragAxis::Distance && canDragDist) {
-            // Double-click resets to CURRENT virtual room's physical reference distance (1.5 m / 3.0 m)!
+            // Double-click resets to CURRENT virtual room's physical reference distance (1.5 / 4.5 / 6.0 m)!
             config_.params.listeningDistanceM = distDefM;
             changed = true;
             domeDragAxis_ = DomeDragAxis::None;
@@ -227,8 +226,9 @@ bool SpatialStageApp::drawSpatialRadar(float width, float height) {
         } else if (domeDragAxis_ == DomeDragAxis::Distance && canDragDist) {
             const float normDist = std::clamp((rPlane - kDistMinR) / (kDistMaxR - kDistMinR), 0.0f, 1.0f);
             float rawM = distMinM + normDist * (distMaxM - distMinM);
-            // Magnetic snap onto physical reference distance r0 (1.5 m / 3.0 m) + exact 0.1 m quantization!
-            if (std::abs(rawM - distDefM) < 0.06f) {
+            // Proportional magnetic snap onto physical reference distance r0 (1.5 / 4.5 / 6.0 m) + 0.1 m quantization!
+            const float snapTolM = std::max(0.06f, 0.045f * (distMaxM - distMinM));
+            if (std::abs(rawM - distDefM) < snapTolM) {
                 rawM = distDefM;
             }
             const float nextM = std::clamp(std::round(rawM * 10.0f) / 10.0f, distMinM, distMaxM);
@@ -769,13 +769,9 @@ bool SpatialStageApp::drawSpatialRadar(float width, float height) {
     } else if (domeDragAxis_ == DomeDragAxis::None) {
         if (overWidthHandle) {
             DolbyTooltip("声场宽度（拖动调节，双击恢复默认）", dpiScale_);
-        } else if (overDistHandle) {
-            if (canDragDist) {
-                DolbyTooltipFmt(dpiScale_, "听音距离  %.1f m（%.1f ~ %.1f m，双击恢复 %.1f m）",
-                                distValM, distMinM, distMaxM, distDefM);
-            } else {
-                DolbyTooltip("听音距离（直达声模式下不生效）", dpiScale_);
-            }
+        } else if (overDistHandle && canDragDist) {
+            DolbyTooltipFmt(dpiScale_, "听音距离  %.1f m（%.1f ~ %.1f m，双击恢复 %.1f m）",
+                            distValM, distMinM, distMaxM, distDefM);
         }
     }
 

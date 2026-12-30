@@ -27,31 +27,41 @@ struct AdjustableRoomMetrics {
     float frontalVocalGain = 0.60f;
     float directLowFreqGain = 0.60f;
     float directVocalGain = 0.60f;
-    int roomNumParts = 32;
+    int roomNumParts = 16;
 };
 
-// First-Principles Lock-Free, Zero-RT-Allocation Adjustable 3OA Binaural Room Decoder
+// First-Principles Lock-Free, Zero-RT-Allocation Two-Stage Partitioned 3OA Binaural Room Decoder
 //
-// Red-Team Hardened Architecture:
-//  - Default KU100 ListeningRoom @ 1.5 m (and ANY Direct mode) bypasses this class completely ->
-//    0.000e+00 bit-exact native OBR parity & 0 bytes of audio RAM allocated until first adjustable build!
-//  - Lightweight sleeping worker thread started once in prepare() -> requestBuildAsync() is strictly
-//    noexcept and 0-allocation (g_forbidRtAlloc safe).
-//  - Pre-FFT'd base room spectra + exact O(1) uncapped (<=131072) quadratic BS.1770 & frontal vocal
-//    metrics -> <1 ms drag rebuilds with ZERO per-drag FFTs and ZERO heap allocations.
-//  - Pre-claimed 4-slot lock-free ownership + packed 64-bit pending atomic + cold-entry room/profile/gen
-//    gate + monotonic 10 ms crossfade hold -> zero data races, zero stale-room blasts, zero clicks.
-//  - Unified OBR Ambient BS.1770-4 + IEC 60268-1 diffuse loudness reference across all rooms,
-//    profiles (Ambient -4.75 dB / Reverberant 0 dB), and distances -> zero step-click & <= 0.3 dB parity.
-//  - Heap-allocated RtState keeps sizeof(AdjustableRoom3OADecoder) tiny (stack-safe for dual SpatialEngine).
+// Red-Team Hardened Two-Stage Architecture (0-Sample Extra Latency, Flat RT CPU):
+//  - Default KU100 ListeningRoom @ 1.5 m (and ANY Direct mode across all 3 rooms) bypasses this
+//    class completely -> 0.000e+00 bit-exact native OBR parity & 0 bytes of audio RAM allocated!
+//  - Stage 1 (Uniform Head): B_head = 256, N_fft = 512, kHeadParts = 16 (samples [0..4095],
+//    85.3 ms @ 48 kHz). Worker blends ONLY these 16 partitions (< 0.15 ms drag rebuild!).
+//  - Stage 2 (Amortized Long Tail): B_tail = 2048, N_fft = 4096 (samples [4096..end], up to
+//    1.707 s @ 48/96 kHz). Since direct sound ends at <= 1024 samples, tail is pure scalar
+//    tailGain * base.tailSpec (ZERO tail copies in the 4 KernelSlots!). Amortized 2 SH channels
+//    per 256-sample sub-block (zero CPU spikes, exact 0-sample seam alignment at sample 4096).
+//  - Dual-Tail Cross-Base State Machine: same-base drags crossfade immediately over 10 ms;
+//    cross-base switches (e.g. Cinema <-> Concert, LR Amb <-> Rev) warm altTail for 1 full
+//    2048-sample chunk and promote atomically at sub-block 0 (rtFadeTotal <= 1920 <= 2048 across
+//    44.1..192 kHz -> zero mid-chunk Frankenspectrum, zero 2048-sample boundary clicks!).
+//  - Lazy Concert Hall base loading (bases_[3] stays 0 bytes until ConcertHall is first requested);
+//    rt_->tailFdl is pre-allocated once to max(Cinema, Concert) depth so RT never reallocates.
+//  - Exact Horizontal-Equator Parseval BS.1770-4 * IEC 60268-1 diffuse loudness lock to OBR
+//    Ambient across all rooms (ListeningRoom / Cinema / Concert), profiles & distances (0.8..10 m).
 class AdjustableRoom3OADecoder {
 public:
     static constexpr int kNumSH = 16;
     static constexpr int kBlockSize = 256;
     static constexpr int kFftSize = 512;
-    static constexpr int kMaxDirectParts = 4;    // Up to 1024 taps (256 @ 48k, 512 @ 96k, 1024 @ 192k)
-    static constexpr int kHardMaxRoomParts = 192; // Up to 512 ms @ 48/96k, 256 ms @ 192k (<= 48 MiB ceiling)
+    static constexpr int kMaxDirectParts = 4;      // Up to 1024 taps (256 @ 48k, 512 @ 96k, 1024 @ 192k)
+    static constexpr int kHeadParts = 16;          // Exact Stage 1 span: [0..4095]
+    static constexpr int kTailStartSample = kHeadParts * kBlockSize; // 4096 (MUST never derive from pruned parts!)
+    static constexpr int kTailBlockSize = 2048;    // 8 x 256 sub-blocks
+    static constexpr int kTailFftSize = 4096;      // 2x OLS FFT for Stage 2 tail
+    static constexpr int kHardMaxTailParts = 84;   // Full 1.707 s @ 44.1/48/96 kHz (38 @ 48k, 78 @ 96k), 917 ms @ 192k
     static constexpr int kNumSlots = 4;
+    static constexpr int kNumBases = 4;            // 0=ObrAmb, 1=ObrRev, 2=CinemaHall, 3=ConcertHall
 
     AdjustableRoom3OADecoder() = default;
     ~AdjustableRoom3OADecoder();
@@ -59,40 +69,20 @@ public:
     AdjustableRoom3OADecoder(const AdjustableRoom3OADecoder&) = delete;
     AdjustableRoom3OADecoder& operator=(const AdjustableRoom3OADecoder&) = delete;
 
-    // Configure target sample rate, OBR timing/direct references & OBR Ambient BS.1770 reference energy.
-    // Re-calling with a different sample rate cleanly joins worker and invalidates cached assets/pool.
     void prepare(int sampleRate, const Obr3OAPool& obrPool, float obrRefAmbientEnergy);
-
-    // Non-blocking early shutdown trigger (aborts in-flight worker loops in <1 ms on app exit).
     void beginShutdown() noexcept;
-
-    // Full synchronous teardown (joins worker thread).
     void shutdown();
 
-    // Control/UI thread: enqueue latest (VirtualRoom, RoomProfile, distanceM) for async coalesced build.
-    // Strictly noexcept and ZERO heap allocations!
+    // Control/UI thread: enqueue latest (VirtualRoom, RoomProfile, distanceM) — noexcept & 0-alloc!
     void requestBuildAsync(VirtualRoom room, RoomProfile profile, float distanceM) noexcept;
-
-    // Mark that the active render target is NOT adjustable (native OBR / Direct / HomeTheater / Pinna / Workshop)
-    // so any in-flight worker build aborts cleanly without poisoning pendingPacked_.
     void markNativeOrBypassed() noexcept;
-
-    // Deterministic synchronous barrier for tests & offline bench (waits until doneSeq >= reqSeq).
     void waitForIdle();
 
-    // RT-safe: resets FDL histories & releases crossfade prev slot (call on SpatialEngine::reset() or mode toggle).
+    // RT-safe state reset, block entry gate, and combined 2-stage dual-3OA processor (0-alloc, 0-lock!)
     void resetRtState() noexcept;
-
-    // RT-safe single entry gate called ONCE per block at the top of SpatialEngine::processBlock().
-    // Returns true iff AdjustableRoom3OADecoder should render this block, populating outMetrics with
-    // the exact active slot's metrics (zero 1-block desync, zero stale-room blast on cold entry!).
     bool prepareBlockRt(bool wantAdjustable, VirtualRoom room, RoomProfile profile,
                         int wantDistCm, bool wasUsingAdjustable,
                         AdjustableRoomMetrics& outMetrics) noexcept;
-
-    // RT-safe combined 2-IFFT Shared-FDL dual-pass 3OA decoder:
-    //   out = FDL(shAmb, activeRoomSpec) + (hasDir ? FDL(shDir, staticDirectSpec) : drain)
-    // Strictly ZERO heap allocations, ZERO mutex locks!
     void processDual3OA(const float* const* shAmb,
                         const float* const* shDir,
                         bool hasDir,
@@ -111,62 +101,106 @@ private:
         void allocate(size_t n);
         void zero() noexcept;
         void reset() noexcept;
+        void swapWith(AlignedBuf& other) noexcept {
+            std::swap(ptr, other.ptr);
+            std::swap(count, other.count);
+        }
         float* data() noexcept { return ptr; }
         const float* data() const noexcept { return ptr; }
     };
 
     struct KernelSlot {
-        int roomNumParts = 2;
+        int headNumParts = 2;       // <= kHeadParts (16)
+        int tailBaseIdx = 0;        // 0..3 -> read-only bases_[tailBaseIdx].tailSpecL/R
+        int tailNumParts = 0;       // <= allocatedMaxTailParts_
+        float tailGain = 0.0f;      // exact wRoom scalar applied to Stage 2 tail
+        int builtDistCm = 150;
         AdjustableRoomMetrics metrics{};
-        std::array<AlignedBuf, kNumSH> roomSpecL{};
-        std::array<AlignedBuf, kNumSH> roomSpecR{};
+        std::array<AlignedBuf, kNumSH> headSpecL{};
+        std::array<AlignedBuf, kNumSH> headSpecR{};
         std::atomic<bool> owned{ false };
     };
 
-    // Pre-FFT'd base room (0=OBR Ambient, 1=OBR Reverberant, 2=CinemaHall) + exact O(1) quadratic metrics
+    // Pre-FFT'd base room (0=ObrAmb, 1=ObrRev, 2=CinemaHall, 3=ConcertHall[lazy]) + O(1) quadratic metrics
     struct PrecomputedBase {
-        int dirNumParts = 2;
-        int roomNumParts = 32;
+        int dirNumParts = 2;        // <= kMaxDirectParts
+        int headRoomNumParts = 16;  // <= kHeadParts
+        int tailNumParts = 0;       // <= maxTailParts_
         std::array<AlignedBuf, kNumSH> dirSpecL{};
         std::array<AlignedBuf, kNumSH> dirSpecR{};
-        std::array<AlignedBuf, kNumSH> roomSpecL{};
-        std::array<AlignedBuf, kNumSH> roomSpecR{};
-        // Exact uncapped BS.1770-4 * IEC 60268-1 diffuse quadratic form: E = d^2*eDD + 2*d*g*eDR + g^2*eRR
+        std::array<AlignedBuf, kNumSH> headRoomSpecL{};
+        std::array<AlignedBuf, kNumSH> headRoomSpecR{};
+        std::array<AlignedBuf, kNumSH> tailSpecL{};
+        std::array<AlignedBuf, kNumSH> tailSpecR{};
+        // Exact full-spectrum Horizontal-Equator Parseval BS.1770-4 * IEC 60268-1 quadratic form
         double eDD = 0.40;
         double eDR = 0.0;
         double eRR = 0.05;
-        // Exact 200-4000 Hz 1/f frontal 0-deg vocal quadratic form: V = d^2*vDD + 2*d*g*vDR + g^2*vRR
+        // Exact 200-4000 Hz 1/f frontal 0-deg vocal quadratic form
         double vDD = 0.36;
         double vDR = 0.0;
         double vRR = 0.02;
-        // Exact direct-locked 60 Hz signed frontal gain & room 60 Hz projection
+        // Direct-locked 60 Hz signed frontal gain & room 60 Hz projection
         double lfDirSigned = 0.60;
         double lfRoomProj = 0.0;
     };
 
-    // Heap-allocated RT-only scratch buffers (allocated once inside ensurePoolAllocatedLocked)
+    enum class TailStageState : uint8_t {
+        Idle = 0,
+        WaitingChunkStart = 1,
+        WarmingAltTail = 2
+    };
+
+    // Heap-allocated RT-only state (keeps sizeof(AdjustableRoom3OADecoder) small & stack-safe)
     struct RtState {
-        RealFFT rtFft;
+        RealFFT headFft;
+        RealFFT tailFft;
         int rtCurSlot = -1;
         int rtPrevSlot = -1;
+        int rtStagedSlot = -1; // Mutually exclusive with rtPrevSlot (preserves 4-slot proof!)
+        int rtTailBase = -1;
         int rtFadePos = 480;
         int rtFadeTotal = 480;
-        int roomFdlHead = 0;
+        TailStageState tailStageState = TailStageState::Idle;
+        bool tailStageReady = false;
+
+        // Stage 1 (B_head = 256, N_fft = 512)
+        int headFdlHead = 0;
         int dirFdlHead = 0;
         int dirDrainBlocks = 0;
-        std::array<std::array<float, kBlockSize>, kNumSH> roomPrevIn{};
+        std::array<std::array<float, kBlockSize>, kNumSH> headPrevIn{};
         std::array<std::array<float, kBlockSize>, kNumSH> dirPrevIn{};
-        std::array<AlignedBuf, kNumSH> roomFdl{};
+        std::array<AlignedBuf, kNumSH> headFdl{};
         std::array<AlignedBuf, kNumSH> dirFdl{};
-        AlignedBuf rtTimeBuf{};
-        AlignedBuf rtAccL{};
-        AlignedBuf rtAccR{};
-        AlignedBuf rtPrevAccL{};
-        AlignedBuf rtPrevAccR{};
-        AlignedBuf rtOutL{};
-        AlignedBuf rtOutR{};
-        AlignedBuf rtPrevOutL{};
-        AlignedBuf rtPrevOutR{};
+        AlignedBuf headTimeBuf{};
+        AlignedBuf headAccL{};
+        AlignedBuf headAccR{};
+        AlignedBuf headPrevAccL{};
+        AlignedBuf headPrevAccR{};
+        AlignedBuf headOutL{};
+        AlignedBuf headOutR{};
+        AlignedBuf headPrevOutL{};
+        AlignedBuf headPrevOutR{};
+
+        // Stage 2 (Amortized B_tail = 2048, N_fft = 4096, zero-copy 3-buffer ring!)
+        int tailSub = 0;       // 0..7
+        int tailWorkIdx = 0;   // 0..2: stage=tailWorkIdx, cur=(+2)%3, prev=(+1)%3
+        int tailFdlHead = 0;
+        std::array<std::array<AlignedBuf, kNumSH>, 3> tailInRing{}; // each kTailBlockSize (2048)
+        std::array<AlignedBuf, kNumSH> tailFdl{};                   // each allocatedMaxTailParts_ * kTailFftSize
+        AlignedBuf tailTimeBuf{};   // 4096
+        AlignedBuf tailAccL{};      // 4096
+        AlignedBuf tailAccR{};      // 4096
+        AlignedBuf altTailAccL{};   // 4096
+        AlignedBuf altTailAccR{};   // 4096
+        AlignedBuf tailIfftOutL{};  // 4096 (OLS writes full 4096; valid linear output = [2048..4095]!)
+        AlignedBuf tailIfftOutR{};  // 4096
+        AlignedBuf tailEmitL{};     // 2048
+        AlignedBuf tailEmitR{};     // 2048
+        AlignedBuf prevTailEmitL{}; // 2048
+        AlignedBuf prevTailEmitR{}; // 2048
+        AlignedBuf altTailEmitL{};  // 2048
+        AlignedBuf altTailEmitR{};  // 2048
     };
 
     struct BuildRequest {
@@ -179,35 +213,45 @@ private:
     static constexpr uint64_t kEmptyPending = 7ULL; // slotIdx=7 sentinel
     static constexpr uint64_t kInvalidReqKey = ~0ULL;
 
+    // 12-bit distCm (0..4095 cm = 0.00..40.95 m), 2-bit room (0..3), 2-bit profile (0..3), 45-bit gen
     static uint64_t packPending(int slotIdx, VirtualRoom room, RoomProfile profile, int distCm, uint64_t gen) noexcept {
         return (static_cast<uint64_t>(slotIdx & 7)) |
                (static_cast<uint64_t>(static_cast<int>(room) & 3) << 3) |
                (static_cast<uint64_t>(static_cast<int>(profile) & 3) << 5) |
-               (static_cast<uint64_t>(distCm & 1023) << 7) |
-               ((gen & ((1ULL << 47) - 1ULL)) << 17);
+               (static_cast<uint64_t>(distCm & 4095) << 7) |
+               ((gen & ((1ULL << 45) - 1ULL)) << 19);
     }
     static int unpackSlotIdx(uint64_t p) noexcept { return static_cast<int>(p & 7ULL); }
     static VirtualRoom unpackRoom(uint64_t p) noexcept { return static_cast<VirtualRoom>((p >> 3) & 3ULL); }
     static RoomProfile unpackProfile(uint64_t p) noexcept { return static_cast<RoomProfile>((p >> 5) & 3ULL); }
-    static int unpackDistCm(uint64_t p) noexcept { return static_cast<int>((p >> 7) & 1023ULL); }
-    static uint64_t unpackGen(uint64_t p) noexcept { return (p >> 17); }
+    static int unpackDistCm(uint64_t p) noexcept { return static_cast<int>((p >> 7) & 4095ULL); }
+    static uint64_t unpackGen(uint64_t p) noexcept { return (p >> 19); }
 
     static uint64_t makeReqKey(VirtualRoom room, RoomProfile profile, int distCm) noexcept {
         return (static_cast<uint64_t>(static_cast<int>(room) & 3)) |
                (static_cast<uint64_t>(static_cast<int>(profile) & 3) << 2) |
-               (static_cast<uint64_t>(distCm & 1023) << 4);
+               (static_cast<uint64_t>(distCm & 4095) << 4);
     }
 
     void workerLoop();
-    bool ensureAssetsLoadedLocked();
+    bool ensureBaseAssetsLoadedLocked();
+    bool ensureCinemaBaseLoadedLocked();
+    bool ensureConcertBaseLoadedLocked();
     void ensurePoolAllocatedLocked();
+    void prepBaseLocked(int bIdx,
+                        const std::array<std::vector<float>, kNumSH>& bDirL,
+                        const std::array<std::vector<float>, kNumSH>& bDirR,
+                        const std::array<std::vector<float>, kNumSH>& bRoomL,
+                        const std::array<std::vector<float>, kNumSH>& bRoomR);
     int claimSlotLocked() noexcept;
     void buildAndPublishLocked(const BuildRequest& req);
     void adoptPendingSlotRt(bool forceImmediate) noexcept;
-    void accumulateFdlChannel(const AlignedBuf* specL, const AlignedBuf* specR,
-                              const std::array<AlignedBuf, kNumSH>& fdl,
-                              int head, int numParts, int maxParts,
-                              float* accL, float* accR, bool clearAcc) noexcept;
+    void accumulateHeadFdl(const AlignedBuf* specL, const AlignedBuf* specR,
+                           const std::array<AlignedBuf, kNumSH>& fdl,
+                           int head, int numParts, int maxParts,
+                           float* accL, float* accR, bool clearAcc) noexcept;
+    void accumulateTailChannel(int baseIdx, int q, int fdlHead,
+                               float* accL, float* accR) noexcept;
 
     int sampleRate_ = 48000;
     float obrRefAmbEnergy_ = 0.40f;
@@ -215,10 +259,9 @@ private:
     int obrLowFreqDelay_ = 79;
     float obrDirectLowFreqGain_ = 0.60f;
     float obrDirectVocalGain_ = 0.60f;
-    int maxRoomParts_ = 96;
+    int maxTailParts_ = 38;
     int directNumParts_ = 2;
 
-    // Worker coordination (lock held <1 us on publishParams)
     mutable std::mutex reqMu_;
     std::condition_variable reqCv_;
     std::condition_variable idleCv_;
@@ -234,16 +277,21 @@ private:
     std::atomic<bool> desiredIsNative_{ true };
     std::atomic<uint64_t> entryMinGen_{ 0 };
 
-    // Lazy worker-only assets (0 bytes until first non-native adjustable request!)
-    bool assetsLoaded_ = false;
-    RealFFT buildFft_;
+    // Lazy worker-only assets (0 bytes until first adjustable request; bases_[2]/[3] lazy until Cinema/Concert!)
+    bool baseAssetsLoaded_ = false;
+    bool cinemaBaseLoaded_ = false;
+    bool concertBaseLoaded_ = false;
+    RealFFT buildHeadFft_;
+    RealFFT buildTailFft_;
+    std::array<std::vector<float>, kNumSH> obrDirTimeL_{}; // Cached for lazy Cinema/Concert BS.1770 metric build
+    std::array<std::vector<float>, kNumSH> obrDirTimeR_{};
     std::array<AlignedBuf, kNumSH> staticDirectSpecL_{};
     std::array<AlignedBuf, kNumSH> staticDirectSpecR_{};
-    std::array<PrecomputedBase, 3> bases_{}; // 0=ObrAmb, 1=ObrRev, 2=CinemaHall
+    std::array<PrecomputedBase, kNumBases> bases_{}; // 0=ObrAmb, 1=ObrRev, 2=CinemaHall, 3=ConcertHall
 
     // Lazy one-time allocated 4-slot lock-free pool + heap RtState
     std::atomic<bool> poolAllocated_{ false };
-    int allocatedMaxRoomParts_ = 0;
+    int allocatedMaxTailParts_ = 0;
     std::array<std::unique_ptr<KernelSlot>, kNumSlots> slots_{};
     std::unique_ptr<RtState> rt_{};
     std::atomic<uint64_t> pendingPacked_{ kEmptyPending };

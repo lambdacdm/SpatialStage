@@ -54,8 +54,8 @@ enum class GameOsdEvent : int {
 struct GameAcousticProfile {
     // Shared across Blue & Green
     int roomProfile = 1;           // 0 = Ambient, 1 = Direct, 2 = Reverberant
-    int virtualRoom = 0;           // 0 = ListeningRoom, 1 = CinemaHall
-    float listeningDistanceM = 1.5f; // [0.8..2.2] ListeningRoom, [0.8..4.5] CinemaHall
+    int virtualRoom = 0;           // 0 = ListeningRoom, 1 = CinemaHall, 2 = ConcertHall
+    float listeningDistanceM = 1.5f; // [0.8..2.2] ListeningRoom, [0.8..6.5] CinemaHall, [0.8..10.0] ConcertHall
     float vocalDirectMix = 0.0f;   // [0.0, 1.0]
     int levelerStrength = 0;       // 0 = Off, 1 = Light, 2 = Medium, 3 = Strong
 
@@ -89,9 +89,9 @@ struct GameAcousticProfile {
 
     static GameAcousticProfile immersive3A() noexcept {
         GameAcousticProfile p{};
-        p.roomProfile = 0;            // Ambient (Dolby Cinema Hall)
+        p.roomProfile = 0;            // Ambient (Commercial IMAX/Dolby Cinema)
         p.virtualRoom = 1;            // CinemaHall
-        p.listeningDistanceM = 3.0f;  // CinemaHall reference distance
+        p.listeningDistanceM = 4.5f;  // Commercial Cinema reference distance
         p.vocalDirectMix = 0.0f;
         p.levelerStrength = 0;
         p.dspLatencyMode = 0;         // VideoLowLatency 9.3ms (tight A/V lip-sync!)
@@ -109,9 +109,9 @@ struct GameAcousticProfile {
             return std::isfinite(v) ? std::clamp(v, lo, hi) : fb;
         };
         roomProfile = std::clamp(roomProfile, 0, 2);
-        virtualRoom = std::clamp(virtualRoom, 0, 1);
-        const float dMax = (virtualRoom == 1) ? 4.5f : 2.2f;
-        const float dDef = (virtualRoom == 1) ? 3.0f : 1.5f;
+        virtualRoom = std::clamp(virtualRoom, 0, 2);
+        const float dMax = (virtualRoom == 2) ? 10.0f : ((virtualRoom == 1) ? 6.5f : 2.2f);
+        const float dDef = (virtualRoom == 2) ? 6.0f  : ((virtualRoom == 1) ? 4.5f : 1.5f);
         listeningDistanceM = clampF(listeningDistanceM, 0.8f, dMax, dDef);
         vocalDirectMix = clampF(vocalDirectMix, 0.0f, 1.0f, 0.0f);
         levelerStrength = std::clamp(levelerStrength, 0, 3);

@@ -157,6 +157,7 @@ bool SpatialStageApp::initialize(HWND hwnd, HINSTANCE hInst, float dpiScale,
         rebuildActivePinnaSlot(false);
     }
     syncFlavorUiAfterSceneChange();
+    seedLastDistForActiveScene();
     engine_.publishParams(config_.params);
 
     // Seed per-game preset resolver & bridge latency profile BEFORE launching MTA worker (zero double-start!)
@@ -307,7 +308,8 @@ void SpatialStageApp::applyActiveSceneToParams() noexcept {
 void SpatialStageApp::seedLastDistForActiveScene() noexcept {
     const int plane = uiIsGreenMode_ ? 1 : 0;
     const size_t slotIdx = static_cast<size_t>(activeSceneSlot());
-    const size_t vrIdx = static_cast<size_t>(std::clamp(static_cast<int>(config_.params.virtualRoom), 0, 1));
+    const int maxVr = static_cast<int>(VirtualRoom::Count) - 1;
+    const size_t vrIdx = static_cast<size_t>(std::clamp(static_cast<int>(config_.params.virtualRoom), 0, maxVr));
     lastDistByRoom_[plane][slotIdx][vrIdx] = clampListeningDistanceM(config_.params.virtualRoom, config_.params.listeningDistanceM);
 }
 
@@ -316,8 +318,9 @@ void SpatialStageApp::switchVirtualRoom(VirtualRoom nextRoom) noexcept {
     if (nextRoom == curRoom) return;
     const int plane = uiIsGreenMode_ ? 1 : 0;
     const size_t slotIdx = static_cast<size_t>(activeSceneSlot());
-    const size_t oldIdx = static_cast<size_t>(std::clamp(static_cast<int>(curRoom), 0, 1));
-    const size_t newIdx = static_cast<size_t>(std::clamp(static_cast<int>(nextRoom), 0, 1));
+    const int maxVr = static_cast<int>(VirtualRoom::Count) - 1;
+    const size_t oldIdx = static_cast<size_t>(std::clamp(static_cast<int>(curRoom), 0, maxVr));
+    const size_t newIdx = static_cast<size_t>(std::clamp(static_cast<int>(nextRoom), 0, maxVr));
     lastDistByRoom_[plane][slotIdx][oldIdx] = clampListeningDistanceM(curRoom, config_.params.listeningDistanceM);
     config_.params.virtualRoom = nextRoom;
     config_.params.listeningDistanceM = clampListeningDistanceM(nextRoom, lastDistByRoom_[plane][slotIdx][newIdx]);
@@ -614,8 +617,10 @@ void SpatialStageApp::resetCurrentSceneToDefault() {
     activeSceneProfileMut() = ConfigStore::defaultSceneProfile(uiIsGreenMode_, slot);
     if (keepBypass) activeSceneProfileMut().eqMasterBypass = true;
     const int plane = uiIsGreenMode_ ? 1 : 0;
-    lastDistByRoom_[plane][static_cast<size_t>(slot)][0] = virtualRoomDefaultDistanceM(VirtualRoom::ListeningRoom);
-    lastDistByRoom_[plane][static_cast<size_t>(slot)][1] = virtualRoomDefaultDistanceM(VirtualRoom::CinemaHall);
+    for (int vr = 0; vr < static_cast<int>(VirtualRoom::Count); ++vr) {
+        lastDistByRoom_[plane][static_cast<size_t>(slot)][static_cast<size_t>(vr)] =
+            virtualRoomDefaultDistanceM(static_cast<VirtualRoom>(vr));
+    }
     preferred71Engine_ = EngineMode::WideStage71OBR;
     if (config_.params.outputTarget != OutputTarget::Headphones) {
         config_.params.lfeTrimMinus10Db = false;
@@ -768,7 +773,8 @@ int64_t SpatialStageApp::appMonotonicMs() const noexcept {
 
 void SpatialStageApp::applyGameAcousticOverlay(const GameAcousticProfile& prof, bool isNativeSurround) noexcept {
     config_.params.roomProfile = static_cast<RoomProfile>(std::clamp(prof.roomProfile, 0, 2));
-    config_.params.virtualRoom = static_cast<VirtualRoom>(std::clamp(prof.virtualRoom, 0, 1));
+    config_.params.virtualRoom = static_cast<VirtualRoom>(
+        std::clamp(prof.virtualRoom, 0, static_cast<int>(VirtualRoom::Count) - 1));
     config_.params.listeningDistanceM = clampListeningDistanceM(config_.params.virtualRoom, prof.listeningDistanceM);
     config_.params.vocalDirectMix = std::clamp(prof.vocalDirectMix, 0.0f, 1.0f);
     config_.params.levelerStrength = static_cast<LevelerStrength>(std::clamp(prof.levelerStrength, 0, 3));

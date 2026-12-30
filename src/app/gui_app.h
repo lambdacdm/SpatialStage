@@ -106,6 +106,14 @@ public:
             soundstageAdvOpen_ = true;
         }
     }
+    void smokeSetRoomAndDist(VirtualRoom room, float distM) {
+        if (!smokeTestMode_) return;
+        config_.params.virtualRoom = room;
+        config_.params.listeningDistanceM = clampListeningDistanceM(room, distM);
+        seedLastDistForActiveScene();
+        ++capsuleEpoch_;
+        engine_.publishParams(config_.params);
+    }
     void smokeForceGreenMode() noexcept;
     void smokeOpenEarWizard(int step) noexcept {
         if (!smokeTestMode_) return;
@@ -269,11 +277,12 @@ private:
     char widthInputBuf_[16] = "135";
     char distInputBuf_[16] = "1.5";
     char ambInputBuf_[16] = "100";
-    // Per-(plane, SceneSlot, VirtualRoom) remembered listening distance so switching ListeningRoom <-> CinemaHall
-    // recalls each room's natural sweetspot (1.5 m / 3.0 m) without cross-scene leaks!
+    // Per-(plane, SceneSlot, VirtualRoom) remembered listening distance so switching
+    // ListeningRoom <-> CinemaHall <-> ConcertHall recalls each room's sweetspot (1.5 / 4.5 / 6.0 m)!
+    static_assert(static_cast<size_t>(VirtualRoom::Count) == 3, "Update lastDistByRoom_ initializer for VirtualRoom::Count");
     float lastDistByRoom_[2][static_cast<size_t>(SceneSlot::Count)][static_cast<size_t>(VirtualRoom::Count)] = {
-        { {1.5f, 3.0f}, {1.5f, 3.0f}, {1.5f, 3.0f}, {1.5f, 3.0f}, {1.5f, 3.0f} },
-        { {1.5f, 3.0f}, {1.5f, 3.0f}, {1.5f, 3.0f}, {1.5f, 3.0f}, {1.5f, 3.0f} }
+        { {1.5f, 4.5f, 6.0f}, {1.5f, 4.5f, 6.0f}, {1.5f, 4.5f, 6.0f}, {1.5f, 4.5f, 6.0f}, {1.5f, 4.5f, 6.0f} },
+        { {1.5f, 4.5f, 6.0f}, {1.5f, 4.5f, 6.0f}, {1.5f, 4.5f, 6.0f}, {1.5f, 4.5f, 6.0f}, {1.5f, 4.5f, 6.0f} }
     };
     int capsuleEpoch_ = 0;
     char flavorPreampBuf_[16] = "0.0";

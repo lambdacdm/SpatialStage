@@ -203,9 +203,10 @@ bool parseSceneField(SceneProfile& s, const std::string& field, const std::strin
     if (field == "roomProfile") { s.roomProfile = static_cast<RoomProfile>(std::clamp(asInt(), 0, 2)); return true; }
     if (field == "virtualRoom") { s.virtualRoom = static_cast<VirtualRoom>(std::clamp(asInt(), 0, static_cast<int>(VirtualRoom::Count) - 1)); return true; }
     if (field == "listeningDistanceM") {
-        // Broad union clamp [0.8, 4.5] here; room-specific clamp runs AFTER full INI parse so key order never truncates CinemaHall!
+        // Broad union clamp [0.8, max(ConcertHall)] here; per-room clamp runs AFTER full INI parse (order-independent!).
         const float raw = static_cast<float>(std::atof(v.c_str()));
-        s.listeningDistanceM = std::isfinite(raw) ? std::clamp(raw, 0.8f, 4.5f) : 1.5f;
+        const float maxUnion = virtualRoomMaxDistanceM(VirtualRoom::ConcertHall);
+        s.listeningDistanceM = std::isfinite(raw) ? std::clamp(raw, 0.8f, maxUnion) : 1.5f;
         return true;
     }
     if (field == "latencyMode") { s.latencyMode = static_cast<LatencyMode>(std::clamp(asInt(), 0, 2)); return true; }
@@ -345,7 +346,7 @@ SceneProfile ConfigStore::defaultSceneProfile(bool isGreen, SceneSlot slot) noex
             s.engineMode = EngineMode::WideStage3OA;
             s.roomProfile = RoomProfile::Ambient;
             s.virtualRoom = VirtualRoom::CinemaHall;
-            s.listeningDistanceM = 3.0f;
+            s.listeningDistanceM = virtualRoomDefaultDistanceM(VirtualRoom::CinemaHall);
             s.latencyMode = LatencyMode::VideoLowLatency;
             s.stretchMaxDeg = 90.0f;
             s.stretchCurve = 0.50f;
@@ -674,6 +675,7 @@ bool ConfigStore::saveToPath(const std::wstring& path, const AppConfig& cfg, boo
     const auto& p = cfg.params;
 
     f << "dspTuningVersion=17\n";
+    f << "cinemaRefMigrated=1\n";
     f << "activeBlueScene=" << static_cast<int>(cfg.activeBlueScene) << "\n";
     f << "activeGreenScene=" << static_cast<int>(cfg.activeGreenScene) << "\n";
     f << "spatialEnabled=" << (p.spatialEnabled ? 1 : 0) << "\n";
@@ -929,6 +931,7 @@ bool ConfigStore::loadFromPath(const std::wstring& path, AppConfig& cfg, bool pe
     SceneProfile legacyActive = defaultSceneProfile(false, SceneSlot::Music);
     SceneProfile legacyCustom = defaultSceneProfile(false, SceneSlot::Custom);
     bool legacyHasCustom = false;
+    bool cinemaRefMigrated = false;
 
     while (std::getline(f, line)) {
         // Strip trailing CR so Notepad-edited CRLF config.ini files never corrupt string values
@@ -944,6 +947,7 @@ bool ConfigStore::loadFromPath(const std::wstring& path, AppConfig& cfg, bool pe
         };
 
         if (k == "dspTuningVersion") dspTuningVersion = asInt();
+        else if (k == "cinemaRefMigrated") cinemaRefMigrated = (asInt() != 0);
         else if (k == "activeBlueScene") cfg.activeBlueScene = static_cast<SceneSlot>(std::clamp(asInt(), 0, static_cast<int>(SceneSlot::Count) - 1));
         else if (k == "activeGreenScene") cfg.activeGreenScene = static_cast<SceneSlot>(std::clamp(asInt(), 0, static_cast<int>(SceneSlot::Count) - 1));
         else if (k == "activePreset") legacyPreset = static_cast<PresetId>(std::clamp(asInt(), 0, 5));
@@ -1485,6 +1489,26 @@ bool ConfigStore::loadFromPath(const std::wstring& path, AppConfig& cfg, bool pe
         if (!std::isfinite(slot.userPreampDb)) slot.userPreampDb = 0.0f;
         slot.userPreampDb = std::clamp(slot.userPreampDb, -12.0f, 12.0f);
         if (slot.eqAutoLoudnessEnabled) slot.userPreampDb = 0.0f;
+    }
+
+    // One-time orthogonal migration for commercial IMAX/Dolby Cinema upgrade (r0: 3.0 m -> 4.5 m)
+    // Keeps dspTuningVersion=17 intact while upgrading ONLY untouched legacy 3.0 m Movie / 3A Cinema defaults!
+    if (!cinemaRefMigrated) {
+        auto migrateOldCinemaDefault = [](SceneProfile& s, bool requireAmbient) noexcept -> bool {
+            if (s.virtualRoom == VirtualRoom::CinemaHall &&
+                (!requireAmbient || s.roomProfile == RoomProfile::Ambient) &&
+                std::abs(s.listeningDistanceM - 3.0f) <= 0.02f) {
+                s.listeningDistanceM = virtualRoomDefaultDistanceM(VirtualRoom::CinemaHall);
+                return true;
+            }
+            return false;
+        };
+        const size_t movIdx = static_cast<size_t>(SceneSlot::Movie);
+        const size_t gamIdx = static_cast<size_t>(SceneSlot::Game);
+        if (migrateOldCinemaDefault(cfg.blueScenes[movIdx], false)) migrated = true;
+        if (migrateOldCinemaDefault(cfg.greenScenes[movIdx], false)) migrated = true;
+        if (migrateOldCinemaDefault(cfg.blueScenes[gamIdx], true)) migrated = true;
+        if (migrateOldCinemaDefault(cfg.greenScenes[gamIdx], true)) migrated = true;
     }
 
     if (migrated && persistMigration) {

@@ -55,7 +55,7 @@ public:
     static constexpr int kNumSH = 16;
     static constexpr int kBlockSize = 256;
     static constexpr int kFftSize = 512;
-    static constexpr int kMaxRoomParts = 64;   // Up to 341 ms @ 48 kHz
+    static constexpr int kMaxRoomParts = 128;  // Lazy-allocated: up to 682 ms @ 48 kHz (fits <= 32768 nFft)
     static constexpr int kMaxDirectParts = 4;  // 512 taps @ <=48k, 1024 taps @ >48k
     static constexpr int kNumSlots = 4;
 

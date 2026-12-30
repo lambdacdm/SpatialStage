@@ -418,6 +418,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
     int cliSmokeEqPreset = -1;
     int cliSmokeEqBand = -2;
     int cliSmokeEqAutoLoud = -1;
+    int cliSmokeRoom = -1;
+    float cliSmokeDist = -1.0f;
     std::wstring cliSmokeShot;
     std::string cliSmokeHp;
     if (lpCmdLine) {
@@ -448,6 +450,12 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
             }
             if (const wchar_t* p = wcsstr(lpCmdLine, L"--smoke-preset-lib-tab=")) {
                 cliSmokePresetLibTab = std::clamp(_wtoi(p + 23), 0, 2);
+            }
+            if (const wchar_t* p = wcsstr(lpCmdLine, L"--smoke-room=")) {
+                cliSmokeRoom = std::clamp(_wtoi(p + 13), 0, static_cast<int>(spatial::VirtualRoom::Count) - 1);
+            }
+            if (const wchar_t* p = wcsstr(lpCmdLine, L"--smoke-dist=")) {
+                cliSmokeDist = static_cast<float>(_wtof(p + 13));
             }
             if (const wchar_t* p = wcsstr(lpCmdLine, L"--smoke-shot=")) {
                 const wchar_t* s = p + 13;
@@ -633,6 +641,11 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
     if (cliSmokeOpenPopup) app->smokeRequestOpenHpPopup();
     if (cliSmokeOpenPresetLib) app->smokeRequestOpenPresetLib(cliSmokePresetLibTab);
     if (cliSmokeStageAdv) app->smokeOpenSoundstageAdv();
+    if (cliSmokeTest && cliSmokeRoom >= 0) {
+        const auto vr = static_cast<spatial::VirtualRoom>(cliSmokeRoom);
+        const float d = (cliSmokeDist > 0.0f) ? cliSmokeDist : spatial::virtualRoomDefaultDistanceM(vr);
+        app->smokeSetRoomAndDist(vr, d);
+    }
     if (cliSmokeTest && cliSmokeEarWizard >= 0) app->smokeOpenEarWizard(cliSmokeEarWizard);
 
     if (!cliSmokeTest && (cliMinimized || app->startMinimized())) {

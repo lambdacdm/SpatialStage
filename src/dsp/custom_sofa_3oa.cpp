@@ -1190,15 +1190,20 @@ bool CustomSofa3OADecoder::buildAndPublishSlot(RoomProfile room, float decayPct,
 
     if (wantRoom) {
         const bool isCinema = (virtualRoom == VirtualRoom::CinemaHall);
+        const bool isConcert = (virtualRoom == VirtualRoom::ConcertHall);
         const float r0 = virtualRoomDefaultDistanceM(virtualRoom);
         const float safeDist = clampListeningDistanceM(virtualRoom, listeningDistanceM);
-        const float distMul = safeDist / r0; // Exact 1.0f at (ListeningRoom, 1.5 m) & (CinemaHall, 3.0 m)!
-        const float delayMul = isCinema ? 1.75f : 1.0f;
+        const float distMul = safeDist / r0;
         const bool isHall = (room == RoomProfile::Reverberant);
         const bool isAmb  = (room == RoomProfile::Ambient);
-        const double tailSec = isCinema
-            ? (isHall ? 0.340 : (isAmb ? 0.300 : 0.140))
-            : (isHall ? 0.300 : (isAmb ? 0.165 : 0.105));
+        const double availSec = static_cast<double>(maxRoomTaps) / fsD;
+        const float rawDelayMul = isConcert ? 2.25f : (isCinema ? 1.90f : 1.0f);
+        const float delayMul = std::min(rawDelayMul, static_cast<float>((0.65 * availSec) / 0.0356));
+        const double tailSec = isConcert
+            ? (isHall ? 0.680 : (isAmb ? 0.560 : 0.220))
+            : (isCinema
+                ? (isHall ? 0.520 : (isAmb ? 0.440 : 0.180))
+                : (isHall ? 0.300 : (isAmb ? 0.165 : 0.105)));
         const int tailLen = std::clamp(static_cast<int>(std::round(fsD * tailSec)), dryLen + 256, maxRoomTaps);
 
         for (int q = 0; q < kNumSH; ++q) {
@@ -1312,10 +1317,16 @@ bool CustomSofa3OADecoder::buildAndPublishSlot(RoomProfile room, float decayPct,
             }
         }
 
-        const int tailStart = static_cast<int>(std::lround((isCinema ? 0.032 : 0.024) * fsD));
+        const double desiredTailStartSec = isConcert ? 0.042 : (isCinema ? 0.036 : 0.024);
+        const int tailStart = std::min(static_cast<int>(std::lround(desiredTailStartSec * fsD)),
+                                       std::max(dryLen / 2, static_cast<int>(std::lround(0.35 * static_cast<double>(tailLen)))));
         const int gridStep = std::max(12, static_cast<int>(std::lround(fsD / 1400.0))); // ~1400 pulses/sec
-        const double baseTau = (isHall ? 0.115 : (isAmb ? 0.052 : 0.032)) * (isCinema ? 1.45 : 1.0);
-        const double baseTailGain = (isHall ? 0.095 : (isAmb ? 0.052 : 0.028)) * static_cast<double>(distMul);
+        const double desiredTau = (isHall ? 0.115 : (isAmb ? 0.052 : 0.032)) *
+                                  (isConcert ? 2.10 : (isCinema ? 1.65 : 1.0));
+        const double maxSafeTau = std::max(0.025, static_cast<double>(std::max(256, tailLen - tailStart)) / (fsD * 4.5));
+        const double baseTau = std::min(desiredTau, maxSafeTau);
+        const double baseTailGain = (isHall ? 0.095 : (isAmb ? 0.052 : 0.028)) *
+                                    (isConcert ? 1.25 : (isCinema ? 1.12 : 1.0)) * static_cast<double>(distMul);
         constexpr double kOrderGain[4] = { 1.0, 0.52, 0.24, 0.11 };
         constexpr double kOrderTauMul[4] = { 1.0, 0.85, 0.72, 0.60 };
 
@@ -1324,7 +1335,8 @@ bool CustomSofa3OADecoder::buildAndPublishSlot(RoomProfile room, float decayPct,
             const double ordGain = baseTailGain * kOrderGain[ord];
             const double ordTau = baseTau * kOrderTauMul[ord];
             uint32_t rng = 0x51A7E001u ^ (static_cast<uint32_t>(q + 1) * 0x9E3779B9u) ^
-                           (static_cast<uint32_t>(room) * 0x85EBCA6Bu);
+                           (static_cast<uint32_t>(room) * 0x85EBCA6Bu) ^
+                           (static_cast<uint32_t>(virtualRoom) * 0xC2B2AE35u);
 
             auto& dstL = roomL[static_cast<size_t>(q)];
             auto& dstR = roomR[static_cast<size_t>(q)];
@@ -1347,8 +1359,9 @@ bool CustomSofa3OADecoder::buildAndPublishSlot(RoomProfile room, float decayPct,
                 }
             }
 
-            // Smooth 20 ms end fade on synthesized room tail
-            const int endFade = std::min(tailLen / 4, static_cast<int>(std::lround(0.020 * fsD)));
+            // Smooth cosine end fade (60 ms Concert / 40 ms Cinema / 20 ms ListeningRoom) preventing gated-reverb chop!
+            const double fadeSec = isConcert ? 0.060 : (isCinema ? 0.040 : 0.020);
+            const int endFade = std::min(tailLen / 3, static_cast<int>(std::lround(fadeSec * fsD)));
             for (int i = 0; i < endFade; ++i) {
                 const float u = static_cast<float>(endFade - 1 - i) / static_cast<float>(std::max(1, endFade));
                 const float w = 0.5f - 0.5f * std::cos(static_cast<float>(kPi) * u);

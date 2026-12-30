@@ -78,7 +78,10 @@ bool DolbySegmented(const char* id, const char* const* labels, int count, int* s
 bool DolbyRadioRow(const char* id, const char* primaryText, const char* tagText,
                    bool selected, bool dimmed, ImU32 tagCol, float width, float s);
 
-// Editable numeric capsule with obvious recessed input field ("声场宽度 [ 135 ] °" / "听音距离 [ 1.5 ] m")
+// Exact rendered width of DolbyNumberCapsule (single source of truth for centered capsule layout!)
+float CalcDolbyNumberCapsuleWidth(const char* label, const char* unit, float s, bool compact = false);
+
+// Editable numeric capsule with obvious recessed input field ("声场宽度 [ 135 ] °" / "听音距离 [ 10.0 ] m")
 // IME-safe decimal editing, Escape cancel, mouse wheel, right-click reset, disabled/dimmed gating & compact sizing.
 bool DolbyNumberCapsule(const char* id, const char* label, const char* unit,
                         float* val, float vMin, float vMax, float defaultVal, float wheelStep,

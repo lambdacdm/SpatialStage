@@ -632,6 +632,16 @@ bool DolbyRadioRow(const char* id, const char* primaryText, const char* tagText,
     return clicked;
 }
 
+float CalcDolbyNumberCapsuleWidth(const char* label, const char* unit, float s, bool compact) {
+    const ImVec2 lblTs = ImGui::CalcTextSize(label ? label : "");
+    const ImVec2 unitTs = (unit && *unit) ? ImGui::CalcTextSize(unit) : ImVec2(0, 0);
+    const float padX = std::round((compact ? 9.0f : 13.0f) * s);
+    const float boxW = std::round((compact ? 52.0f : 64.0f) * s);
+    const float gap1 = std::round((compact ? 6.0f : 9.0f) * s);
+    const float gap2 = (unitTs.x > 0.0f) ? std::round((compact ? 4.0f : 5.0f) * s) : 0.0f;
+    return padX + lblTs.x + gap1 + boxW + gap2 + unitTs.x + padX;
+}
+
 bool DolbyNumberCapsule(const char* id, const char* label, const char* unit,
                         float* val, float vMin, float vMax, float defaultVal, float wheelStep,
                         char* buf, size_t bufSize, ImU32 accentCol, float s,
@@ -642,7 +652,7 @@ bool DolbyNumberCapsule(const char* id, const char* label, const char* unit,
     const ImVec2 lblTs = ImGui::CalcTextSize(label);
     const ImVec2 unitTs = (unit && *unit) ? ImGui::CalcTextSize(unit) : ImVec2(0, 0);
     const float padX = std::round((compact ? 9.0f : 13.0f) * s);
-    const float boxW = std::round((compact ? 48.0f : 60.0f) * s);
+    const float boxW = std::round((compact ? 52.0f : 64.0f) * s);
     const float boxH = std::max(ImGui::GetTextLineHeight() + std::round((compact ? 4.0f : 6.0f) * s),
                                 std::round((compact ? 25.0f : 30.0f) * s));
     const float capH = boxH + std::round((compact ? 8.0f : 10.0f) * s);
@@ -667,7 +677,7 @@ bool DolbyNumberCapsule(const char* id, const char* label, const char* unit,
     selBg.w = 0.35f;
     ImGui::PushStyleColor(ImGuiCol_TextSelectedBg, selBg);
     const float padV = std::max(1.0f, (boxH - ImGui::GetTextLineHeight()) * 0.5f);
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(std::round((compact ? 5.0f : 8.0f) * s), padV));
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(std::round((compact ? 4.0f : 6.0f) * s), padV));
     ImGui::SetNextItemWidth(boxW);
 
     const ImGuiInputTextFlags flags = ImGuiInputTextFlags_CallbackCharFilter |

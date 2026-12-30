@@ -453,14 +453,19 @@ void Discrete71Convolver::applyDryEarlyReflections(std::array<std::vector<float>
     if (!wantRoom) return;
 
     const bool isCinema = (virtualRoom == VirtualRoom::CinemaHall);
+    const bool isConcert = (virtualRoom == VirtualRoom::ConcertHall);
     const float r0 = virtualRoomDefaultDistanceM(virtualRoom);
     const float safeDist = clampListeningDistanceM(virtualRoom, listeningDistanceM);
-    const float distMul = safeDist / r0; // Exact 1.0f at (ListeningRoom, 1.5 m) & (CinemaHall, 3.0 m)
-    const float delayMul = isCinema ? 1.75f : 1.0f;
+    const float distMul = safeDist / r0;
 
     const bool isHall = (room == RoomProfile::Reverberant);
     const double fs = static_cast<double>(sampleRate_);
-    const double tailSec = isCinema ? (isHall ? 0.340 : 0.240) : (isHall ? 0.240 : 0.110);
+    const double availSec = static_cast<double>(kMaxIrTaps) / fs;
+    const float rawDelayMul = isConcert ? 2.15f : (isCinema ? 1.88f : 1.0f);
+    const float delayMul = std::min(rawDelayMul, static_cast<float>((0.65 * availSec) / 0.034));
+    const double tailSec = isConcert
+        ? (isHall ? 0.341 : 0.320)
+        : (isCinema ? (isHall ? 0.340 : 0.280) : (isHall ? 0.240 : 0.110));
     const int tailLen = std::min(kMaxIrTaps, static_cast<int>(std::round(fs * tailSec)));
     const int dryLen = static_cast<int>(ir14[0].size());
     if (tailLen <= dryLen) return;
@@ -495,12 +500,19 @@ void Discrete71Convolver::applyDryEarlyReflections(std::array<std::vector<float>
     }
 
     // 2. Dense velvet diffuse tail (>= 2800 impulses/s, zero tin-can flutter!) with low-freq IACC correlation
-    const int tailStart = static_cast<int>(std::round(fs * (isCinema ? 0.030 : 0.022)));
-    const double rt60Sec = (isHall ? 0.42 : (room == RoomProfile::Ambient ? 0.16 : 0.10)) * (isCinema ? 1.45 : 1.0);
+    const double desiredStartSec = isConcert ? 0.038 : (isCinema ? 0.034 : 0.022);
+    const int tailStart = std::min(static_cast<int>(std::round(fs * desiredStartSec)),
+                                   std::max(dryLen / 2, static_cast<int>(std::round(0.35 * static_cast<double>(tailLen)))));
+    const double desiredRt60 = (isHall ? 0.42 : (room == RoomProfile::Ambient ? 0.16 : 0.10)) *
+                               (isConcert ? 1.95 : (isCinema ? 1.68 : 1.0));
+    const double maxSafeRt60 = std::max(0.08, (static_cast<double>(std::max(256, tailLen - tailStart)) / fs) * 2.2);
+    const double rt60Sec = std::min(desiredRt60, maxSafeRt60);
     const double decayRate = 6.907755 / (rt60Sec * fs); // -60 dB at RT60
-    const float tailGain = (isHall ? 0.075f : (room == RoomProfile::Ambient ? 0.042f : 0.026f)) * distMul;
+    const float tailGain = (isHall ? 0.075f : (room == RoomProfile::Ambient ? 0.042f : 0.026f)) *
+                           (isConcert ? 1.18f : (isCinema ? 1.10f : 1.0f)) * distMul;
 
-    uint32_t rng = 0x13579BDFu ^ (static_cast<uint32_t>(profile) * 0x9E3779B9u);
+    uint32_t rng = 0x13579BDFu ^ (static_cast<uint32_t>(profile) * 0x9E3779B9u) ^
+                   (static_cast<uint32_t>(virtualRoom) * 0xC2B2AE35u);
     auto nextRand = [&]() -> float {
         rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
         return static_cast<float>(static_cast<int32_t>(rng)) * (1.0f / 2147483648.0f);
@@ -530,6 +542,17 @@ void Discrete71Convolver::applyDryEarlyReflections(std::array<std::vector<float>
             ir14[static_cast<size_t>(2 * s)][static_cast<size_t>(n)]     += static_cast<float>(lowCommon + hiL);
             ir14[static_cast<size_t>(2 * s + 1)][static_cast<size_t>(n)] += static_cast<float>(lowCommon + hiR);
         }
+    }
+
+    // Mandatory raised-cosine end fade so decayPct == 1.0 never hard-chops ConcertHall/Cinema tails!
+    const int endFade = std::min(std::max(1, (tailLen - tailStart) / 3),
+                                 static_cast<int>(std::round(fs * 0.045)));
+    constexpr double kPiD = 3.14159265358979323846;
+    for (int i = 0; i < endFade; ++i) {
+        const float u = static_cast<float>(endFade - 1 - i) / static_cast<float>(std::max(1, endFade));
+        const float w = 0.5f - 0.5f * static_cast<float>(std::cos(kPiD * static_cast<double>(u)));
+        const size_t idx = static_cast<size_t>(tailLen - endFade + i);
+        for (auto& ch : ir14) ch[idx] *= w;
     }
 }
 
