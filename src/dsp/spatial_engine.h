@@ -39,6 +39,7 @@ public:
     void publishParams(const SpatialParams& params) noexcept {
         lastPublishedParams_ = params;
         syncAdjustableRoomAsync(params);
+        publishedAlgoLatencySamples_.store(computePublishedAlgoLatency(params), std::memory_order_release);
         paramsBuf_.write(params);
     }
 
@@ -71,8 +72,13 @@ public:
     // Spatial Workshop UI-thread compile/publish & lock-free telemetry read
     WorkshopCompileResult compileAndPublishWorkshopScript(std::string_view rawInput) {
         auto res = workshop_.compileAndPublishScript(rawInput);
-        if (res.ok && lastPublishedParams_.workshopEnabled) {
-            syncAdjustableRoomAsync(lastPublishedParams_);
+        if (res.ok) {
+            workshopCompileEpoch_.fetch_add(1, std::memory_order_release);
+            if (lastPublishedParams_.workshopEnabled) {
+                syncAdjustableRoomAsync(lastPublishedParams_);
+            }
+            publishedAlgoLatencySamples_.store(computePublishedAlgoLatency(lastPublishedParams_),
+                                               std::memory_order_release);
         }
         return res;
     }
@@ -123,14 +129,31 @@ private:
         }
     };
 
+    enum class SpatialBypassState : int {
+        Active = 0,          // spatialEnabled==true, spatialWetMix_==1.0f (0.000e+00 bit-exact!)
+        FadingToDirect = 1,  // spatialEnabled==false, 10 ms crossfade wet -> zero-latency dry
+        DirectSleep = 2,     // spatialEnabled==false, spatializers skipped (0% spatial CPU, 2.0 ms algo latency)
+        WarmingToActive = 3, // spatialEnabled==true, priming spatializers while outputting 100% continuous dry
+        FadingToActive = 4   // spatialEnabled==true, 10 ms crossfade zero-latency dry -> warm wet
+    };
+
     void updateInputDetector(const float* const* inCh, int numInCh, const SpatialParams& p) noexcept;
     void writeDryDelay(const float* inL, const float* inR,
                        float* delL, float* delR, int delaySamples) noexcept;
     void writeHtDryDelay(int numCh, int delaySamples) noexcept;
-    void applyUnifiedEq(float* const* chBufs, int numCh, const SpatialParams& p, bool homeTheaterOut) noexcept;
+    void applyUnifiedEq(float* const* chBufs, int numCh, const SpatialParams& p,
+                        bool homeTheaterOut, bool spatialActiveForHpCal) noexcept;
     void applyFlavorEq(float* const* chBufs, int numCh, const SpatialParams& p) noexcept;
     void applyUnifiedPostEqPreamp(float* const* chBufs, int numCh, const SpatialParams& p,
-                                  bool homeTheaterOut, HearingTestRouteState htRoute) noexcept;
+                                  bool homeTheaterOut, HearingTestRouteState htRoute,
+                                  bool spatialActiveForHpCal) noexcept;
+    int computePublishedAlgoLatency(const SpatialParams& p) const noexcept;
+    int computeWakeupWarmupSamples(const SpatialParams& p, bool homeTheaterOut,
+                                   bool workshopActive, bool useAdjustableRoom,
+                                   int upmixLatency, int obrPeak, int activeLfDelay,
+                                   bool workshopScriptChanged) const noexcept;
+    void clearDirtySpatializersRt() noexcept;
+    void resetPostChainForTargetSwitch() noexcept;
     static void downmixSurroundBS775(const float* const* ch, int numCh,
                                      float* outL, float* outR, int numSamples) noexcept;
 
@@ -203,8 +226,34 @@ private:
 
     // Crossfade & glitch-free transition state
     float spatialWetMix_ = 1.0f;       // Smoothly ramps 0 <-> 1 over 10 ms on Win+Alt+V
+    SpatialBypassState spatialState_ = SpatialBypassState::Active;
+    bool spatialStateInited_ = false;
+    int spatialWarmupRem_ = 0;
+    int assumedWorkshopStft_ = 0;
+    bool workshopWakeupPendingReconcile_ = false;
+    bool nativeGainsInited_ = true;    // true on cold Active startup (0.000e+00 parity), false on wakeup from DirectSleep
     int transitionFadeSamples_ = 0;    // Clean 10 ms fade-in after mode/latency switch
     int transitionFadeTotal_ = 480;
+
+    // Per-module dirty flags (eliminates double-resets & multi-MB 192 kHz RT memset spikes!)
+    uint8_t dirtyObrMask_ = 0;         // bit 0=Ambient, 1=Direct, 2=Reverberant
+    uint8_t dirtyUpmixerMask_ = 0;     // bit 0=VideoLowLatency, 1=MusicBalanced, 2=MusicHighRes
+    bool dirtyAdjustableRoom_ = false;
+    bool dirtyCustom3OA_ = false;
+    bool dirtyDiscrete_ = false;
+    bool dirtyWorkshop_ = false;
+    bool dirtyLr4_ = false;
+    bool dirtyLfe_ = false;
+    bool dirtyEary_ = false;
+    bool dirtyDryRing_ = false;
+    bool dirtyHtDryRing_ = false;
+
+    // Single-writer lock-free latency & workshop compile epoch atomics (zero UI<->RT data races!)
+    std::atomic<int> rtAlgoLatencySamples_{0};
+    std::atomic<int> publishedAlgoLatencySamples_{0};
+    std::atomic<bool> rtLatencyValid_{false};
+    std::atomic<uint32_t> workshopCompileEpoch_{0};
+    uint32_t lastRtWorkshopEpoch_ = 0;
     EngineMode lastEngineMode_ = EngineMode::WideStage3OA;
     RoomProfile lastRoomProfile_ = RoomProfile::Ambient;
     LatencyMode lastLatencyMode_ = LatencyMode::MusicBalanced;
@@ -272,6 +321,8 @@ private:
     std::array<float, kBlockSize> wetR_{};
     std::array<float, kBlockSize> wsNearL_{};
     std::array<float, kBlockSize> wsNearR_{};
+    std::array<float, kBlockSize> lvlSideL_{};
+    std::array<float, kBlockSize> lvlSideR_{};
     std::array<std::array<float, kBlockSize>, kMaxCh> hpCalWork_{};
     std::array<std::array<float, kBlockSize>, kMaxCh> hpCalAlt_{};
     std::array<float*, kMaxCh> hpCalWorkPtrs_{};
