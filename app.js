@@ -2,57 +2,57 @@
   const TRACKS = {
     t1_vocal: {
       title: "Never Again — raja_ffm (CC BY 3.0)",
-      hallZh: ["商业影院大厅", "物理房间 · 4.5 m"],
-      hallEn: ["Cinema Hall", "Physical · 4.5 m"],
+      hallZh: ["商业影院大厅", "物理混响 · 4.5 m"],
+      hallEn: ["Cinema Hall", "Hall Reverb · 4.5 m"],
       wsZh: ["创意工坊 · 8D 绕头", "双箱 60° 顺时针"],
       wsEn: ["Workshop · 8D Orbit", "Dual 60° Orbit"],
       hintsZh: {
         dry: "原声：声音基本缩在两耳中间。",
         passive71: "传统被动 7.1：听听人声，有点发空、发虚。",
         fp12: "SpatialStage 135°：人声还在正前面，吉他和鼓往两边散开了。",
-        hall: "影院大厅（4.5 m）：能听出房间距离，对白和人声没被混响糊掉。",
-        workshop: "8D 绕头：两只虚拟音箱隔着 60° 围着脑袋转。"
+        hall: "影院大厅（4.5 m 混响）：能明显听出大片影厅的环绕空间和距离感，但人声没糊。",
+        workshop: "8D 绕头：两只虚拟音箱隔着 60° 围着脑袋顺时针转圈。"
       },
       hintsEn: {
         dry: "Dry stereo: standard headphone playback, mostly inside the head.",
         passive71: "Passive 7.1 matrix: listen to the vocal, slightly hollow and phasey.",
         fp12: "SpatialStage 135°: lead vocal stays up front while guitars and drums open outward.",
-        hall: "Cinema Hall (4.5 m): real room distance without washing out the vocal.",
+        hall: "Cinema Hall (4.5 m): real movie-theater room space and distance without washing out the vocal.",
         workshop: "8D Orbit: two virtual speakers 60° apart circling clockwise around your head."
       }
     },
     t2_orchestra: {
       title: "Ride The Wind — Scott Buckley (CC BY 4.0)",
-      hallZh: ["交响音乐厅", "物理大厅 · 6.0 m"],
-      hallEn: ["Concert Hall", "Physical · 6.0 m"],
+      hallZh: ["交响音乐厅", "物理混响 · 6.0 m"],
+      hallEn: ["Concert Hall", "Hall Reverb · 6.0 m"],
       wsZh: ["创意工坊 · 教堂穹顶", "头顶聚声 · 宏伟石壁"],
       wsEn: ["Workshop · Cathedral", "Overhead Stone Dome"],
       hintsZh: {
         dry: "原声：大编制在耳机里还是挤在一起。",
         passive71: "传统被动 7.1：弦乐拉宽了，但听着有点反相发虚。",
         fp12: "SpatialStage 135°：乐器铺开了，主唱还是干干净净的。",
-        hall: "音乐厅（6.0 m）：像坐在中前排听现场，空间感一下就出来了。",
+        hall: "交响音乐厅（6.0 m 混响）：像坐在音乐厅中前排听现场，残响和纵深一下就出来了。",
         workshop: "教堂穹顶：声音往头顶上飘，石墙回音很明显。"
       },
       hintsEn: {
         dry: "Dry stereo: even a full orchestra still feels cramped inside headphones.",
         passive71: "Passive 7.1 matrix: wider strings, but noticeably hollow.",
         fp12: "SpatialStage 135°: instruments open up while the solo vocal stays clear.",
-        hall: "Concert Hall (6.0 m): feels like sitting mid-front in a real hall.",
+        hall: "Concert Hall (6.0 m): feels like sitting mid-front in a real symphony hall.",
         workshop: "Cathedral Dome: sound rises overhead with stone reflections."
       }
     },
     t3_synth: {
       title: "Falls Through Walls (80s edit) — dotjot (CC BY 3.0)",
-      hallZh: ["商业影院大厅", "物理房间 · 4.5 m"],
-      hallEn: ["Cinema Hall", "Physical · 4.5 m"],
+      hallZh: ["商业影院大厅", "物理混响 · 4.5 m"],
+      hallEn: ["Cinema Hall", "Hall Reverb · 4.5 m"],
       wsZh: ["创意工坊 · 节拍罗盘", "随鼓点步进 8 方位"],
       wsEn: ["Workshop · Beat Compass", "8-Step Beat Sync"],
       hintsZh: {
         dry: "原声：先听听底鼓有多干脆，合成器有多宽。",
         passive71: "传统被动 7.1：鼓点变软了，高频边缘有点飘。",
         fp12: "SpatialStage 135°：底鼓没糊，高频没水声，周围一圈都包住了。",
-        hall: "影院大厅（4.5 m）：空间变大，低频收得还是利落。",
+        hall: "影院大厅（4.5 m 混响）：整个大厅空间拉开了，低频收得还是利落。",
         workshop: "节拍罗盘：跟着鼓点走，每拍顺时针跳 45° 绕一圈。"
       },
       hintsEn: {
@@ -77,9 +77,9 @@
     hero_sub: "Put on your headphones and experience top-tier real-time spatial audio that steps outside your head. Built-in Spatial Workshop lets you shape sound any way you want using plain language, alongside 8,849 AutoEq headphone profiles and Cinema & Concert Hall rooms. Free, MIT open source, portable.",
     hero_dl: "Download for Windows (v1.8.0)",
     hero_ab: "Put on headphones, listen A/B ↓",
-    hero_facts: "Windows 10/11 · ~11.4 MB portable · ~2% CPU · 44.1–192 kHz · MIT · 5.1/7.1 speakers",
+    hero_facts: "Windows 10/11 · ~11 MB portable · MIT · Headphones & 5.1/7.1 speakers",
     ab_h2: "Put on headphones and flip the switches",
-    ab_p: "All 3 clips below were rendered straight out of the C++20 engine and level-matched to -15.5 LUFS so louder never fools your ears. Click any mode or press 1–5 while playing.",
+    ab_p: "All 3 clips below were recorded straight from the app and loudness-matched so louder never fools your ears. Click any mode or press 1–5 while playing.",
     tr1: "Vocal Pop · Never Again",
     tr2: "Orchestral · Ride The Wind",
     tr3: "80s Synth · Falls Through Walls",
@@ -97,27 +97,27 @@
     jmp_8d: "Hear 8D Orbit ↑",
     jmp_dome: "Hear Cathedral Dome ↑",
     jmp_beat: "Hear Beat Compass ↑",
-    ws_ai_t: "Hand an idea to any AI, run the script in a local sandbox",
+    ws_ai_t: "Don't code? Let any AI write it, paste it back and listen",
     d1_h: "Music, movies, and games",
     d1_1_t: "Wide soundstage, no metallic grit",
-    d1_1_p: "Most virtual surround makes vocals hollow and highs harsh. SpatialStage's orthogonal FP12 upmixer keeps lead vocals and bass anchored up front while spreading ambience outward, with 43.9 dB lower 9-tone grit than subtractive surround.",
+    d1_1_p: "Most virtual surround makes vocals hollow and highs splashy. SpatialStage uses a custom separation engine so lead vocals and drums stay solid up front while ambience spreads naturally without listening fatigue.",
     d1_2_t: "Cinema and Concert Hall",
-    d1_2_p: "Beyond the default listening room, switch to Commercial Cinema or Symphony Concert Hall and drag the distance anywhere from 0.8 to 10 m. Movies and orchestral tracks breathe instead of feeling boxed in.",
+    d1_2_p: "Beyond the default listening room, switch to Cinema or Symphony Concert Hall and drag the distance anywhere from 0.8 to 10 m. Movies and orchestral tracks breathe instead of feeling boxed in.",
     d1_3_t: "Low-latency gaming, clean voice chat",
-    d1_3_p: "Native 5.1/7.1 games bypass stereo upmixing automatically (~18–22 ms Exclusive). Pick individual apps or toggle Global while Discord, WeChat, and meetings stay dry. Press Win+Alt+V for a 2 ms bypass, and a background watchdog restores system audio if the app ever exits unexpectedly.",
+    d1_3_p: "Games outputting 5.1/7.1 automatically run through a low-latency direct path (~18–22 ms Exclusive). Pick specific apps or toggle Global while Discord, WeChat, and meetings stay dry. Press Win+Alt+V anytime to compare, and system audio automatically restores if the app ever closes unexpectedly.",
     d2_h: "Headphones, hearing, and ear models",
     d2_lead: "No need to juggle Equalizer APO and scattered config files.",
     dt_eq: "Pro-Q EQ",
     dt_ear: "Hearing & Ears",
     dt_app: "Apps & Diag",
     d2_1_t: "8,849 AutoEq + Pro-Q",
-    d2_1_p: "Search your headphones for instant HD 650, Harman, or Flat curves. Drag nodes and scroll Q on the 16-band canvas with auto equal-loudness so extra gain never tricks your ears.",
+    d2_1_p: "Search your headphones for instant HD 650, Harman, or Flat curves. Drag nodes and scroll Q on the 16-band canvas with auto loudness balance so extra gain never tricks your ears.",
     d2_2_t: "1-Minute L/R Hearing Balance",
-    d2_2_p: "Feel like vocals pull slightly left or right? Run the 6-band L/R test to gently recenter the stereo image. (Listening preference only; not medical advice.)",
+    d2_2_p: "Feel like vocals pull slightly left or right? Run the 6-band L/R test to gently recenter the vocal image. (Listening preference only; not medical advice.)",
     d2_3_t: "4 Ear Models + Personal .sofa",
-    d2_3_p: "Switch between OBR KU100, MIT KEMAR, SADIE II H20, and D2, or load your own .sofa / HeSuVi WAV. All of them work with Cinema and Concert Hall rooms.",
+    d2_3_p: "Everyone's ears hear front-to-back space differently. Pick from 4 measured ear models (KU100, KEMAR, SADIE II) or load your own .sofa file, all working with Cinema and Concert Hall rooms.",
     bm_h2: "Benchmarks & paper",
-    bm_p: "The algorithm and full measurements are written up in a 10-page technical paper with reproducible scripts in the repo. Every release passes regression checks to stay bit-exact (0.000e+00) on the default music path.",
+    bm_p: "For the math and objective measurements, the repo includes a 10-page technical paper and reproducible scripts. Every release is checked automatically so default music playback stays unchanged.",
     bm_pdf: "Read Paper PDF ↗",
     tb_m: "Metric (48 kHz · Compiled C++20)",
     tb_p71: "Passive 7.1",
@@ -233,7 +233,7 @@
     srStateText.textContent = "LOADING...";
     const entries = await Promise.all(
       MODES.map(async (m) => {
-        const res = await fetch(`audio/${trackId}_${m}.mp3?v=2`);
+        const res = await fetch(`audio/${trackId}_${m}.mp3?v=3`);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const buf = await ctx.decodeAudioData(await res.arrayBuffer());
         return [m, buf];

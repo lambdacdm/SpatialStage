@@ -58,7 +58,7 @@
             </a>
           </div>
           <p class="hero-facts mono" data-i18n="hero_facts">
-            Windows 10/11 · 约 11.4 MB · 单核 ~2% CPU · 44.1–192 kHz · MIT 开源 · 支持 5.1/7.1 音箱
+            Windows 10/11 · 免安装 ~11 MB · MIT 开源 · 支持耳机与 5.1/7.1 音箱
           </p>
         </div>
 
@@ -74,7 +74,7 @@
         <div class="block-intro">
           <h2 data-i18n="ab_h2">戴上耳机，切着听听</h2>
           <p data-i18n="ab_p">
-            下面 3 段都是软件引擎实录的，响度统一拉平到 -15.5 LUFS（防止“声音大=更好听”的错觉）。播放时直接点下面 5 个档位，或者按键盘 1–5 切着对比。
+            下面 3 段都是软件直接实录的，已经拉平了响度（避免“声音大=更好听”的错觉）。播放时点下面 5 个档位，或者按键盘 1–5 随时切换对比。
           </p>
         </div>
 
@@ -138,7 +138,7 @@
             <button class="mode-key-btn" data-mode="hall" role="radio" aria-checked="false">
               <span class="k mono">4</span>
               <span id="hallModeName" class="n">商业影院大厅</span>
-              <span id="hallModeSub" class="s">物理房间 · 4.5 m</span>
+              <span id="hallModeSub" class="s">物理混响 · 4.5 m</span>
             </button>
             <button class="mode-key-btn" data-mode="workshop" role="radio" aria-checked="false">
               <span class="k mono">5</span>
@@ -183,7 +183,7 @@
           </div>
 
           <div class="ws-col">
-            <h3 data-i18n="ws_ai_t">把想法丢给 AI，脚本在本地沙盒里跑</h3>
+            <h3 data-i18n="ws_ai_t">不会写代码？让 AI 帮你写，贴回来就能听</h3>
             <pre class="mini-code mono"><code>-- 复制提示词发给任意 AI，粘贴返回的脚本就能直接听
 param("speed",  "旋转速度", 0.32, -0.9, 0.9)
 param("spread", "双箱夹角", 60,    30,  180)
@@ -209,15 +209,15 @@ end</code></pre>
             <div class="ed-right">
               <div class="ed-item">
                 <h3 data-i18n="d1_1_t">不发糊，没水声</h3>
-                <p data-i18n="d1_1_p">很多虚拟环绕一开，人声就变空、高频就发毛。SpatialStage 用自己写的正交上混（FP12），主唱和低音留在前面，只把伴奏和氛围往外散，实测 9 音调制杂音比传统减法环绕低 43.9 dB。</p>
+                <p data-i18n="d1_1_p">很多虚拟环绕一开，人声就变空、高频像隔了层水。SpatialStage 自己重写了空间分离算法，主唱和鼓点稳在前面，伴奏和空间氛围往外铺开，久听不累。</p>
               </div>
               <div class="ed-item">
                 <h3 data-i18n="d1_2_t">影院和音乐厅</h3>
-                <p data-i18n="d1_2_p">除了默认的听音室，还可以切到商业影院或交响音乐厅，听音距离从 0.8 米到 10 米随便拉。看大片或者听管弦乐，不会像干干的近场那样憋屈。</p>
+                <p data-i18n="d1_2_p">除了默认的听音室，还可以一键切到影院或交响音乐厅，听音距离从 0.8 米到 10 米随便拉。看电影或者听管弦乐，不会像干干的近场那样憋屈。</p>
               </div>
               <div class="ed-item">
                 <h3 data-i18n="d1_3_t">游戏低延迟，语音不串味</h3>
-                <p data-i18n="d1_3_p">遇到原生 5.1/7.1 游戏会自动直通渲染，独占模式总延迟约 18–22 ms。可以只勾选特定软件，也可以全局开启，微信、Discord、腾讯会议默认直通不变声。按 Win+Alt+V 随时 2 ms 切回原声，软件异常退出也会有看门狗自动还原系统声音，不怕电脑静音。</p>
+                <p data-i18n="d1_3_p">玩支持 5.1/7.1 的游戏会自动走低延迟直通（独占约 18–22 ms）。可以只勾选特定软件，也可以全局开启，微信、Discord、腾讯会议默认不加环绕、通话不变声。随时按 Win+Alt+V 切回原声，软件意外退出也会自动恢复电脑声音，不怕静音。</p>
               </div>
             </div>
           </div>
@@ -239,15 +239,15 @@ end</code></pre>
               <div class="ed-triple">
                 <div>
                   <h3 data-i18n="d2_1_t">8,849 款耳机库 + Pro-Q</h3>
-                  <p data-i18n="d2_1_p">直接搜型号就能套用 HD 650、哈曼或平直曲线。16 段画布上拖点调频、滚轮调 Q 值，自带等响度补偿，不会因为声音变大误以为调好了。</p>
+                  <p data-i18n="d2_1_p">搜一下型号就能套用 HD 650、哈曼或平直曲线。16 段画布上拖点调频、滚轮调 Q 值，自带自动音量平衡，不会被声音变大骗耳朵。</p>
                 </div>
                 <div>
                   <h3 data-i18n="d2_2_t">1 分钟左右耳校准</h3>
-                  <p data-i18n="d2_2_p">如果总觉得人声稍微偏左或偏右，跑一遍 6 频段左右耳测试，会自动把偏掉的结像拉回中间。（仅做听感平衡，非医疗建议）</p>
+                  <p data-i18n="d2_2_p">如果总觉得人声稍微偏左或偏右，跑一遍 6 频段左右耳测试，会自动把偏掉的人声拉回正中间。（仅做听感平衡，非医疗建议）</p>
                 </div>
                 <div>
                   <h3 data-i18n="d2_3_t">4 套真耳模型 + .sofa</h3>
-                  <p data-i18n="d2_3_p">内置 OBR KU100、MIT KEMAR、SADIE II H20 和 D2，也支持导入个人 .sofa 或 HeSuVi WAV，都能切影院和音乐厅。</p>
+                  <p data-i18n="d2_3_p">每个人的耳廓形状不一样，听到的前后空间感也不同。软件内置 4 套实测耳模（KU100 / KEMAR / SADIE II）可随时换着挑，也支持导入个人 .sofa 文件，全都能配影院和音乐厅。</p>
                 </div>
               </div>
             </div>
@@ -262,7 +262,7 @@ end</code></pre>
         <div class="split-head">
           <h2 data-i18n="bm_h2">实测数据和论文</h2>
           <p>
-            <span data-i18n="bm_p">算法和对比数据都整理进了 10 页英文技术论文，仓库里附了复现脚本。每次更新都会跑回归测试，保证默认听歌路径和原版逐采样完全一致（0.000e+00）。</span>
+            <span data-i18n="bm_p">想看硬核原理和客观数据，仓库里附了 10 页英文技术论文和全部复现脚本。每次更新都会做自动化校验，保证默认听歌音质零变动。</span>
             <a class="underline-link" href="https://github.com/lambdacdm/SpatialStage/blob/main/paper/spatialstage_fp12.pdf" target="_blank" rel="noopener" data-i18n="bm_pdf">看论文 PDF ↗</a>
           </p>
         </div>
