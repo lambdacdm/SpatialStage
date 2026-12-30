@@ -112,7 +112,7 @@ jobs:
             ""
             "Turn regular stereo music, movies, and games into clean, spacious surround sound on Windows headphones and 5.1/7.1 home theater speakers — powered by SpatialStage FP12 phase-preserving 3OA upmixing, runtime AVX2 optimization (~2% single-core CPU), and AOMedia OBR v2."
             ""
-            "- **Interactive 0 ms A/B Showcase**: [Listen online with headphones](https://lambdacdm.github.io/SpatialStage/) (Dry vs. Passive 7.1 vs. SpatialStage 135° vs. Physical Cinema/Concert Hall vs. Spatial Workshop, loudness-matched to -15.5 LUFS)"
+            "- **Interactive 0 ms A/B Showcase**: [Listen online with headphones](https://lambdacdm.github.io/SpatialStage/) (Dry vs. Passive 7.1 vs. SpatialStage 135° vs. Physical Cinema/Concert Hall vs. Spatial Workshop, loudness-matched to -14.0 LUFS)"
             ""
             "### Included Files in ``$zip``"
             "- ``SpatialStage.exe`` — Standalone real-time spatial audio app (DirectX 11 + Dear ImGui, 5-scene UI including AI Spatial Workshop, 4 measured ear models + ``.sofa`` / HeSuVi WAV, physical Cinema & Symphony Concert Halls ``0.8–10.0 m``, 8,849 offline AutoEq + 16-band Pro-Q + 1-min L/R Hearing Calibration, 44.1–192 kHz low-latency WASAPI bridge, 0 RT heap allocations)"

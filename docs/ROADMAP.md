@@ -20,7 +20,7 @@
 - **已完成项**：
   1. ✅ **更新 [`README.md`](../README.md) 并嵌入 5 张 DX11 实机高清截图**（`docs/images/ui_soundstage.webp` / `ui_workshop.webp` / `ui_equalizer.webp` / `ui_hearing.webp` / `ui_apps.webp`），同步 v1.8.0 全部核心能力、实测基准、论文链接与在线试听入口；
   2. ✅ **GitHub Pages 在线无停顿 A/B 盲听展示页（本地孤儿分支 `gh-pages` 已就绪）**：
-     - 选取 3 首经完整 CC BY 署名核验的免版权曲目（流行女声 *Never Again*、电影管弦 *Ride The Wind*、80s 强鼓 *Falls Through Walls*），由真实 `SpatialEngine` 离线渲染 15 条音轨，统一对齐 **`-15.5 LUFS`** 且经 FFT 互相关补偿至 **`0.00 ms`** 延迟对齐；
+     - 选取 3 首经完整 CC BY 署名核验的免版权曲目（流行女声 *Never Again*、电影管弦 *Ride The Wind*、80s 强鼓 *Falls Through Walls*），由真实 `SpatialEngine` 离线渲染 15 条音轨，统一对齐 **`-14.0 LUFS`** 且经 FFT 互相关补偿至 **`0.00 ms`** 延迟对齐；
      - 静态单页（Editorial 暖纸质 + 深色专业听音台 + 中英双语 + 移动端零溢出）支持 Web Audio 毫秒级 5 档无停顿切换（原声 / 传统被动 7.1 / SpatialStage 135° / 物理影院或交响大厅 / 创意工坊 8D 绕头·教堂穹顶·节拍罗盘），置顶醒目下载入口与创意工坊展示；
   3. ✅ **同步 [`.github/workflows/release.yml`](../.github/workflows/release.yml) 与 `v1.8.0` 版本元数据**：更新 `35/35` 测试项计数、在线试听页链接与 v1.8.0 发行说明模板。
 - **上线操作（待确认推送）**：推送 `main` 与 `gh-pages` 至 GitHub，在仓库 Settings → Pages 选择 `gh-pages / (root)`，并推送 `v1.8.0` Tag 触发自动打包发布。
