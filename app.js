@@ -233,7 +233,7 @@
     srStateText.textContent = "LOADING...";
     const entries = await Promise.all(
       MODES.map(async (m) => {
-        const res = await fetch(`audio/${trackId}_${m}.mp3?v=3`);
+        const res = await fetch(`audio/${trackId}_${m}.mp3?v=4`);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const buf = await ctx.decodeAudioData(await res.arrayBuffer());
         return [m, buf];
@@ -285,7 +285,7 @@
     isPlaying = true;
     playBtn.classList.add("is-playing");
     ledDot.className = "led is-live";
-    srStateText.textContent = "LIVE · 48 kHz · -15.5 LUFS";
+    srStateText.textContent = "LIVE · 48 kHz · -14.0 LUFS";
     startScopeLoop();
   }
 
@@ -296,7 +296,7 @@
     isPlaying = false;
     playBtn.classList.remove("is-playing");
     ledDot.className = "led";
-    srStateText.textContent = "PAUSED · -15.5 LUFS";
+    srStateText.textContent = "PAUSED · -14.0 LUFS";
     stopScopeLoop();
     drawScopeFrame();
   }
