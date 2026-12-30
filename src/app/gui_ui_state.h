@@ -374,7 +374,6 @@ struct WorkshopUiState {
     float dragTargetAzDeg = 0.0f;
     float dragTargetElDeg = 0.0f;
     bool highlightPasteStep = false;
-    int activeDevPresetIdx = -1; // -1 = normal preset, 0..43 = Developer Audition T01..T44
 
     // 3-frame comet motion trail history for 3D floating orbs
     static constexpr int kTrailLen = 4;

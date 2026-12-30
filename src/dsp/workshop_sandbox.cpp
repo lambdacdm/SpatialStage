@@ -43,6 +43,10 @@ enum RegKey : lua_Integer {
     kRegKeyDistance  = 1023,
     kRegKeyDist      = 1024,
     kRegKeyId        = 1025,
+    kRegKeyNear      = 1026,
+    kRegKeyNearField = 1027,
+    kRegKeyProximity = 1028,
+    kRegKeyClose     = 1029,
     kRegParamKeyBase = 1100 // 1100..1107 pre-interned TString keys for up to 8 params
 };
 
@@ -300,7 +304,11 @@ static int lMeterIndex(lua_State* L) {
             if (len == 4 && std::memcmp(key, "rmsR", 4) == 0) { lua_pushnumber(L, m->rmsR); return 1; }
             break;
         case 'b':
-            if (len == 4 && std::memcmp(key, "bass", 4) == 0) { lua_pushnumber(L, m->bass); return 1; }
+            if (len == 4 && std::memcmp(key, "bass", 4) == 0)      { lua_pushnumber(L, m->bass);      return 1; }
+            if (len == 4 && std::memcmp(key, "beat", 4) == 0)      { lua_pushnumber(L, m->beat);      return 1; }
+            if (len == 3 && std::memcmp(key, "bpm", 3) == 0)       { lua_pushnumber(L, m->bpm);       return 1; }
+            if (len == 9 && std::memcmp(key, "beatPhase", 9) == 0) { lua_pushnumber(L, m->beatPhase); return 1; }
+            if (len == 8 && std::memcmp(key, "beatConf", 8) == 0)  { lua_pushnumber(L, m->beatConf);  return 1; }
             break;
         case 'm':
             if (len == 3 && std::memcmp(key, "mid", 3) == 0)  { lua_pushnumber(L, m->mid);  return 1; }
@@ -323,7 +331,7 @@ static int lMeterIndex(lua_State* L) {
         default:
             break;
     }
-    return luaL_error(L, "meter 不包含字段 \"%s\"（可用: rms, rmsL, rmsR, bass, mid, high, onset, channels）", key);
+    return luaL_error(L, "meter 不包含字段 \"%s\"（可用: rms, rmsL, rmsR, bass, mid, high, onset, beat, beatPhase, bpm, beatConf, channels）", key);
 }
 
 // =============================================================================
@@ -466,7 +474,7 @@ static int lOutAdd(lua_State* L) {
 
     if (lua_istable(L, 5)) {
         double v = 0.0;
-        bool hasRoom = false, hasLpf = false, hasDelay = false;
+        bool hasRoom = false, hasLpf = false, hasDelay = false, hasDist = false;
 
         if (readOptNumber(L, 5, kRegKeyRoom, v) ||
             readOptNumber(L, 5, kRegKeyReverb, v) ||
@@ -512,7 +520,9 @@ static int lOutAdd(lua_State* L) {
         }
 
         // Hidden distance compatibility alias: gently fills un-specified lpf/room/delay without double-attenuating gain
+        // Also maps explicit distance onto 3D radar visual depth radius [0.32..1.00]
         if (readOptNumber(L, 5, kRegKeyDistance, v) || readOptNumber(L, 5, kRegKeyDist, v)) {
+            hasDist = true;
             const double d = std::clamp(v, 0.1, 30.0);
             const double farU = std::clamp((d - 1.0) / 14.0, 0.0, 1.0);
             if (!hasLpf && d > 1.0) {
@@ -524,6 +534,18 @@ static int lOutAdd(lua_State* L) {
             }
             if (!hasDelay && d > 1.0) {
                 cmd.delayMs = static_cast<float>(std::min(static_cast<double>(kMaxWorkshopDelayMs), (d - 1.0) * 2.91));
+            }
+            const double rNorm = 0.34 + 0.66 * std::clamp((d - 0.8) / 9.2, 0.0, 1.0);
+            cmd.visRadius = static_cast<float>(rNorm);
+        }
+
+        if (readOptNumber(L, 5, kRegKeyNear, v) ||
+            readOptNumber(L, 5, kRegKeyNearField, v) ||
+            readOptNumber(L, 5, kRegKeyProximity, v) ||
+            readOptNumber(L, 5, kRegKeyClose, v)) {
+            cmd.nearAmt = static_cast<float>(std::clamp(v, 0.0, 1.0));
+            if (!hasDist && cmd.nearAmt > 0.001f) {
+                cmd.visRadius = 0.96f - 0.72f * cmd.nearAmt;
             }
         }
 
@@ -541,24 +563,47 @@ static int lOutRoom(lua_State* L) {
     if (!slot) return 0;
 
     RoomProfile rp = RoomProfile::Ambient;
+    VirtualRoom vr = VirtualRoom::ListeningRoom;
+    float distM = 1.5f;
     if (lua_type(L, 1) == LUA_TSTRING) {
         size_t len = 0;
         const char* s = lua_tolstring(L, 1, &len);
-        if (!parseWorkshopRoomName(std::string_view(s, len), rp)) {
-            return luaL_error(L, "未知房间模式 \"%s\"（可用: \"ambient\", \"direct\", \"reverberant\"）", s);
+        if (!parseWorkshopRoomSpec(std::string_view(s, len), rp, vr, distM)) {
+            return luaL_error(L, "未知房间模式 \"%s\"（可用: \"ambient\", \"direct\", \"reverberant\", \"cinema\", \"concert\"）", s);
         }
     } else if (lua_type(L, 1) == LUA_TNUMBER) {
         const double v = lua_tonumber(L, 1);
         rp = (v < 0.25) ? RoomProfile::Direct : ((v > 0.75) ? RoomProfile::Reverberant : RoomProfile::Ambient);
     } else {
-        return luaL_error(L, "out.room() 需要传入 \"ambient\" | \"direct\" | \"reverberant\"");
+        return luaL_error(L, "out.room() 需要传入 \"ambient\" | \"direct\" | \"reverberant\" | \"cinema\" | \"concert\"");
+    }
+
+    // Optional 2nd argument: explicit listening distance in meters (e.g. out.room("concert", 10.0))
+    if (lua_type(L, 2) == LUA_TNUMBER) {
+        const double d = lua_tonumber(L, 2);
+        if (std::isfinite(d)) {
+            distM = clampListeningDistanceM(vr, static_cast<float>(d));
+        }
+    }
+    // Optional 3rd argument: explicit profile override ("ambient" | "reverberant")
+    if (lua_type(L, 3) == LUA_TSTRING) {
+        size_t plen = 0;
+        const char* ps = lua_tolstring(L, 3, &plen);
+        RoomProfile pr = rp;
+        if (ps && parseWorkshopRoomName(std::string_view(ps, plen), pr) && pr != RoomProfile::Direct) {
+            rp = pr;
+        }
     }
 
     if (slot->activeTargetFrame) {
         slot->activeTargetFrame->roomProfile = rp;
+        slot->activeTargetFrame->virtualRoom = vr;
+        slot->activeTargetFrame->roomDistanceM = distM;
         slot->activeTargetFrame->hasExplicitRoom = true;
     } else if (slot->inTopLevelInit) {
         slot->defaultRoom = rp;
+        slot->defaultVirtualRoom = vr;
+        slot->defaultRoomDistanceM = distM;
         slot->hasDefaultRoom = true;
     }
     return 0;
@@ -596,9 +641,13 @@ static void internOptKeys(lua_State* L) {
     intern(kRegKeyDelayMs,  "delayMs");
     intern(kRegKeyDelay,    "delay");
     intern(kRegKeyDelayUs,  "delay_ms");
-    intern(kRegKeyDistance, "distance");
-    intern(kRegKeyDist,     "dist");
-    intern(kRegKeyId,       "id");
+    intern(kRegKeyDistance,  "distance");
+    intern(kRegKeyDist,      "dist");
+    intern(kRegKeyId,        "id");
+    intern(kRegKeyNear,      "near");
+    intern(kRegKeyNearField, "nearfield");
+    intern(kRegKeyProximity, "proximity");
+    intern(kRegKeyClose,     "close");
 }
 
 static bool buildFreshSandboxState(WorkshopVmSlot& slot,
@@ -619,6 +668,8 @@ static bool buildFreshSandboxState(WorkshopVmSlot& slot,
     slot.usesStftStereo = false;
     slot.usesStftSurround = false;
     slot.defaultRoom = RoomProfile::Ambient;
+    slot.defaultVirtualRoom = VirtualRoom::ListeningRoom;
+    slot.defaultRoomDistanceM = 1.5f;
     slot.hasDefaultRoom = false;
     slot.defaultBassBypass = true;
     slot.hasDefaultBassBypass = false;
@@ -800,6 +851,8 @@ static bool evalSlotInternal(WorkshopVmSlot& slot,
         // 1. Prepare frame with script's top-level defaults
         outFrame.objectCount = 0;
         outFrame.roomProfile = slot.defaultRoom;
+        outFrame.virtualRoom = slot.defaultVirtualRoom;
+        outFrame.roomDistanceM = slot.defaultRoomDistanceM;
         outFrame.hasExplicitRoom = slot.hasDefaultRoom;
         outFrame.bassBypass = slot.defaultBassBypass;
         outFrame.hasExplicitBassBypass = slot.hasDefaultBassBypass;
@@ -912,7 +965,7 @@ bool parseWorkshopSourceName(std::string_view name, WorkshopSource& outSource) n
     if (k == "l" || k == "left") { outSource = WorkshopSource::L; return true; }
     if (k == "r" || k == "right") { outSource = WorkshopSource::R; return true; }
     if (k == "mono" || k == "m" || k == "sum" || k == "mix") { outSource = WorkshopSource::Mono; return true; }
-    if (k == "side" || k == "sides" || k == "s") { outSource = WorkshopSource::SideMono; return true; }
+    if (k == "side" || k == "sides" || k == "sidemono" || k == "s") { outSource = WorkshopSource::SideMono; return true; }
     if (k == "bass" || k == "sub" || k == "low") { outSource = WorkshopSource::Bass; return true; }
     if (k == "c" || k == "center" || k == "centre" || k == "vocal" || k == "vocals" || k == "voice") {
         outSource = WorkshopSource::C; return true;
@@ -942,22 +995,50 @@ bool parseWorkshopSourceName(std::string_view name, WorkshopSource& outSource) n
     return false;
 }
 
-bool parseWorkshopRoomName(std::string_view name, RoomProfile& outRoom) noexcept {
+bool parseWorkshopRoomSpec(std::string_view name, RoomProfile& outRoom,
+                           VirtualRoom& outVirtualRoom, float& outDefaultDistM) noexcept {
     char buf[24];
     size_t len = 0;
     if (!normalizeLowerAlphaNumStack(name, buf, len)) return false;
     const std::string_view k(buf, len);
     if (k == "direct" || k == "dry" || k == "anechoic" || k == "close") {
-        outRoom = RoomProfile::Direct; return true;
+        outRoom = RoomProfile::Direct;
+        outVirtualRoom = VirtualRoom::ListeningRoom;
+        outDefaultDistM = 1.5f;
+        return true;
     }
     if (k == "ambient" || k == "studio" || k == "normal" || k == "room" || k == "default") {
-        outRoom = RoomProfile::Ambient; return true;
+        outRoom = RoomProfile::Ambient;
+        outVirtualRoom = VirtualRoom::ListeningRoom;
+        outDefaultDistM = 1.5f;
+        return true;
     }
-    if (k == "reverberant" || k == "reverb" || k == "hall" || k == "cinema" ||
-        k == "concert" || k == "church" || k == "cathedral" || k == "large") {
-        outRoom = RoomProfile::Reverberant; return true;
+    if (k == "cinema" || k == "cinemahall" || k == "imax" || k == "theater" || k == "theatre") {
+        outRoom = RoomProfile::Reverberant;
+        outVirtualRoom = VirtualRoom::CinemaHall;
+        outDefaultDistM = virtualRoomMaxDistanceM(VirtualRoom::CinemaHall);
+        return true;
+    }
+    if (k == "concert" || k == "concerthall" || k == "symphony") {
+        outRoom = RoomProfile::Reverberant;
+        outVirtualRoom = VirtualRoom::ConcertHall;
+        outDefaultDistM = virtualRoomMaxDistanceM(VirtualRoom::ConcertHall);
+        return true;
+    }
+    if (k == "reverberant" || k == "reverb" || k == "hall" ||
+        k == "church" || k == "cathedral" || k == "large") {
+        outRoom = RoomProfile::Reverberant;
+        outVirtualRoom = VirtualRoom::ListeningRoom;
+        outDefaultDistM = 1.5f;
+        return true;
     }
     return false;
+}
+
+bool parseWorkshopRoomName(std::string_view name, RoomProfile& outRoom) noexcept {
+    VirtualRoom vr = VirtualRoom::ListeningRoom;
+    float distM = 1.5f;
+    return parseWorkshopRoomSpec(name, outRoom, vr, distM);
 }
 
 WorkshopCompileResult extractAndSanitizeWorkshopScript(std::string_view rawInput) {
@@ -1192,15 +1273,18 @@ WorkshopCompileResult compileWorkshopScriptIntoSlot(WorkshopVmSlot& slot,
     }
 
     const WorkshopMeterSnapshot dryMeters[5] = {
-        { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, static_cast<float>(dt), 0.0f, 2 },       // Silence (catches 0/0)
-        { 0.45f, 0.50f, 0.40f, 0.85f, 0.40f, 0.30f, 0.90f, static_cast<float>(dt), 0.1f, 2 }, // Beat transient
-        { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, static_cast<float>(dt), 10.0f, 2 },       // Full scale
-        { 0.35f, 0.30f, 0.40f, 0.25f, 0.50f, 0.60f, 0.15f, static_cast<float>(dt), 1800.0f, 2 }, // All-min params
-        { 0.35f, 0.30f, 0.40f, 0.25f, 0.50f, 0.60f, 0.15f, static_cast<float>(dt), 3600.0f, 2 }  // All-max params
+        { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, static_cast<float>(dt), 0.0f, 2, 0.0f, 0.0f, 0.0f, 0.0f },       // Silence (catches 0/0)
+        { 0.45f, 0.50f, 0.40f, 0.85f, 0.40f, 0.30f, 0.90f, static_cast<float>(dt), 0.1f, 2, 1.0f, 0.0f, 120.0f, 0.85f }, // Beat transient
+        { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, static_cast<float>(dt), 10.0f, 2, 0.0f, 0.5f, 128.0f, 0.90f },       // Full scale
+        { 0.35f, 0.30f, 0.40f, 0.25f, 0.50f, 0.60f, 0.15f, static_cast<float>(dt), 1800.0f, 2, 0.0f, 0.25f, 110.0f, 0.70f }, // All-min params
+        { 0.35f, 0.30f, 0.40f, 0.25f, 0.50f, 0.60f, 0.15f, static_cast<float>(dt), 3600.0f, 2, 1.0f, 0.75f, 140.0f, 0.80f }  // All-max params
     };
     const double dryTimes[5] = { 0.0, dt, 10.0, 1800.0, 3600.0 };
     WorkshopSceneFrame dryFrame{};
     bool dryUsesStftStereo = slot.usesStftStereo;
+    RoomProfile resolvedRoomProfile = slot.defaultRoom;
+    VirtualRoom resolvedVirtualRoom = slot.defaultVirtualRoom;
+    float resolvedRoomDistanceM = slot.defaultRoomDistanceM;
 
     for (int b = 0; b < 5; ++b) {
         const auto& pv = (b == 3) ? minParams : ((b == 4) ? maxParams : defParams);
@@ -1210,6 +1294,11 @@ WorkshopCompileResult compileWorkshopScriptIntoSlot(WorkshopVmSlot& slot,
             res.errorLine = parseLuaErrorLine(res.errorMsg);
             destroyWorkshopSlotVm(slot);
             return res;
+        }
+        if (b == 0 && dryFrame.hasExplicitRoom) {
+            resolvedRoomProfile = dryFrame.roomProfile;
+            resolvedVirtualRoom = dryFrame.virtualRoom;
+            resolvedRoomDistanceM = dryFrame.roomDistanceM;
         }
         dryUsesStftStereo = dryUsesStftStereo || slot.usesStftStereo;
     }
@@ -1267,7 +1356,7 @@ WorkshopCompileResult compileWorkshopScriptIntoSlot(WorkshopVmSlot& slot,
     static constexpr const char* kPlayAStftHints[] = {
         "\"c\"", "'c'", "\"vocal", "'vocal", "\"voice", "'voice", "\"center", "'center", "\"centre", "'centre",
         "\"sidel", "'sidel", "\"sider", "'sider", "\"side_l", "'side_l", "\"side_r", "'side_r",
-        "\"diff", "'diff", "\"ambien", "'ambien"
+        "\"diff", "'diff"
     };
     static constexpr const char* kStereoFallbackStftHints[] = {
         "\"fc\"", "'fc'", "\"sl\"", "'sl'", "\"sr\"", "'sr'", "\"rl\"", "'rl'", "\"rr\"", "'rr'",
@@ -1275,8 +1364,8 @@ WorkshopCompileResult compileWorkshopScriptIntoSlot(WorkshopVmSlot& slot,
     };
     const bool checksChannels = (lowCode.find("channels") != std::string::npos);
     const bool finalUsesStftStereo = dryUsesStftStereo ||
-                                     hasAnyHint(kPlayAStftHints, std::size(kPlayAStftHints)) ||
-                                     hasAnyHint(kStereoFallbackStftHints, std::size(kStereoFallbackStftHints));
+                                     (!checksChannels && hasAnyHint(kPlayAStftHints, std::size(kPlayAStftHints))) ||
+                                     (!checksChannels && hasAnyHint(kStereoFallbackStftHints, std::size(kStereoFallbackStftHints)));
     // In native 5.1/7.1 mode, discrete FL..SR never need STFT; if the script branches on meter.channels,
     // trust Pass 1B + runtime latch so 7.1 branches keep 0 ms algorithmic latency!
     const bool finalUsesStftSurround = dryUsesStftSurround ||
@@ -1296,6 +1385,9 @@ WorkshopCompileResult compileWorkshopScriptIntoSlot(WorkshopVmSlot& slot,
         res.params.push_back(slot.paramSpecs[i]);
     }
     res.usesStftStems = slot.usesStftStereo;
+    res.roomProfile   = resolvedRoomProfile;
+    res.virtualRoom   = resolvedVirtualRoom;
+    res.roomDistanceM = resolvedRoomDistanceM;
 
     lua_gc(slot.L, LUA_GCCOLLECT, 0);
     lua_gc(slot.L, LUA_GCCOLLECT, 0);

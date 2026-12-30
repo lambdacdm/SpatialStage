@@ -37,12 +37,8 @@ public:
 
     // UI/Control thread publishes a new parameter snapshot (wait-free, strictly noexcept & 0-alloc!).
     void publishParams(const SpatialParams& params) noexcept {
-        if (params.outputTarget == OutputTarget::Headphones &&
-            !params.workshopEnabled && params.pinnaProfileId == 0) {
-            adjustableRoom_.requestBuildAsync(params.virtualRoom, params.roomProfile, params.listeningDistanceM);
-        } else {
-            adjustableRoom_.markNativeOrBypassed();
-        }
+        lastPublishedParams_ = params;
+        syncAdjustableRoomAsync(params);
         paramsBuf_.write(params);
     }
 
@@ -74,7 +70,11 @@ public:
 
     // Spatial Workshop UI-thread compile/publish & lock-free telemetry read
     WorkshopCompileResult compileAndPublishWorkshopScript(std::string_view rawInput) {
-        return workshop_.compileAndPublishScript(rawInput);
+        auto res = workshop_.compileAndPublishScript(rawInput);
+        if (res.ok && lastPublishedParams_.workshopEnabled) {
+            syncAdjustableRoomAsync(lastPublishedParams_);
+        }
+        return res;
     }
     WorkshopTelemetrySnapshot readWorkshopTelemetryUi() noexcept {
         return workshop_.readTelemetryUi();
@@ -134,8 +134,29 @@ private:
     static void downmixSurroundBS775(const float* const* ch, int numCh,
                                      float* outL, float* outR, int numSamples) noexcept;
 
+    void syncAdjustableRoomAsync(const SpatialParams& params) noexcept {
+        if (params.outputTarget == OutputTarget::Headphones && params.pinnaProfileId == 0) {
+            if (!params.workshopEnabled) {
+                adjustableRoom_.requestBuildAsync(params.virtualRoom, params.roomProfile, params.listeningDistanceM);
+            } else {
+                VirtualRoom wsVr = VirtualRoom::ListeningRoom;
+                RoomProfile wsProf = RoomProfile::Ambient;
+                float wsDistM = 1.5f;
+                workshop_.desiredRoomSpec(wsVr, wsProf, wsDistM);
+                if (!isNativeObrRoomPath(wsVr, wsProf, wsDistM)) {
+                    adjustableRoom_.requestBuildAsync(wsVr, wsProf, wsDistM);
+                } else {
+                    adjustableRoom_.markNativeOrBypassed();
+                }
+            }
+        } else {
+            adjustableRoom_.markNativeOrBypassed();
+        }
+    }
+
     int sampleRate_ = 48000;
     TripleBuffer<SpatialParams> paramsBuf_;
+    SpatialParams lastPublishedParams_{};
     SpatialParams activeParams_{};
     SpatialMeters meters_{};
 
@@ -249,6 +270,8 @@ private:
     std::array<float, kBlockSize> loDelR_{};
     std::array<float, kBlockSize> wetL_{};
     std::array<float, kBlockSize> wetR_{};
+    std::array<float, kBlockSize> wsNearL_{};
+    std::array<float, kBlockSize> wsNearR_{};
     std::array<std::array<float, kBlockSize>, kMaxCh> hpCalWork_{};
     std::array<std::array<float, kBlockSize>, kMaxCh> hpCalAlt_{};
     std::array<float*, kMaxCh> hpCalWorkPtrs_{};

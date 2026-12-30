@@ -714,7 +714,6 @@ bool ConfigStore::saveToPath(const std::wstring& path, const AppConfig& cfg, boo
     f << "workshopEnabled=" << (p.workshopEnabled ? 1 : 0) << "\n";
     f << "workshopPresetIndex=" << cfg.workshopPresetIndex << "\n";
     f << "workshopShowCodeView=" << (cfg.workshopShowCodeView ? 1 : 0) << "\n";
-    f << "workshopDevMode=" << (cfg.workshopDevMode ? 1 : 0) << "\n";
     {
         std::string safePrompt;
         safePrompt.reserve(cfg.workshopUserPrompt.size() + 16);
@@ -746,6 +745,45 @@ bool ConfigStore::saveToPath(const std::wstring& path, const AppConfig& cfg, boo
         const float gMul = std::isfinite(p.workshopOrbGainMul[k]) ? std::clamp(p.workshopOrbGainMul[k], 0.0f, 2.0f) : 1.0f;
         if (std::abs(dAz) >= 0.25f || std::abs(dEl) >= 0.25f || std::abs(gMul - 1.0f) >= 0.01f) {
             f << "wsOrb" << i << "=" << dAz << "," << dEl << "," << gMul << "\n";
+        }
+    }
+    // Per-preset remembered Workshop sliders & radar orb offsets (capped to 64 entries)
+    {
+        int memCount = 0;
+        for (const auto& kv : cfg.workshopPresetMemory) {
+            if (memCount >= 64) break;
+            std::string safeKey;
+            safeKey.reserve(kv.first.size());
+            for (char ch : kv.first) {
+                if (ch != '\r' && ch != '\n' && ch != '=') safeKey.push_back(ch);
+            }
+            if (safeKey.empty()) continue;
+            const auto& m = kv.second;
+            std::string safeSig = m.paramSig;
+            for (char& ch : safeSig) {
+                if (ch == '\r' || ch == '\n') ch = ' ';
+            }
+            f << "wsMem_" << safeKey << "=";
+            for (int i = 0; i < 8; ++i) {
+                if (i > 0) f << ",";
+                const float pv = m.params[static_cast<size_t>(i)];
+                f << (std::isfinite(pv) ? pv : 0.0f);
+            }
+            f << "|";
+            bool firstOrb = true;
+            for (int i = 0; i < 12; ++i) {
+                const size_t u = static_cast<size_t>(i);
+                const float dAz = std::isfinite(m.orbAzOffsetDeg[u]) ? m.orbAzOffsetDeg[u] : 0.0f;
+                const float dEl = std::isfinite(m.orbElOffsetDeg[u]) ? m.orbElOffsetDeg[u] : 0.0f;
+                const float gMul = std::isfinite(m.orbGainMul[u]) ? std::clamp(m.orbGainMul[u], 0.0f, 2.0f) : 1.0f;
+                if (std::abs(dAz) >= 0.25f || std::abs(dEl) >= 0.25f || std::abs(gMul - 1.0f) >= 0.01f) {
+                    if (!firstOrb) f << ";";
+                    f << i << ":" << dAz << "," << dEl << "," << gMul;
+                    firstOrb = false;
+                }
+            }
+            f << "|" << safeSig << "\n";
+            ++memCount;
         }
     }
 
@@ -986,7 +1024,6 @@ bool ConfigStore::loadFromPath(const std::wstring& path, AppConfig& cfg, bool pe
         else if (k == "workshopEnabled") p.workshopEnabled = (asInt() != 0);
         else if (k == "workshopPresetIndex") cfg.workshopPresetIndex = std::clamp(asInt(), -1, 256);
         else if (k == "workshopShowCodeView") cfg.workshopShowCodeView = (asInt() != 0);
-        else if (k == "workshopDevMode") cfg.workshopDevMode = (asInt() != 0);
         else if (k == "workshopUserPrompt") {
             std::string decoded;
             decoded.reserve(v.size());
@@ -1020,6 +1057,47 @@ bool ConfigStore::loadFromPath(const std::wstring& path, AppConfig& cfg, bool pe
                     p.workshopOrbElOffsetDeg[u] = std::clamp(dEl, -180.0f, 180.0f);
                     p.workshopOrbGainMul[u]     = std::clamp(gMul, 0.0f, 2.0f);
                 }
+            }
+        }
+        else if (k.rfind("wsMem_", 0) == 0 && k.size() > 6 && cfg.workshopPresetMemory.size() < 64) {
+            const std::string memKey = k.substr(6);
+            const size_t sep1 = v.find('|');
+            const size_t sep2 = (sep1 != std::string::npos) ? v.find('|', sep1 + 1) : std::string::npos;
+            if (!memKey.empty() && sep1 != std::string::npos && sep2 != std::string::npos) {
+                WorkshopPresetMemory mem{};
+                mem.paramSig = v.substr(sep2 + 1);
+                // Parse 8 comma-separated parameter floats
+                const std::string pPart = v.substr(0, sep1);
+                size_t pos = 0;
+                for (int pi = 0; pi < 8 && pos <= pPart.size(); ++pi) {
+                    const size_t comma = pPart.find(',', pos);
+                    const std::string tok = (comma == std::string::npos) ? pPart.substr(pos) : pPart.substr(pos, comma - pos);
+                    try {
+                        const float fv = std::stof(tok);
+                        if (std::isfinite(fv)) mem.params[static_cast<size_t>(pi)] = fv;
+                    } catch (...) {}
+                    if (comma == std::string::npos) break;
+                    pos = comma + 1;
+                }
+                // Parse optional semicolon-separated orb offsets: idx:az,el,g
+                const std::string oPart = v.substr(sep1 + 1, sep2 - sep1 - 1);
+                size_t opos = 0;
+                while (opos < oPart.size()) {
+                    const size_t semi = oPart.find(';', opos);
+                    const std::string item = (semi == std::string::npos) ? oPart.substr(opos) : oPart.substr(opos, semi - opos);
+                    int oi = -1;
+                    float dAz = 0.0f, dEl = 0.0f, gMul = 1.0f;
+                    if (std::sscanf(item.c_str(), "%d:%f,%f,%f", &oi, &dAz, &dEl, &gMul) == 4 &&
+                        oi >= 0 && oi < 12 && std::isfinite(dAz) && std::isfinite(dEl) && std::isfinite(gMul)) {
+                        const size_t u = static_cast<size_t>(oi);
+                        mem.orbAzOffsetDeg[u] = std::remainder(dAz, 360.0f);
+                        mem.orbElOffsetDeg[u] = std::clamp(dEl, -180.0f, 180.0f);
+                        mem.orbGainMul[u]     = std::clamp(gMul, 0.0f, 2.0f);
+                    }
+                    if (semi == std::string::npos) break;
+                    opos = semi + 1;
+                }
+                cfg.workshopPresetMemory[memKey] = std::move(mem);
             }
         }
         else if (k == "hpCalApplyAllScenes") cfg.hpCalApplyAllScenes = (asInt() != 0);

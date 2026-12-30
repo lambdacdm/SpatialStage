@@ -47,12 +47,23 @@ public:
     // Strictly ZERO OS heap allocations and ZERO mutexes!
     struct BlockOutputInfo {
         RoomProfile activeRoom = RoomProfile::Ambient;
+        VirtualRoom virtualRoom = VirtualRoom::ListeningRoom;
+        float roomDistanceM = 1.5f;
         bool useBassBypass = true;
         bool hasDirectSignal = false;
+        bool hasNearSignal = false;
         float roomTrimDb = 0.0f;
         float dirGainMatch = 1.0f;
         int activeStftLatency = 0;
     };
+
+    // Wait-free compiled room spec (safe from UI & RT threads, 0 locks, 0 allocs)
+    void desiredRoomSpec(VirtualRoom& outVr, RoomProfile& outProf, float& outDistM) const noexcept {
+        const uint32_t packed = compiledRoomSpec_.load(std::memory_order_acquire);
+        outVr = static_cast<VirtualRoom>(packed & 3u);
+        outProf = static_cast<RoomProfile>((packed >> 2) & 3u);
+        outDistM = static_cast<float>((packed >> 4) & 4095u) * 0.01f;
+    }
 
     void processBlock(const float* inL, const float* inR,
                       const std::array<float, kMaxWorkshopParams>& paramVals,
@@ -73,7 +84,10 @@ public:
                       bool nativeIs51 = false,
                       float* outHtLfe = nullptr,
                       int overrideBassDelaySamples = -1,
-                      float overrideDirGainMatch = -1.0f) noexcept;
+                      float overrideDirGainMatch = -1.0f,
+                      float* outNearL = nullptr,
+                      float* outNearR = nullptr,
+                      int obrPeakDelaySamples = -1) noexcept;
 
     // Current algorithmic STFT latency of the active workshop script (0 if pure time-domain stems or native 7.1 Play-B).
     int currentLatencySamples(bool nativeSurround = false) const noexcept {
@@ -100,6 +114,8 @@ public:
     uint64_t activeSlotAllocCalls() const noexcept {
         return (slots_ && rtSlot_ >= 0) ? (*slots_)[static_cast<size_t>(rtSlot_)].pool.allocCalls() : 0;
     }
+    float debugBeatBpm() const noexcept  { return meterDet_.beatLocked ? meterDet_.curBpm : 0.0f; }
+    float debugBeatConf() const noexcept { return meterDet_.beatLocked ? meterDet_.beatConf : 0.0f; }
 
 private:
     struct TptOnePole {
@@ -139,6 +155,20 @@ private:
         float curLfeGain = 0.0f;
         float tgtLfeGain = 0.0f;
 
+        // Workshop-only Near-Field Ear-Proximity Bypass (3-5cm ASMR, 0-alloc, bypassed when near==0)
+        float curNearL = 0.0f;
+        float tgtNearL = 0.0f;
+        float curNearR = 0.0f;
+        float tgtNearR = 0.0f;
+        float curNearShadowG = 1.0f;
+        float curNearItdSamp = 0.0f;
+        float tgtNearItdSamp = 0.0f;
+        bool  nearLeftCloser = true;
+        TptOnePole nearShadowLpf{};
+        TptOnePole nearProxLp{};
+        std::array<float, 256> nearItdRing{};
+        int nearItdWrite = 0;
+
         void reset() noexcept {
             active = false;
             fadingOut = false;
@@ -152,6 +182,15 @@ private:
             hpf.reset();
             curDiffCos = curDiffSin = 0.70710678f;
             curLfeGain = tgtLfeGain = 0.0f;
+            curNearL = tgtNearL = 0.0f;
+            curNearR = tgtNearR = 0.0f;
+            curNearShadowG = 1.0f;
+            curNearItdSamp = tgtNearItdSamp = 0.0f;
+            nearLeftCloser = true;
+            nearShadowLpf.reset();
+            nearProxLp.reset();
+            nearItdRing.fill(0.0f);
+            nearItdWrite = 0;
             for (int q = 0; q < kNumSH; ++q) {
                 curShAmb[q] = tgtShAmb[q] = 0.0f;
                 curShDir[q] = tgtShDir[q] = 0.0f;
@@ -173,8 +212,13 @@ private:
         }
     };
 
-    // Real-time 0-alloc perceptual meter & onset detector
+    // Real-time 0-alloc perceptual meter, onset detector & causal BTrack-style beat tracker
     struct MeterDetector {
+        static constexpr int kOdfHist    = 512; // ~5.46 s @ 93.75 Hz ODF frame rate
+        static constexpr int kOdfMask    = kOdfHist - 1;
+        static constexpr int kAcfFftSize = 1024;
+        static constexpr int kLocalWin   = 24;  // ~0.256 s local mean whitening window
+
         float g120 = 0.01f;
         float g3000 = 0.2f;
         float atkAlpha = 0.5f;
@@ -189,8 +233,59 @@ private:
         float envBass = 0.0f, envMid = 0.0f, envHigh = 0.0f;
         float fastFluxE = 0.0f, slowFluxE = 0.0f, envOnset = 0.0f;
 
-        void prepare(int sr) noexcept;
+        // Causal BTrack-style beat tracker (analysis-only: 0 ms audio path delay, 0 RT allocs)
+        int beatSr = 48000;
+        int beatFftSize = 1024;
+        int beatHopBlocks = 2;
+        int beatHopAccum = 0;
+        float odfRateHz = 93.75f;
+        int binKickLo = 1, binKickHi = 4;
+        int binSnareLo = 4, binSnareMid = 13;
+        int binSnareHi = 75, binHighHi = 213;
+
+        RealFFT beatFft;
+        RealFFT acfFft;
+        AlignedFloatBuf beatMonoRing;   // 2 * beatFftSize mirrored ring
+        AlignedFloatBuf beatWin;        // beatFftSize Hann window
+        AlignedFloatBuf beatTime;       // beatFftSize scratch
+        AlignedFloatBuf beatSpec;       // beatFftSize spectrum
+        AlignedFloatBuf prevLogMag;     // beatFftSize/2 + 1
+        AlignedFloatBuf curLogMag;      // beatFftSize/2 + 1
+        AlignedFloatBuf odfRing;        // kOdfHist whitened ODF ring
+        AlignedFloatBuf rawOdfRing;     // kLocalWin raw ODF circular mean buffer
+        AlignedFloatBuf acfTime;        // kAcfFftSize
+        AlignedFloatBuf acfSpec;        // kAcfFftSize
+        AlignedFloatBuf tempoHist;      // kOdfHist/2 smoothed comb-score histogram
+
+        int monoWrite = 0;
+        int odfWrite = 0;
+        int rawOdfWrite = 0;
+        float rawOdfSum = 0.0f;
+        int validOdfFrames = 0;
+        int acfCountdown = 0;
+        int silentOdfFrames = 0;
+        bool hasPrevSpec = false;
+
+        float slowRmsNorm = 0.05f;
+        float odfPeakAvg = 0.6f;
+        float prevOdfVal = 0.0f;
+        float prev2OdfVal = 0.0f;
+
+        float estPeriodFrames = 46.875f; // default 120 BPM @ 93.75 Hz
+        float beatPhase = 0.0f;
+        float beatConf = 0.0f;
+        float curBpm = 0.0f;
+        int framesSinceBeat = 999;
+        int lockFrames = 0;
+        int disagreeCount = 0;
+        int lowConfFrames = 0;
+        bool beatLocked = false;
+
+        void prepare(int sr);
         void reset() noexcept;
+        void resetBeatState() noexcept;
+        bool stepBeatOdfFrame(float blockRms) noexcept;
+        void updateTempoEstimate() noexcept;
         WorkshopMeterSnapshot process(const float* inL, const float* inR, int n, float dt) noexcept;
     };
 
@@ -211,6 +306,7 @@ private:
                            const WorkshopSceneFrame& frame,
                            RoomProfile activeRoom,
                            float dirGainMatch,
+                           float nearCalGain,
                            bool hasNativeSurround,
                            bool isHomeTheater,
                            bool snapNonStftDelay,
@@ -257,6 +353,9 @@ private:
                         float* const* shAmb,
                         float* const* shDir,
                         float* outHtLfe,
+                        float* outNearL,
+                        float* outNearR,
+                        bool& wroteAnyNear,
                         bool accumulate,
                         bool applyXfade,
                         bool isFadeIn,
@@ -274,6 +373,8 @@ private:
     int rtSlot_ = -1;
     std::atomic<bool> activeUsesStftStereo_{false};
     std::atomic<bool> activeUsesStftSurround_{false};
+    // Packed (vr:2 | prof:2 | distCm:12) default = ListeningRoom(0) | Ambient(0) | 150cm
+    std::atomic<uint32_t> compiledRoomSpec_{150u << 4};
 
     // Dual ping-pong audio banks for clickless 15 ms equal-power script hot-swap
     std::array<DspBank, 2> banks_{};
@@ -288,6 +389,14 @@ private:
     float bassBypassMix_ = 1.0f;
     bool bassBypassInited_ = false;
     int lastBassDelaySamp_ = 0;
+    float nearProxG_ = 0.027f; // 210 Hz 1-pole proximity warmth shelf coefficient
+    int nearDrainBlocks_ = 0;
+    static constexpr int kNearAlignCap = 1024;
+    std::array<float, kNearAlignCap> nearAlignL_{};
+    std::array<float, kNearAlignCap> nearAlignR_{};
+    int nearAlignWrite_ = 0;
+    std::array<float, kBlockSize> nearRawL_{};
+    std::array<float, kBlockSize> nearRawR_{};
 
     // 18-channel shared circular delay ring (0..1000 ms fractional delay) with O(1) validity reset
     int ringCap_ = 65536;

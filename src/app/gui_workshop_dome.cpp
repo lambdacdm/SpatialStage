@@ -51,17 +51,20 @@ bool SpatialStageApp::drawWorkshopDome(float width, float height) {
     constexpr float kTiltSin = 0.80901699f;
     constexpr float kTiltCos = 0.58778525f;
 
-    const bool wsOn = config_.params.workshopEnabled && config_.params.spatialEnabled;
+    const bool spatialOn = config_.params.spatialEnabled;
+    const bool wsOn      = config_.params.workshopEnabled && spatialOn && !gameOverlayEngaged_;
+    const bool isNative  = (wsUi_.liveTel.inputChannels >= 6);
+    const bool isHt      = (config_.params.outputTarget != OutputTarget::Headphones);
 
     const float hintH   = dp(26.0f);
-    const float topPad  = dp(22.0f);
-    const float botPad  = dp(18.0f) + hintH;
-    const float sidePad = dp(28.0f);
+    const float topPad  = dp(26.0f);
+    const float botPad  = dp(12.0f) + hintH;
+    const float sidePad = dp(32.0f);
     const float R = std::max(dp(48.0f),
-        std::min((width - 2.0f * sidePad) / 2.26f,
-                 (height - topPad - botPad) / (1.02f + 1.08f * kTiltSin)));
+        std::min((width - 2.0f * sidePad) / 2.12f,
+                 (height - topPad - botPad) / 2.02f));
     const ImVec2 c(std::round(p0.x + width * 0.5f),
-                   std::round(p0.y + topPad + 0.98f * R));
+                   std::round(p0.y + topPad + 1.00f * R));
 
     auto proj3D = [&](float xw, float yw, float zw) -> ImVec2 {
         return ImVec2(c.x + R * xw, c.y - R * (yw * kTiltSin + zw * kTiltCos));
@@ -83,8 +86,9 @@ bool SpatialStageApp::drawWorkshopDome(float width, float height) {
         const auto& ob = wsUi_.liveTel.objects[m];
         const float az = ob.azDeg * kDeg2Rad;
         const float el = ob.elDeg * kDeg2Rad;
-        orbPts[m] = projSphere(az, el, 0.96f);
-        order[m] = { m, std::cos(az) * std::cos(el) };
+        const float rOrbNorm = std::clamp(ob.visRadius, 0.22f, 1.02f);
+        orbPts[m] = projSphere(az, el, rOrbNorm);
+        order[m] = { m, std::cos(az) * std::cos(el) * rOrbNorm };
     }
     std::sort(order.begin(), order.begin() + static_cast<std::ptrdiff_t>(objN),
               [](const OrbDraw& a, const OrbDraw& b) { return a.depthY > b.depthY; });
@@ -92,7 +96,7 @@ bool SpatialStageApp::drawWorkshopDome(float width, float height) {
     bool changed = false;
     const ImVec2 mousePos = ImGui::GetIO().MousePos;
     int hitOrb = -1;
-    if (domeHovered && objN > 0) {
+    if (spatialOn && domeHovered && objN > 0) {
         const float hitR = dp(18.0f);
         float bestD = hitR + 1.0f;
         for (int k = static_cast<int>(objN) - 1; k >= 0; --k) {
@@ -107,7 +111,7 @@ bool SpatialStageApp::drawWorkshopDome(float width, float height) {
     }
     wsUi_.hoveredOrb = hitOrb;
 
-    if (wsUi_.draggingOrb >= static_cast<int>(objN)) {
+    if (!spatialOn || wsUi_.draggingOrb >= static_cast<int>(objN)) {
         wsUi_.draggingOrb = -1;
     }
 
@@ -177,10 +181,11 @@ bool SpatialStageApp::drawWorkshopDome(float width, float height) {
             } else {
                 const ImVec2 adj(mousePos.x + wsUi_.dragGrabOffset.x,
                                  mousePos.y + wsUi_.dragGrabOffset.y);
-                const float zLiftPx = R * 0.96f * std::sin(wsUi_.dragTargetElDeg * kDeg2Rad) * kTiltCos;
+                const float rDragNorm = std::clamp(ob.visRadius, 0.22f, 1.02f);
+                const float zLiftPx = R * rDragNorm * std::sin(wsUi_.dragTargetElDeg * kDeg2Rad) * kTiltCos;
                 const float cosEl = std::max(0.18f, std::cos(wsUi_.dragTargetElDeg * kDeg2Rad));
-                const float dx = (adj.x - c.x) / (R * 0.96f * cosEl);
-                const float dy = -(adj.y - (c.y - zLiftPx)) / (R * 0.96f * cosEl * kTiltSin);
+                const float dx = (adj.x - c.x) / (R * rDragNorm * cosEl);
+                const float dy = -(adj.y - (c.y - zLiftPx)) / (R * rDragNorm * cosEl * kTiltSin);
                 if (std::hypot(dx, dy) > 0.08f) {
                     const float rawPlaneR = std::hypot(adj.x - c.x, (adj.y - (c.y - zLiftPx)) / kTiltSin);
                     if (std::abs(wsUi_.dragTargetElDeg) > 78.0f && rawPlaneR > R * 0.28f) {
@@ -213,85 +218,178 @@ bool SpatialStageApp::drawWorkshopDome(float width, float height) {
                                   : ImGuiMouseCursor_Hand);
     }
 
-    // 1. Ambient backdrop disc & floor rings
-    dl->AddEllipseFilled(c, ImVec2(R * 1.04f, R * 1.04f * kTiltSin), IM_COL32(12, 17, 30, 178), 0.0f, 64);
-    dl->AddEllipse(c, ImVec2(R * 1.00f, R * 1.00f * kTiltSin),
-                   wsOn ? IM_COL32(139, 92, 246, 130) : IM_COL32(120, 136, 168, 72), 0.0f, 64, dp(1.4f));
-    dl->AddEllipse(c, ImVec2(R * 0.55f, R * 0.55f * kTiltSin), IM_COL32(255, 255, 255, 20), 0.0f, 48, dp(1.0f));
+    // 1. Unified Obsidian Floor Disc + Concentric Rings + Subtle Cross-Axes (matches gui_radar.cpp)
+    const float floorRx = R;
+    const float floorRy = R * kTiltSin;
+    if (spatialOn) {
+        dl->AddEllipseFilled(c, ImVec2(floorRx + dp(10.0f), floorRy + dp(8.0f)),
+                             isNative ? IM_COL32(52, 211, 153, 12) : IM_COL32(38, 216, 246, 12), 0.0f, 64);
+    }
+    dl->AddEllipseFilled(c, ImVec2(floorRx, floorRy), IM_COL32(11, 16, 26, 224), 0.0f, 64);
+    dl->AddEllipse(c, ImVec2(floorRx, floorRy),
+                   spatialOn ? IM_COL32(255, 255, 255, 40) : IM_COL32(255, 255, 255, 24), 0.0f, 64, dp(1.2f));
+    dl->AddEllipse(c, ImVec2(floorRx * 0.66f, floorRy * 0.66f), IM_COL32(255, 255, 255, 18), 0.0f, 52, 1.0f);
+    dl->AddEllipse(c, ImVec2(floorRx * 0.33f, floorRy * 0.33f), IM_COL32(255, 255, 255, 14), 0.0f, 36, 1.0f);
+    dl->AddLine(proj3D(-1.0f, 0.0f, 0.0f), proj3D(1.0f, 0.0f, 0.0f), IM_COL32(255, 255, 255, 14), 1.0f);
+    dl->AddLine(proj3D(0.0f, -1.0f, 0.0f), proj3D(0.0f, 1.0f, 0.0f), IM_COL32(255, 255, 255, 14), 1.0f);
 
-    dl->AddLine(projFloor(0.0f, 1.0f), projFloor(kPi, 1.0f), IM_COL32(255, 255, 255, 20), dp(1.0f));
-    dl->AddLine(projFloor(kPi * 0.5f, 1.0f), projFloor(-kPi * 0.5f, 1.0f), IM_COL32(255, 255, 255, 20), dp(1.0f));
-
-    // 2. Translucent 3D upper hemisphere meridian arches
-    auto drawMeridianArch = [&](float azDeg, ImU32 col) {
-        const float az = azDeg * kDeg2Rad;
-        ImVec2 pts[25];
-        for (int i = 0; i <= 24; ++i) {
-            const float el = (static_cast<float>(i) / 24.0f) * kPi;
-            pts[i] = projSphere(az, el, 1.0f);
-        }
-        dl->AddPolyline(pts, 25, col, 0, dp(1.0f));
-    };
-    drawMeridianArch(0.0f,  IM_COL32(139, 92, 246, wsOn ? 46 : 22));
-    drawMeridianArch(90.0f, IM_COL32(38, 216, 246, wsOn ? 46 : 22));
-
+    // 2. Unified 2.5D Translucent Glass Dome Shell (Semicircle Arch + 32°/62° Latitudes + 4 Meridian Ribs)
     {
-        ImVec2 lat[49];
-        for (int i = 0; i <= 48; ++i) {
-            const float az = (static_cast<float>(i) / 48.0f) * 2.0f * kPi;
-            lat[i] = projSphere(az, 45.0f * kDeg2Rad, 1.0f);
+        const ImU32 domeRimCol = wsOn ? IM_COL32(126, 214, 250, 56) : IM_COL32(150, 175, 210, 26);
+        const ImU32 domeLatCol = wsOn ? IM_COL32(142, 178, 250, 34) : IM_COL32(150, 175, 210, 16);
+        const ImU32 domeRibCol = wsOn ? IM_COL32(142, 182, 250, 28) : IM_COL32(150, 175, 210, 14);
+
+        dl->PathClear();
+        dl->PathArcTo(c, R, kPi, 2.0f * kPi, 48);
+        dl->PathStroke(domeRimCol, dp(1.25f), 0);
+
+        for (float elDeg : { 32.0f, 62.0f }) {
+            const float el = elDeg * kDeg2Rad;
+            const float ce = std::cos(el);
+            const float se = std::sin(el);
+            const ImVec2 latC(c.x, c.y - R * se * kTiltCos);
+            dl->AddEllipse(latC, ImVec2(R * ce, R * ce * kTiltSin), domeLatCol, 0.0f, 48, 1.0f);
         }
-        dl->AddPolyline(lat, 49, IM_COL32(255, 255, 255, wsOn ? 24 : 12), 0, dp(1.0f));
+
+        const float ribDegs[4] = { 0.0f, 90.0f, -90.0f, 180.0f };
+        for (float azD : ribDegs) {
+            const float az = azD * kDeg2Rad;
+            ImVec2 rpts[17];
+            for (int i = 0; i <= 16; ++i) {
+                rpts[i] = projSphere(az, (static_cast<float>(i) / 16.0f) * (kPi * 0.5f));
+            }
+            dl->AddPolyline(rpts, 17, domeRibCol, 1.0f, 0);
+        }
     }
 
-    // 3. Real-time 32-sector acoustic energy polar glow
-    if (wsOn) {
-        const ImVec2 uv = ImGui::GetFontTexUvWhitePixel();
-        const ImU32 colCenter = IM_COL32(139, 92, 246, 52);
-        const ImU32 colEdge   = IM_COL32(38, 216, 246, 128);
-        ImVec2 poly[kRadarSectors];
-        for (int s = 0; s < kRadarSectors; ++s) {
-            const float az = static_cast<float>(s) * (2.0f * kPi / static_cast<float>(kRadarSectors));
-            const float e  = std::clamp(telDisp_.radarEma[s], 0.0f, 1.0f);
-            poly[s] = projFloor(az, 0.14f + 0.84f * e);
+    // 3. Real-Time Smooth Catmull-Rom Acoustic Aurora OR Spatial-OFF Horizontal L/R Bars (matches gui_radar.cpp)
+    if (!spatialOn) {
+        const float earGap = dp(21.0f);
+        const float maxBarW = std::max(dp(36.0f), R - earGap - dp(14.0f));
+        const float barH = dp(10.0f);
+        const float segGap = dp(3.0f);
+        constexpr int kSegs = 10;
+        const float segW = std::max(dp(3.0f), (maxBarW - segGap * (kSegs - 1)) / kSegs);
+
+        auto drawLRBar = [&](float dirX, float normVal) {
+            for (int i = 0; i < kSegs; ++i) {
+                const float frac = static_cast<float>(i + 1) / kSegs;
+                const float segStart = earGap + i * (segW + segGap);
+                const float xA = c.x + dirX * segStart;
+                const float xB = c.x + dirX * (segStart + segW);
+                const float xMin = std::min(xA, xB);
+                const float xMax = std::max(xA, xB);
+                const float hScale = 1.0f - 0.18f * (static_cast<float>(i) / kSegs);
+                const float hh = barH * 0.5f * hScale;
+
+                const bool lit = (normVal >= frac - 0.04f);
+                const float partial = std::clamp((normVal - (frac - 1.0f / kSegs)) * kSegs, 0.0f, 1.0f);
+                ImU32 col = IM_COL32(255, 255, 255, 18);
+                if (lit || partial > 0.05f) {
+                    const float intensity = lit ? 1.0f : partial;
+                    const int rC = static_cast<int>(185 + 45 * (1.0f - frac));
+                    const int gC = static_cast<int>(200 + 35 * (1.0f - frac));
+                    const int bC = static_cast<int>(222 + 25 * (1.0f - frac));
+                    const int aC = static_cast<int>(55 + 175 * intensity);
+                    col = IM_COL32(rC, gC, bC, aC);
+                }
+                dl->AddRectFilled(ImVec2(xMin, c.y - hh), ImVec2(xMax, c.y + hh), col, dp(2.5f));
+            }
+        };
+        drawLRBar(-1.0f, telDisp_.outPeakLEma);
+        drawLRBar(+1.0f, telDisp_.outPeakREma);
+    } else if (wsOn) {
+        constexpr int kSmoothPts = 96;
+        ImVec2 floorPts[kSmoothPts];
+        ImU32  floorCols[kSmoothPts];
+
+        auto sampleCatmull = [&](float tSec) -> float {
+            const int i1 = static_cast<int>(std::floor(tSec)) & (kRadarSectors - 1);
+            const int i0 = (i1 - 1 + kRadarSectors) & (kRadarSectors - 1);
+            const int i2 = (i1 + 1) & (kRadarSectors - 1);
+            const int i3 = (i1 + 2) & (kRadarSectors - 1);
+            const float f = tSec - std::floor(tSec);
+            const float f2 = f * f, f3 = f2 * f;
+            const float p0v = telDisp_.radarEma[i0];
+            const float p1v = telDisp_.radarEma[i1];
+            const float p2v = telDisp_.radarEma[i2];
+            const float p3v = telDisp_.radarEma[i3];
+            const float v = 0.5f * ((2.0f * p1v) +
+                                    (-p0v + p2v) * f +
+                                    (2.0f * p0v - 5.0f * p1v + 4.0f * p2v - p3v) * f2 +
+                                    (-p0v + 3.0f * p1v - 3.0f * p2v + p3v) * f3);
+            return std::clamp(v, 0.0f, 1.0f);
+        };
+
+        float maxEnergy = 0.0f;
+        const ImU32 baseRgb = isNative ? IM_COL32(52, 211, 153, 0) : IM_COL32(38, 216, 246, 0);
+        const ImU32 rimRgb  = isNative ? IM_COL32(110, 242, 194, 0) : IM_COL32(106, 236, 255, 0);
+        for (int i = 0; i < kSmoothPts; ++i) {
+            const float frac = static_cast<float>(i) / kSmoothPts;
+            const float az = frac * 2.0f * kPi;
+            const float val = sampleCatmull(frac * kRadarSectors);
+            maxEnergy = std::max(maxEnergy, val);
+            floorPts[i] = projFloor(az, 0.14f + 0.82f * val);
+            floorCols[i] = baseRgb | (static_cast<ImU32>(22 + 124 * val) << 24);
         }
-        dl->PrimReserve(kRadarSectors * 3, kRadarSectors + 1);
-        const ImDrawIdx cIdx = static_cast<ImDrawIdx>(dl->_VtxCurrentIdx);
-        dl->PrimWriteVtx(c, uv, colCenter);
-        for (int s = 0; s < kRadarSectors; ++s) dl->PrimWriteVtx(poly[s], uv, colEdge);
-        for (int s = 0; s < kRadarSectors; ++s) {
-            const ImDrawIdx v1 = static_cast<ImDrawIdx>(cIdx + 1 + s);
-            const ImDrawIdx v2 = static_cast<ImDrawIdx>(cIdx + 1 + ((s + 1) % kRadarSectors));
-            dl->PrimWriteIdx(cIdx); dl->PrimWriteIdx(v1); dl->PrimWriteIdx(v2);
+
+        if (maxEnergy > 0.015f) {
+            const ImVec2 uv = ImGui::GetFontTexUvWhitePixel();
+            const float envA = std::clamp(maxEnergy * 3.5f, 0.0f, 1.0f);
+            dl->PrimReserve(kSmoothPts * 3, kSmoothPts + 1);
+            const ImDrawIdx base = static_cast<ImDrawIdx>(dl->_VtxCurrentIdx);
+            dl->PrimWriteVtx(c, uv, baseRgb | (static_cast<ImU32>(16 * envA) << 24));
+            for (int i = 0; i < kSmoothPts; ++i) dl->PrimWriteVtx(floorPts[i], uv, floorCols[i]);
+            for (int i = 0; i < kSmoothPts; ++i) {
+                dl->PrimWriteIdx(base);
+                dl->PrimWriteIdx(static_cast<ImDrawIdx>(base + 1 + i));
+                dl->PrimWriteIdx(static_cast<ImDrawIdx>(base + 1 + ((i + 1) % kSmoothPts)));
+            }
+            dl->AddPolyline(floorPts, kSmoothPts, baseRgb | (static_cast<ImU32>(46 * envA) << 24), dp(4.5f), ImDrawFlags_Closed);
+            dl->AddPolyline(floorPts, kSmoothPts, rimRgb  | (static_cast<ImU32>(205 * envA) << 24), dp(1.7f), ImDrawFlags_Closed);
         }
-        dl->AddPolyline(poly, kRadarSectors, IM_COL32(100, 232, 255, 190), ImDrawFlags_Closed, dp(1.5f));
     }
 
-    // 4. Central listener head icon
-    dl->AddCircleFilled(c, dp(9.5f), IM_COL32(18, 25, 42, 245), 24);
-    dl->AddCircle(c, dp(9.5f), wsOn ? kColCyanBright : kColTextMuted, 24, dp(1.5f));
-    const ImVec2 noseTip = proj3D(0.0f, 0.14f, 0.0f);
-    dl->AddCircleFilled(noseTip, dp(2.4f), wsOn ? kColCyanBright : kColTextMuted, 10);
+    // 4. Unified Central Listener Head + Nose + Headphone Earcups (matches gui_radar.cpp)
+    {
+        const float hr = std::min(dp(13.5f), R * 0.165f);
+        const float hrSc = hr / dp(13.5f);
+        const ImU32 headAccent = spatialOn ? (isNative ? kColGreen : kColCyan) : IM_COL32(138, 152, 176, 195);
+        const ImU32 noseCol    = spatialOn ? (isNative ? kColGreen : kColCyanBright) : kColTextSecondary;
+        dl->AddCircleFilled(c, hr, IM_COL32(20, 26, 40, 255), 28);
+        dl->AddCircle(c, hr, headAccent, 28, dp(1.65f));
+        dl->AddTriangleFilled(ImVec2(c.x, c.y - hr - dp(4.8f) * hrSc),
+                              ImVec2(c.x - dp(4.0f) * hrSc, c.y - hr + dp(0.6f) * hrSc),
+                              ImVec2(c.x + dp(4.0f) * hrSc, c.y - hr + dp(0.6f) * hrSc),
+                              noseCol);
+        if (!isHt) {
+            const ImU32 cupCol = spatialOn ? IM_COL32(222, 234, 248, 232) : IM_COL32(182, 194, 214, 210);
+            dl->AddRectFilled(ImVec2(c.x - hr - dp(4.4f) * hrSc, c.y - dp(6.0f) * hrSc),
+                              ImVec2(c.x - hr - dp(0.6f) * hrSc, c.y + dp(6.0f) * hrSc), cupCol, dp(2.2f));
+            dl->AddRectFilled(ImVec2(c.x + hr + dp(0.6f) * hrSc, c.y - dp(6.0f) * hrSc),
+                              ImVec2(c.x + hr + dp(4.4f) * hrSc, c.y + dp(6.0f) * hrSc), cupCol, dp(2.2f));
+        }
+    }
 
-    // 5. Cardinal labels
-    ImGui::PushFont(fonts_.regular, typo::kCaption);
-    auto drawCardLbl = [&](float azDeg, const char* txt) {
-        const ImVec2 pt = projFloor(azDeg * kDeg2Rad, 1.14f);
-        const ImVec2 ts = ImGui::CalcTextSize(txt);
-        dl->AddText(ImVec2(pt.x - ts.x * 0.5f, pt.y - ts.y * 0.5f), kColTextSecondary, txt);
-    };
-    drawCardLbl(  0.0f, "前");
-    drawCardLbl( 90.0f, "左");
-    drawCardLbl(-90.0f, "右");
-    drawCardLbl(180.0f, "后");
-    ImGui::PopFont();
+    // 5. Unified Compass Labels: 0° / L / R (matches gui_radar.cpp exact font, placement & color!)
+    {
+        ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, typo::kAction);
+        const ImVec2 sz0 = ImGui::CalcTextSize("0°");
+        const ImVec2 szL = ImGui::CalcTextSize("L");
+        const ImVec2 szR = ImGui::CalcTextSize("R");
+        const float topRimY = c.y - R;
+        dl->AddText(ImVec2(c.x - sz0.x * 0.5f, topRimY - sz0.y - dp(5.0f)), kColTextSecondary, "0°");
+        dl->AddText(ImVec2(c.x - R - szL.x - dp(10.0f), c.y - szL.y * 0.5f), kColTextSecondary, "L");
+        dl->AddText(ImVec2(c.x + R + dp(10.0f), c.y - szR.y * 0.5f), kColTextSecondary, "R");
+        ImGui::PopFont();
+    }
 
-    // 6. Live 3D Floating Virtual Sound Orbs + Elevation Drop-Stems + Comet Trails
+    // 6. Live 3D Floating Virtual Sound Orbs + Elevation Drop-Stems + Comet Trails (hidden when global spatial OFF)
     auto orbColorForGroup = [&](uint8_t grp) -> ImU32 {
         if (!wsOn) return IM_COL32(130, 144, 170, 140);
         if (grp == 0) return kColTextPrimary;
         if (grp == 2) return kColViolet;
-        return kColCyan;
+        return isNative ? kColGreen : kColCyan;
     };
 
     if (wsOn && objN > 0) {
@@ -302,7 +400,8 @@ bool SpatialStageApp::drawWorkshopDome(float width, float height) {
                 const int hIdx = (wsUi_.orbHistoryHead - step + WorkshopUiState::kTrailLen) % WorkshopUiState::kTrailLen;
                 const auto& past = wsUi_.orbHistory[static_cast<size_t>(hIdx)][m];
                 if (!past.active) continue;
-                const ImVec2 pt = projSphere(past.azDeg * kDeg2Rad, past.elDeg * kDeg2Rad, 0.96f);
+                const float rPast = std::clamp(past.visRadius, 0.22f, 1.02f);
+                const ImVec2 pt = projSphere(past.azDeg * kDeg2Rad, past.elDeg * kDeg2Rad, rPast);
                 const float frac = 1.0f - static_cast<float>(step) / static_cast<float>(WorkshopUiState::kTrailLen);
                 const ImU32 tCol = (baseCol & 0x00FFFFFFu) | (static_cast<ImU32>(74.0f * frac) << 24);
                 dl->AddCircleFilled(pt, dp(2.4f + 2.2f * frac), tCol, 12);
@@ -310,7 +409,8 @@ bool SpatialStageApp::drawWorkshopDome(float width, float height) {
         }
     }
 
-    for (uint32_t k = 0; k < objN; ++k) {
+    const uint32_t drawObjN = spatialOn ? objN : 0u;
+    for (uint32_t k = 0; k < drawObjN; ++k) {
         const uint32_t m = order[k].idx;
         const auto& ob = wsUi_.liveTel.objects[m];
         if (!ob.active) continue;
@@ -323,9 +423,10 @@ bool SpatialStageApp::drawWorkshopDome(float width, float height) {
 
         const float azRad = ob.azDeg * kDeg2Rad;
         const float elRad = ob.elDeg * kDeg2Rad;
+        const float rOrbNorm = std::clamp(ob.visRadius, 0.22f, 1.02f);
         const ImVec2 orbPt   = orbPts[m];
-        const ImVec2 floorPt = proj3D(-std::sin(azRad) * std::cos(elRad) * 0.96f,
-                                       std::cos(azRad) * std::cos(elRad) * 0.96f, 0.0f);
+        const ImVec2 floorPt = proj3D(-std::sin(azRad) * std::cos(elRad) * rOrbNorm,
+                                       std::cos(azRad) * std::cos(elRad) * rOrbNorm, 0.0f);
         const ImU32 col = orbColorForGroup(ob.colorGroup);
 
         if (std::abs(std::sin(elRad)) > 0.052f) {

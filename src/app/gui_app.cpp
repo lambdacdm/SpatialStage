@@ -1072,8 +1072,8 @@ void SpatialStageApp::tickPeriodic(bool windowVisible) {
         earUi_.customSupports3OA) {
         const auto wsTel = engine_.readWorkshopTelemetryUi();
         if (wsTel.activeRoom != RoomProfile::Direct) {
-            VirtualRoom wsVr = VirtualRoom::ListeningRoom;
-            float wsDist = 1.5f;
+            VirtualRoom wsVr = wsTel.virtualRoom;
+            float wsDist = clampListeningDistanceM(wsVr, wsTel.roomDistanceM);
             syncPinnaRoomIfNeeded(wsTel.activeRoom, &wsVr, &wsDist, false);
         }
     }

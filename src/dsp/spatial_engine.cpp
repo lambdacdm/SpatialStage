@@ -886,12 +886,22 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
                               customSofa3OA_.hasReadySlotRt() &&
                               (workshopActive || (!detectedNativeSurround_ && p.engineMode == EngineMode::WideStage3OA));
     const bool useDiscretePinna = !homeTheaterOut && !workshopActive && !useCustom3OA && (p.pinnaProfileId != 0);
-    const bool wantAdjustableRoom = !homeTheaterOut && !workshopActive && !useCustom3OA && !useDiscretePinna &&
-                                    !isNativeObrRoomPath(p.virtualRoom, p.roomProfile, p.listeningDistanceM);
-    const int wantDistCm = quantizeListeningDistanceCm(p.virtualRoom, p.listeningDistanceM);
+    VirtualRoom adjVr = p.virtualRoom;
+    RoomProfile adjProf = p.roomProfile;
+    float adjDistM = p.listeningDistanceM;
+    bool wantAdjustableRoom = false;
+    if (!homeTheaterOut && !useCustom3OA && !useDiscretePinna) {
+        if (workshopActive) {
+            workshop_.desiredRoomSpec(adjVr, adjProf, adjDistM);
+            wantAdjustableRoom = !isNativeObrRoomPath(adjVr, adjProf, adjDistM);
+        } else {
+            wantAdjustableRoom = !isNativeObrRoomPath(p.virtualRoom, p.roomProfile, p.listeningDistanceM);
+        }
+    }
+    const int wantDistCm = quantizeListeningDistanceCm(adjVr, adjDistM);
     AdjustableRoomMetrics adjMetrics{};
     const bool useAdjustableRoom = adjustableRoom_.prepareBlockRt(
-        wantAdjustableRoom, p.virtualRoom, p.roomProfile, wantDistCm,
+        wantAdjustableRoom, adjVr, adjProf, wantDistCm,
         lastUseAdjustableRoom_, adjMetrics);
     const bool custom3OAToggle = (useCustom3OA != lastUseCustom3OA_);
     const bool discreteToggle = (useDiscretePinna != lastUseDiscretePinna_);
@@ -929,6 +939,7 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
         }
         if (workshopToggle) {
             obrPool_.clearAllStates();
+            if (useAdjustableRoom) adjustableRoom_.resetRtState();
             workshop_.resetDspStateOnly(detectedNativeSurround_);
             const int lm = std::clamp(static_cast<int>(p.latencyMode), 0, 2);
             upmixers_[lm].reset();
@@ -1298,7 +1309,12 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
         WorkshopEngine::BlockOutputInfo wsInfo{};
         const float wsDirMatchOverride = useCustom3OA
             ? std::clamp(c3oaMetrics.frontalVocalGain / std::max(c3oaMetrics.directVocalGain, 1e-4f), 0.5f, 2.0f)
-            : -1.0f;
+            : (useAdjustableRoom
+                   ? std::clamp(adjMetrics.frontalVocalGain / std::max(adjMetrics.directVocalGain, 1e-4f), 0.5f, 2.0f)
+                   : -1.0f);
+        const int wsBassDelayOverride = useCustom3OA
+            ? c3oaMetrics.lowFreqDelaySamples
+            : (useAdjustableRoom ? adjMetrics.lowFreqDelaySamples : -1);
         workshop_.processBlock(preObrDryL_.data(), preObrDryR_.data(),
                                p.workshopParams, p.roomProfile,
                                shAmbPtrs_.data(), shDirPtrs_.data(),
@@ -1312,8 +1328,11 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
                                detectedNativeSurround_ ? nIn : 0,
                                detectedIs51_,
                                nullptr,
-                               useCustom3OA ? c3oaMetrics.lowFreqDelaySamples : -1,
-                               wsDirMatchOverride);
+                               wsBassDelayOverride,
+                               wsDirMatchOverride,
+                               wsNearL_.data(),
+                               wsNearR_.data(),
+                               obrPeak);
 
         if (useCustom3OA) {
             const bool forceDir = (wsInfo.activeRoom == RoomProfile::Direct);
@@ -1366,6 +1385,24 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
             const float wsTrimG = std::pow(10.0f, effTrimDb / 20.0f);
             for (int s = 0; s < kRadarSectors; ++s) radar16[s] *= wsTrimG;
             trimDb += effTrimDb;
+        } else if (useAdjustableRoom && wsInfo.activeRoom != RoomProfile::Direct) {
+            // Workshop using first-principles two-stage 3OA CinemaHall / ConcertHall (already BS.1770-locked to OBR Ambient = 0.00 dB!)
+            adjustableRoom_.processDual3OA(shAmbPtrs_.data(), shDirPtrs_.data(), wsInfo.hasDirectSignal,
+                                           wetL_.data(), wetR_.data());
+            if (wsInfo.useBassBypass) {
+                constexpr float kSqrt2 = 1.41421356237309504880f;
+                constexpr float kBassSideScale = 0.70f;
+                const float gRoom = adjMetrics.frontalLowFreqGain;
+                const float gMid  = kSqrt2 * gRoom;
+                const float gSide = kSqrt2 * kBassSideScale * gRoom;
+                for (int i = 0; i < kBlockSize; ++i) {
+                    const float loL = loDelL_[i], loR = loDelR_[i];
+                    const float m = 0.5f * (loL + loR);
+                    const float s = 0.5f * (loL - loR);
+                    wetL_[i] += gMid * m + gSide * s;
+                    wetR_[i] += gMid * m - gSide * s;
+                }
+            }
         } else {
             if (wsInfo.activeRoom != lastWorkshopRoom_) {
                 obrPool_.clearProfileState(wsInfo.activeRoom);
@@ -1408,6 +1445,14 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
             const float wsTrimG = std::pow(10.0f, wsInfo.roomTrimDb / 20.0f);
             for (int s = 0; s < kRadarSectors; ++s) radar16[s] *= wsTrimG;
             trimDb += wsInfo.roomTrimDb;
+        }
+
+        // Workshop-only Near-Field Ear-Proximity Bus (strictly inactive unless script uses `near > 0`)
+        if (wsInfo.hasNearSignal) {
+            for (int i = 0; i < kBlockSize; ++i) {
+                wetL_[i] += wsNearL_[i];
+                wetR_[i] += wsNearR_[i];
+            }
         }
     } else if (useDiscretePinna) {
         // =========================================================================

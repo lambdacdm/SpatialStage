@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdint>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -124,6 +125,16 @@ struct HearingProfileConfig {
     std::wstring boundPhysicalId;
 };
 
+struct WorkshopPresetMemory {
+    std::string paramSig;                   // "<title>|<id0>,<id1>,..." schema guard
+    std::array<float, 8> params{};          // Remembered slider/toggle values
+    std::array<float, 12> orbAzOffsetDeg{}; // Remembered 3D radar orb azimuth offsets
+    std::array<float, 12> orbElOffsetDeg{}; // Remembered 3D radar orb elevation offsets
+    std::array<float, 12> orbGainMul{       // Remembered 3D radar orb gain multipliers
+        1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f
+    };
+};
+
 struct AppConfig {
     // Active scene per signal plane (Blue = 2.0 stereo upmix, Green = native 5.1/7.1)
     SceneSlot activeBlueScene = SceneSlot::Music;
@@ -157,13 +168,13 @@ struct AppConfig {
     std::vector<std::wstring> gameProfiles71;
 
     // Spatial Workshop preferences (active script/user presets live in workshop*.ssfx)
-    int workshopPresetIndex = 0;      // -1 = auto-saved draft, 0..7 = built-in, >=8 = user library
+    int workshopPresetIndex = 0;      // -1 = auto-saved draft, 0..N-1 = built-in, >=N = user library
     bool workshopShowCodeView = false;
-    bool workshopDevMode = false;     // Developer Audition Mode: shows all T01-T44 benchmark implementations
     std::string workshopUserPrompt;
     std::string workshopParamSig;     // "<title>|<id0>,<id1>,..." guard preventing cross-preset param poisoning!
     std::array<float, 8> workshopSavedParams{};
     bool workshopHasSavedParams = false;
+    std::map<std::string, WorkshopPresetMemory> workshopPresetMemory; // Per-preset slider + radar orb memory!
 
     // Headphone Optimization (AutoEq) preferences:
     // Architecturally stored per SceneSlot (5 scenes, shared across 2.0/7.1 planes).

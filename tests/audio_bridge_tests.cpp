@@ -1402,6 +1402,21 @@ static void testConfigStoreV14RoundTripAndCollisionGuard() {
     outCfg.params.pinnaProfileId = static_cast<int>(PinnaProfileId::SadieII);
     outCfg.params.pinnaDecayPct = 0.45f;
     outCfg.params.pinnaEarlyRefEnabled = true;
+    {
+        WorkshopPresetMemory m1{};
+        m1.paramSig = "颅内双箱巡航|speed,spread,elev,room";
+        m1.params[0] = 0.52f;
+        m1.params[1] = 120.0f;
+        m1.orbAzOffsetDeg[0] = -25.0f;
+        m1.orbElOffsetDeg[0] = +15.0f;
+        m1.orbGainMul[0] = 1.25f;
+        outCfg.workshopPresetMemory["builtin_8d_cruise"] = m1;
+
+        WorkshopPresetMemory m2{};
+        m2.paramSig = "教堂穹顶与无声密室|anechoic,dome,bright,stage";
+        m2.params[0] = 0.85f;
+        outCfg.workshopPresetMemory["builtin_dome_anechoic"] = m2;
+    }
     outCfg.hotkeyModifiers = 0x0001 | 0x0008;
     outCfg.hotkeyVk = 'V';
     ConfigStore::applySceneProfile(outCfg.params, outCfg.blueScenes[static_cast<size_t>(SceneSlot::Music)]);
@@ -1417,7 +1432,19 @@ static void testConfigStoreV14RoundTripAndCollisionGuard() {
     std::filesystem::remove(tmpPath, ec);
 
     const auto& mus = inCfg.blueScenes[static_cast<size_t>(SceneSlot::Music)];
-    CHECK(saved && loaded &&
+    const auto itWs1 = inCfg.workshopPresetMemory.find("builtin_8d_cruise");
+    const auto itWs2 = inCfg.workshopPresetMemory.find("builtin_dome_anechoic");
+    const bool wsMemOk = (itWs1 != inCfg.workshopPresetMemory.end()) &&
+                         (itWs2 != inCfg.workshopPresetMemory.end()) &&
+                         (itWs1->second.paramSig == "颅内双箱巡航|speed,spread,elev,room") &&
+                         (std::abs(itWs1->second.params[0] - 0.52f) < 0.005f) &&
+                         (std::abs(itWs1->second.params[1] - 120.0f) < 0.01f) &&
+                         (std::abs(itWs1->second.orbAzOffsetDeg[0] - (-25.0f)) < 0.05f) &&
+                         (std::abs(itWs1->second.orbElOffsetDeg[0] - 15.0f) < 0.05f) &&
+                         (std::abs(itWs1->second.orbGainMul[0] - 1.25f) < 0.01f) &&
+                         (itWs2->second.paramSig == "教堂穹顶与无声密室|anechoic,dome,bright,stage") &&
+                         (std::abs(itWs2->second.params[0] - 0.85f) < 0.005f);
+    CHECK(saved && loaded && wsMemOk &&
           mus.flavorEqEnabled && mus.flavorPresetId == EqPresetId::MusicVocalAcg &&
           mus.flavorPeqCount == 2 && std::abs(mus.flavorUserPreampDb + 1.5f) < 0.01f &&
           inCfg.userEqSlots[0].hasData && inCfg.userEqSlots[0].name == "深夜人声" &&

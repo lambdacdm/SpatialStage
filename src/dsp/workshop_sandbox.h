@@ -286,6 +286,8 @@ struct WorkshopVmSlot {
 
     // Default global flags captured during top-level script load
     RoomProfile defaultRoom = RoomProfile::Ambient;
+    VirtualRoom defaultVirtualRoom = VirtualRoom::ListeningRoom;
+    float defaultRoomDistanceM = 1.5f;
     bool hasDefaultRoom = false;
     bool defaultBassBypass = true;
     bool hasDefaultBassBypass = false;
@@ -312,6 +314,8 @@ bool parseWorkshopSourceName(std::string_view name, WorkshopSource& outSource) n
 
 // Parse room mode string (case-insensitive + common aliases).
 bool parseWorkshopRoomName(std::string_view name, RoomProfile& outRoom) noexcept;
+bool parseWorkshopRoomSpec(std::string_view name, RoomProfile& outRoom,
+                           VirtualRoom& outVirtualRoom, float& outDefaultDistM) noexcept;
 
 // Destroy any lua_State inside slot and hard-reset its FixedPoolAllocator.
 void destroyWorkshopSlotVm(WorkshopVmSlot& slot) noexcept;

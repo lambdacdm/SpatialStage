@@ -456,17 +456,23 @@ bool DolbyHSlider(const char* id, float width, float* v, float vMin, float vMax,
     const float h = std::round(28.0f * s);
     const ImVec2 p0 = ImGui::GetCursorScreenPos();
     ImGui::InvisibleButton("##hsl", ImVec2(width, h));
-    const bool active = ImGui::IsItemActive();
-    const bool hovered = ImGui::IsItemHovered();
+    const bool dis = IsDisabledStyle();
+    const bool active = !dis && ImGui::IsItemActive();
+    const bool hovered = !dis && ImGui::IsItemHovered();
     bool changed = false;
 
     const float padX = std::round(10.0f * s);
     const float leftX = p0.x + padX;
     const float rightX = p0.x + width - padX;
     const float trackW = std::max(1.0f, rightX - leftX);
+    const float clampedDef = std::clamp(defaultVal, vMin, vMax);
 
-    if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
-        if (std::abs(*v - defaultVal) > 1e-5f) { *v = defaultVal; changed = true; }
+    if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+        if (std::abs(*v - clampedDef) > 1e-5f) { *v = clampedDef; changed = true; }
+        if (active) ImGui::ClearActiveID();
+    } else if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+        if (std::abs(*v - clampedDef) > 1e-5f) { *v = clampedDef; changed = true; }
+        ImGui::ClearActiveID();
     } else if ((active && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 0.0f)) ||
                (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left))) {
         const float mx = ImGui::GetIO().MousePos.x;
@@ -477,7 +483,6 @@ bool DolbyHSlider(const char* id, float width, float* v, float vMin, float vMax,
     if (changed) ImGui::MarkItemEdited(ImGui::GetItemID());
 
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    const bool dis = IsDisabledStyle();
     const float cy = std::round(p0.y + h * 0.5f);
     const float norm = std::clamp((*v - vMin) / (vMax - vMin), 0.0f, 1.0f);
     const float knobX = leftX + norm * trackW;

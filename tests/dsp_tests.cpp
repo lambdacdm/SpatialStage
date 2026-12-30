@@ -2039,19 +2039,35 @@ end
 // Test 21: 8 Built-In Presets, 360 deg/s Rotation Smoothness, Diff Stereo & Markdown Paste
 // =============================================================================
 static void testWorkshopPresetsRotationAndPasteExtractor() {
-    std::printf("\n=== Test 21: 8 Built-In Presets, 360 deg/s Rotation, Diff Decorrelation & Markdown Paste ===\n");
+    std::printf("\n=== Test 21: 14 Built-In Presets, 360 deg/s Rotation, Diff Decorrelation & Markdown Paste ===\n");
     SpatialEngine eng;
     eng.prepare(48000);
 
-    // 1. All 8 built-in showcase presets compile cleanly & render finite non-silent audio
+    // 1. All 14 official built-in presets compile cleanly, render finite non-silent audio & pass copy hygiene
     const auto& builtins = getBuiltinWorkshopPresets();
-    CHECK(builtins.size() == 8, "Exactly 8 built-in showcase presets registered (got %zu)", builtins.size());
+    CHECK(builtins.size() == 14, "Exactly 14 built-in showcase presets registered (got %zu)", builtins.size());
     std::vector<float> inL(256), inR(256), outL(256), outR(256);
     int presetsOk = 0;
+    int copyClean = 0;
     for (size_t idx = 0; idx < builtins.size(); ++idx) {
-        auto cr = eng.compileAndPublishWorkshopScript(builtins[idx].code);
+        const auto& bp = builtins[idx];
+        auto hasForbidden = [](const std::string& s) {
+            return s.find("版）") != std::string::npos ||
+                   s.find("版)") != std::string::npos ||
+                   s.find("视频复刻") != std::string::npos ||
+                   s.find("羊毛") != std::string::npos ||
+                   s.find("BV1") != std::string::npos ||
+                   s.find("[T") != std::string::npos;
+        };
+        const bool textOk = !hasForbidden(bp.title) && !hasForbidden(bp.shortLabel) &&
+                            !hasForbidden(bp.desc) && !hasForbidden(bp.userPrompt) &&
+                            !bp.userPrompt.empty() && !hasForbidden(bp.code);
+        if (textOk) ++copyClean;
+        else std::printf("  [FAIL] Built-in preset %zu (%s) failed copy hygiene\n", idx, bp.title.c_str());
+
+        auto cr = eng.compileAndPublishWorkshopScript(bp.code);
         if (!cr.ok) {
-            std::printf("  [FAIL] Built-in preset %zu (%s) failed: %s\n", idx, builtins[idx].title.c_str(), cr.errorMsg.c_str());
+            std::printf("  [FAIL] Built-in preset %zu (%s) failed: %s\n", idx, bp.title.c_str(), cr.errorMsg.c_str());
             continue;
         }
         SpatialParams p{};
@@ -2076,7 +2092,8 @@ static void testWorkshopPresetsRotationAndPasteExtractor() {
         }
         if (finite && outE > 1e-3 && !eng.readWorkshopTelemetryUi().faulted) ++presetsOk;
     }
-    CHECK(presetsOk == 8, "All 8/8 built-in showcase presets compile and render cleanly (passed=%d)", presetsOk);
+    CHECK(presetsOk == 14, "All 14/14 built-in showcase presets compile and render cleanly (passed=%d)", presetsOk);
+    CHECK(copyClean == 14, "All 14/14 built-in showcase presets pass copy hygiene (clean=%d)", copyClean);
 
     // 2. 360 deg/s clockwise rotation smoothness & radar sector clockwise tracking + speed-drag phase continuity
     {
@@ -2781,53 +2798,7 @@ end
         CHECK(muteE < 1e-4, "Orb wheel gainMul=0.0 mutes source cleanly (muteE=%.3e)", muteE);
     }
 
-    // 9. All 55/55 Developer Audition Benchmark + Video/Elevation Lab Presets (T01-T55) compile, render non-silent finite audio & 0 faults!
-    {
-        const auto& devs = getDevBenchmarkWorkshopPresets();
-        CHECK(devs.size() == 55, "Developer Audition catalog contains all 55 presets T01-T55 (got %zu)", devs.size());
-        int devPassed = 0;
-        for (const auto& d : devs) {
-            auto cr = eng.compileAndPublishWorkshopScript(d.code);
-            if (!cr.ok) {
-                std::printf("  [FAIL] Dev preset %s (%s) compile error: %s\n", d.id, d.title, cr.errorMsg.c_str());
-                continue;
-            }
-            SpatialParams p{};
-            p.spatialEnabled = true;
-            p.workshopEnabled = true;
-            for (size_t k = 0; k < cr.params.size() && k < 8; ++k) p.workshopParams[k] = cr.params[k].defaultVal;
-            eng.publishParams(p);
-
-            double outE = 0.0;
-            bool finite = true;
-            for (int b = 0; b < 20; ++b) {
-                for (int i = 0; i < 256; ++i) {
-                    const float t = static_cast<float>(b * 256 + i) / 48000.0f;
-                    inL[i] = 0.25f * std::sin(2.0f * kPi * 65.0f * t)
-                           + 0.22f * std::sin(2.0f * kPi * 440.0f * t)
-                           + 0.14f * std::sin(2.0f * kPi * 4800.0f * t);
-                    inR[i] = 0.25f * std::sin(2.0f * kPi * 65.0f * t)
-                           + 0.22f * std::sin(2.0f * kPi * 660.0f * t)
-                           - 0.14f * std::sin(2.0f * kPi * 5600.0f * t);
-                }
-                eng.processStereoBlock(inL.data(), inR.data(), outL.data(), outR.data());
-                for (int i = 0; i < 256; ++i) {
-                    if (!std::isfinite(outL[i]) || !std::isfinite(outR[i])) finite = false;
-                    outE += double(outL[i]) * outL[i] + double(outR[i]) * outR[i];
-                }
-            }
-            const bool faulted = eng.readWorkshopTelemetryUi().faulted;
-            if (finite && outE > 1e-4 && !faulted) {
-                ++devPassed;
-            } else {
-                std::printf("  [FAIL] Dev preset %s (%s) runtime issue: finite=%d outE=%.3e faulted=%d\n",
-                            d.id, d.title, finite ? 1 : 0, outE, faulted ? 1 : 0);
-            }
-        }
-        CHECK(devPassed == 55, "All 55/55 Developer Audition presets (T01-T55) compile & render cleanly (passed=%d/55)", devPassed);
-    }
-
-    // 10. Full 360-deg click-free rotation regression on 颅内双箱巡航 (now default flagship builtins[0], 120 deg!)
+    // 10. Full 360-deg click-free rotation regression on 颅内双箱巡航 (default flagship builtins[0])
     //     Regression for allLeft/allRight auto-bassBypass hard-switching pops every ~1.5s!
     {
         const auto& builtins = getBuiltinWorkshopPresets();
@@ -2954,18 +2925,18 @@ end
               g_rtAllocCount, playAE, telA.inputChannels);
     }
 
-    // 13. Native 7.1 & 5.1 Play-B (T44): 0 ms STFT latency, limited=false for 8ch@1.0, true 5.1 ch4->SL mapping!
-    auto findDevPreset = [](const char* id) -> const WorkshopDevPromptEntry* {
-        for (const auto& d : getDevBenchmarkWorkshopPresets()) {
-            if (std::strcmp(d.id, id) == 0) return &d;
+    // 13. Native 7.1 & 5.1 Play-B (builtin_71_cinema_rot): 0 ms STFT latency, limited=false for 8ch@1.0, true 5.1 ch4->SL mapping!
+    auto findBuiltinPreset = [](const char* id) -> const WorkshopPresetEntry* {
+        for (const auto& bp : getBuiltinWorkshopPresets()) {
+            if (bp.id == id) return &bp;
         }
         return nullptr;
     };
     {
-        const auto* t44 = findDevPreset("T44");
-        CHECK(t44 != nullptr, "Play-B T44 found in dev catalog");
-        auto cr = eng.compileAndPublishWorkshopScript(t44 ? t44->code : ""); // T44: 7.1 原生全景旋转影院
-        CHECK(cr.ok, "Play-B T44 7.1 discrete script compiles");
+        const auto* t44 = findBuiltinPreset("builtin_71_cinema_rot");
+        CHECK(t44 != nullptr, "Play-B builtin_71_cinema_rot found in official catalog");
+        auto cr = eng.compileAndPublishWorkshopScript(t44 ? t44->code : "");
+        CHECK(cr.ok, "Play-B builtin_71_cinema_rot 7.1 discrete script compiles");
 
         SpatialParams p{};
         p.spatialEnabled = true;
@@ -3027,9 +2998,9 @@ end
 
     // 14. Home Theater 7.1 + Native 7.1 + Workshop Play-B: physical subwoofer outCh[3] active & Win+Alt+V Bypass preserves ch2/ch4!
     {
-        const auto* t44 = findDevPreset("T44");
-        auto cr = eng.compileAndPublishWorkshopScript(t44 ? t44->code : ""); // T44
-        CHECK(cr.ok, "Play-B T44 compiles for HomeTheater 7.1 test");
+        const auto* t44 = findBuiltinPreset("builtin_71_cinema_rot");
+        auto cr = eng.compileAndPublishWorkshopScript(t44 ? t44->code : "");
+        CHECK(cr.ok, "Play-B builtin_71_cinema_rot compiles for HomeTheater 7.1 test");
 
         SpatialParams p{};
         p.spatialEnabled = true;
@@ -3127,186 +3098,123 @@ end
         std::filesystem::remove(tmpIni, ec);
     }
 
-    // 16. Video-Inspired Acoustic Lab Presets (T45 Material/Occlusion, T46 Focused Head-Shadow 8D, T47 Smooth Doppler)
+    // 16. Official Flagship Acoustic Physics Regressions (Cathedral Dome ConcertHall 10m, Doppler Surge, 3D Spiral, Near-Field ASMR, Beat Compass)
     {
-        // 16a. T45: Wool (material=0) vs Amethyst (material=3) reverb/HF buildup + Occlusion (occlude=1) HF darkening & 0ms STFT!
-        const auto* t45 = findDevPreset("T45");
-        CHECK(t45 != nullptr, "T45 Acoustic Material Sandbox present");
-        auto cr45 = eng.compileAndPublishWorkshopScript(t45 ? t45->code : "");
-        CHECK(cr45.ok, "T45 compiles cleanly");
+        // 16a. Cathedral Dome <-> Silent Chamber (builtin_dome_anechoic): ConcertHall @ 10m, zero-STFT, 0 RT allocs & dome >> chamber tail!
+        {
+            const auto* dpDome = findBuiltinPreset("builtin_dome_anechoic");
+            CHECK(dpDome != nullptr, "builtin_dome_anechoic found in official catalog");
+            auto crDome = eng.compileAndPublishWorkshopScript(dpDome ? dpDome->code : "");
+            CHECK(crDome.ok && !crDome.usesStftStems &&
+                  crDome.virtualRoom == VirtualRoom::ConcertHall &&
+                  std::abs(crDome.roomDistanceM - 10.0f) < 0.05f,
+                  "Cathedral Dome compiles zero-STFT with ConcertHall @ 10.0m (ok=%d, vr=%d, dist=%.1f)",
+                  crDome.ok ? 1 : 0, static_cast<int>(crDome.virtualRoom), crDome.roomDistanceM);
 
-        auto runT45BandEnergy = [&](float sizeM, float material, float occlude, double& outLowE, double& outHighE, bool& outLimited) {
-            SpatialParams p{};
-            p.spatialEnabled = true;
-            p.workshopEnabled = true;
-            p.workshopParams[0] = sizeM;
-            p.workshopParams[1] = material;
-            p.workshopParams[2] = occlude;
-            p.workshopParams[3] = 1.0f;
-            eng.reset();
-            eng.publishParams(p);
-
-            // Feed short 60ms broadband burst (120Hz + 5500Hz) followed by 200ms silence to measure direct + room tail!
-            outLowE = 0.0;
-            outHighE = 0.0;
-            outLimited = false;
-            float lpStateL = 0.0f, lpStateR = 0.0f;
-            const float lpAlpha = 0.08f; // ~600Hz 1-pole split to separate low vs high energy cleanly
-            g_rtAllocCount = 0;
-            g_forbidRtAlloc = true;
-            for (int b = 0; b < 50; ++b) {
-                const bool burst = (b < 12);
-                for (int i = 0; i < 256; ++i) {
-                    const float t = static_cast<float>(b * 256 + i) / 48000.0f;
-                    const float s = burst
-                        ? (0.28f * std::sin(2.0f * kPi * 120.0f * t) + 0.24f * std::sin(2.0f * kPi * 5500.0f * t))
-                        : 0.0f;
-                    inL[i] = s;
-                    inR[i] = s;
-                }
-                eng.processStereoBlock(inL.data(), inR.data(), outL.data(), outR.data());
-                if (b >= 14) { // Tail region (after direct burst stops!) -> pure reflections & room decay
+            auto measureDomeTail = [&](float anechoicVal, bool& outFinite, int& outAllocs) -> double {
+                SpatialParams pD{};
+                pD.spatialEnabled = true;
+                pD.workshopEnabled = true;
+                for (size_t k = 0; k < crDome.params.size() && k < 8; ++k) pD.workshopParams[k] = crDome.params[k].defaultVal;
+                pD.workshopParams[0] = anechoicVal;
+                eng.reset();
+                eng.publishParams(pD);
+                eng.waitForAdjustableRoomIdle();
+                double tailE = 0.0;
+                outFinite = true;
+                g_rtAllocCount = 0;
+                g_forbidRtAlloc = true;
+                for (int b = 0; b < 90; ++b) {
+                    const bool burst = (b < 14);
                     for (int i = 0; i < 256; ++i) {
-                        lpStateL += lpAlpha * (outL[i] - lpStateL);
-                        lpStateR += lpAlpha * (outR[i] - lpStateR);
-                        const float hiL = outL[i] - lpStateL;
-                        const float hiR = outR[i] - lpStateR;
-                        outLowE  += double(lpStateL) * lpStateL + double(lpStateR) * lpStateR;
-                        outHighE += double(hiL) * hiL + double(hiR) * hiR;
+                        const float t = static_cast<float>(b * 256 + i) / 48000.0f;
+                        const float s = burst ? (0.26f * std::sin(2.0f * kPi * 440.0f * t) + 0.18f * std::sin(2.0f * kPi * 3200.0f * t)) : 0.0f;
+                        inL[i] = inR[i] = s;
+                    }
+                    eng.processStereoBlock(inL.data(), inR.data(), outL.data(), outR.data());
+                    for (int i = 0; i < 256; ++i) {
+                        if (!std::isfinite(outL[i]) || !std::isfinite(outR[i])) outFinite = false;
+                        if (b >= 22) tailE += double(outL[i]) * outL[i] + double(outR[i]) * outR[i];
                     }
                 }
-                if (eng.readWorkshopTelemetryUi().limited) outLimited = true;
+                g_forbidRtAlloc = false;
+                outAllocs = g_rtAllocCount;
+                return tailE;
+            };
+            bool finDome = true, finDry = true;
+            int allocDome = 0, allocDry = 0;
+            const double tailDome = measureDomeTail(0.0f, finDome, allocDome);
+            const double tailDry  = measureDomeTail(1.0f, finDry,  allocDry);
+            const double contrastDb = 10.0 * std::log10((tailDome + 1e-12) / (tailDry + 1e-12));
+            CHECK(finDome && finDry && allocDome == 0 && allocDry == 0 && contrastDb > 12.0 && !eng.readWorkshopTelemetryUi().faulted,
+                  "Cathedral Dome vs Silent Chamber tail contrast = %+.1f dB (>+12 dB), rtAllocs=%d/%d",
+                  contrastDb, allocDome, allocDry);
+        }
+
+        // 16b. Doppler Near-Far Surge (builtin_doppler_flyby): full cycle click-free, genuine depth span & 0 RT allocs!
+        {
+            const auto* dpDop = findBuiltinPreset("builtin_doppler_flyby");
+            auto crDop = eng.compileAndPublishWorkshopScript(dpDop ? dpDop->code : "");
+            CHECK(crDop.ok && !crDop.usesStftStems, "builtin_doppler_flyby compiles zero-STFT");
+            SpatialParams pDop{};
+            pDop.spatialEnabled = true;
+            pDop.workshopEnabled = true;
+            for (size_t k = 0; k < crDop.params.size() && k < 8; ++k) pDop.workshopParams[k] = crDop.params[k].defaultVal;
+            eng.reset();
+            eng.publishParams(pDop);
+
+            float prevL = 0.0f, prevR = 0.0f, maxJump = 0.0f;
+            float minR = 2.0f, maxR = 0.0f;
+            bool fin = true;
+            double eDop = 0.0;
+            g_rtAllocCount = 0;
+            g_forbidRtAlloc = true;
+            for (int b = 0; b < 760; ++b) {
+                for (int i = 0; i < 256; ++i) {
+                    const float t = static_cast<float>(b * 256 + i) / 48000.0f;
+                    inL[i] = inR[i] = 0.24f * std::sin(2.0f * kPi * 440.0f * t);
+                }
+                eng.processStereoBlock(inL.data(), inR.data(), outL.data(), outR.data());
+                for (int i = 0; i < 256; ++i) {
+                    if (!std::isfinite(outL[i]) || !std::isfinite(outR[i])) fin = false;
+                    if (b >= 25) {
+                        maxJump = std::max(maxJump, std::max(std::abs(outL[i] - prevL), std::abs(outR[i] - prevR)));
+                        eDop += double(outL[i]) * outL[i] + double(outR[i]) * outR[i];
+                    }
+                    prevL = outL[i]; prevR = outR[i];
+                }
+                if (b >= 25) {
+                    const auto tel = eng.readWorkshopTelemetryUi();
+                    if (tel.objectCount > 0) {
+                        minR = std::min(minR, tel.objects[0].visRadius);
+                        maxR = std::max(maxR, tel.objects[0].visRadius);
+                    }
+                }
             }
             g_forbidRtAlloc = false;
-        };
-
-        double woolLo = 0, woolHi = 0, ameLo = 0, ameHi = 0, occLo = 0, occHi = 0;
-        bool limWool = false, limAme = false, limOcc = false;
-        runT45BandEnergy(14.0f, 0.0f, 0.0f, woolLo, woolHi, limWool);
-        const int allocsT45a = g_rtAllocCount;
-        runT45BandEnergy(14.0f, 3.0f, 0.0f, ameLo, ameHi, limAme);
-        const int allocsT45b = g_rtAllocCount;
-        runT45BandEnergy(14.0f, 2.0f, 1.0f, occLo, occHi, limOcc);
-        const double ameOverWoolHiDb = 10.0 * std::log10((ameHi + 1e-12) / (woolHi + 1e-12));
-        const int wsLat45 = eng.workshopEngine().currentLatencySamples(false);
-        CHECK(allocsT45a == 0 && allocsT45b == 0 && wsLat45 == 0 && !limWool && !limAme && ameOverWoolHiDb > 6.0 && occLo > 1e-4,
-              "T45 Wool->Amethyst HF reflection tail lift = %+.1f dB (>+6 dB), wsLat=%d, limited=%d/%d, rtAllocs=%d/%d",
-              ameOverWoolHiDb, wsLat45, limWool ? 1 : 0, limAme ? 1 : 0, allocsT45a, allocsT45b);
-
-        // 16b. T46: Focused Head-Shadow 8D -> center-locked <80Hz sub-bass + strong lateral >3kHz ILD (> 6 dB)!
-        const auto* t46 = findDevPreset("T46");
-        auto cr46 = eng.compileAndPublishWorkshopScript(t46 ? t46->code : "");
-        CHECK(cr46.ok, "T46 Focused Head-Shadow 8D compiles");
-        SpatialParams p46{};
-        p46.spatialEnabled = true;
-        p46.workshopEnabled = true;
-        p46.workshopParams[0] = 0.25f; // 4s/rev so block 188 hits +/-90 deg cleanly
-        p46.workshopParams[1] = 36.0f;
-        p46.workshopParams[2] = 0.0f;
-        p46.workshopParams[3] = 0.75f;
-        eng.reset();
-        eng.publishParams(p46);
-
-        double maxHfIldDb = 0.0;
-        double maxSubIldDb = 0.0;
-        bool t46Finite = true;
-        g_rtAllocCount = 0;
-        g_forbidRtAlloc = true;
-        // Accumulate 55 Hz over 4-block (21.3 ms > 1 full cycle) windows to avoid 0.29-cycle DFT leakage!
-        double reSubL = 0, imSubL = 0, reSubR = 0, imSubR = 0;
-        double reHfL = 0, imHfL = 0, reHfR = 0, imHfR = 0;
-        int winBlocks = 0;
-        for (int b = 0; b < 220; ++b) {
-            for (int i = 0; i < 256; ++i) {
-                const float t = static_cast<float>(b * 256 + i) / 48000.0f;
-                const float s = 0.28f * std::sin(2.0f * kPi * 55.0f * t) + 0.24f * std::sin(2.0f * kPi * 4200.0f * t);
-                inL[i] = inR[i] = s;
-            }
-            eng.processStereoBlock(inL.data(), inR.data(), outL.data(), outR.data());
-            if (b >= 30) {
-                for (int i = 0; i < 256; ++i) {
-                    if (!std::isfinite(outL[i]) || !std::isfinite(outR[i])) t46Finite = false;
-                    const float t = static_cast<float>(b * 256 + i) / 48000.0f;
-                    const double cs = std::cos(2.0 * kPi * 55.0 * t), sn = std::sin(2.0 * kPi * 55.0 * t);
-                    const double ch = std::cos(2.0 * kPi * 4200.0 * t), sh = std::sin(2.0 * kPi * 4200.0 * t);
-                    reSubL += outL[i] * cs; imSubL += outL[i] * sn;
-                    reSubR += outR[i] * cs; imSubR += outR[i] * sn;
-                    reHfL  += outL[i] * ch; imHfL  += outL[i] * sh;
-                    reHfR  += outR[i] * ch; imHfR  += outR[i] * sh;
-                }
-                if (++winBlocks == 4) {
-                    const double pSubL = reSubL * reSubL + imSubL * imSubL + 1e-12;
-                    const double pSubR = reSubR * reSubR + imSubR * imSubR + 1e-12;
-                    const double pHfL  = reHfL  * reHfL  + imHfL  * imHfL  + 1e-12;
-                    const double pHfR  = reHfR  * reHfR  + imHfR  * imHfR  + 1e-12;
-                    maxSubIldDb = std::max(maxSubIldDb, std::abs(10.0 * std::log10(pSubL / pSubR)));
-                    maxHfIldDb  = std::max(maxHfIldDb,  std::abs(10.0 * std::log10(pHfL  / pHfR)));
-                    reSubL = imSubL = reSubR = imSubR = 0.0;
-                    reHfL = imHfL = reHfR = imHfR = 0.0;
-                    winBlocks = 0;
-                }
-            }
+            CHECK(g_rtAllocCount == 0 && fin && eDop > 10.0 && maxJump < 0.09f && (maxR - minR) > 0.50f && !eng.readWorkshopTelemetryUi().faulted,
+                  "Doppler Surge 4.0s full cycle click-free: maxJump=%.4f (<0.09), rSpan=%.2f, E=%.1f, rtAllocs=%d",
+                  maxJump, maxR - minR, eDop, g_rtAllocCount);
         }
-        g_forbidRtAlloc = false;
-        CHECK(g_rtAllocCount == 0 && t46Finite && maxSubIldDb < 2.2 && maxHfIldDb > 9.0,
-              "T46 Focused 8D: maxSubILD=%.2f dB (<2.2), maxHfILD=%.2f dB (>9.0), rtAllocs=%d",
-              maxSubIldDb, maxHfIldDb, g_rtAllocCount);
 
-        // 16c. T47: Continuous Doppler Flyby -> zero clicks & zero RT allocs across a full 7.2s pass-by orbit!
-        const auto* t47 = findDevPreset("T47");
-        auto cr47 = eng.compileAndPublishWorkshopScript(t47 ? t47->code : "");
-        CHECK(cr47.ok, "T47 Physical Doppler Flyby compiles");
-        SpatialParams p47{};
-        p47.spatialEnabled = true;
-        p47.workshopEnabled = true;
-        for (size_t k = 0; k < cr47.params.size() && k < 8; ++k) p47.workshopParams[k] = cr47.params[k].defaultVal;
-        eng.reset();
-        eng.publishParams(p47);
-
-        float prevL = 0.0f, prevR = 0.0f, maxJump47 = 0.0f;
-        bool t47Finite = true;
-        double e47 = 0.0;
-        g_rtAllocCount = 0;
-        g_forbidRtAlloc = true;
-        for (int b = 0; b < 1380; ++b) { // 7.36s = full closed flyby orbit
-            for (int i = 0; i < 256; ++i) {
-                const float t = static_cast<float>(b * 256 + i) / 48000.0f;
-                const float s = 0.26f * std::sin(2.0f * kPi * 440.0f * t);
-                inL[i] = inR[i] = s;
-            }
-            eng.processStereoBlock(inL.data(), inR.data(), outL.data(), outR.data());
-            for (int i = 0; i < 256; ++i) {
-                if (!std::isfinite(outL[i]) || !std::isfinite(outR[i])) t47Finite = false;
-                if (b >= 25) {
-                    maxJump47 = std::max(maxJump47, std::max(std::abs(outL[i] - prevL), std::abs(outR[i] - prevR)));
-                    e47 += double(outL[i]) * outL[i] + double(outR[i]) * outR[i];
-                }
-                prevL = outL[i];
-                prevR = outR[i];
-            }
-        }
-        g_forbidRtAlloc = false;
-        CHECK(g_rtAllocCount == 0 && t47Finite && e47 > 10.0 && maxJump47 < 0.09f && !eng.readWorkshopTelemetryUi().faulted,
-              "T47 Doppler 7.4s full orbit click-free: maxJump=%.4f (<0.09), E=%.1f, rtAllocs=%d",
-              maxJump47, e47, g_rtAllocCount);
-
-        // 16d. T50 (Vertical Ferris Wheel) & T53 (Vertical Freefall Doppler): zero clicks & zero RT allocs!
-        for (const char* elevId : { "T50", "T53" }) {
-            const auto* dp = findDevPreset(elevId);
-            auto crE = eng.compileAndPublishWorkshopScript(dp ? dp->code : "");
-            CHECK(crE.ok, "%s Elevation Lab preset compiles", elevId);
-            SpatialParams pE{};
-            pE.spatialEnabled = true;
-            pE.workshopEnabled = true;
-            for (size_t k = 0; k < crE.params.size() && k < 8; ++k) pE.workshopParams[k] = crE.params[k].defaultVal;
+        // 16c. 3D Spherical Spiral Elevation (builtin_3d_spiral): full cycle click-free & 0 RT allocs!
+        {
+            const auto* dpSp = findBuiltinPreset("builtin_3d_spiral");
+            auto crSp = eng.compileAndPublishWorkshopScript(dpSp ? dpSp->code : "");
+            CHECK(crSp.ok && !crSp.usesStftStems, "builtin_3d_spiral compiles zero-STFT");
+            SpatialParams pSp{};
+            pSp.spatialEnabled = true;
+            pSp.workshopEnabled = true;
+            for (size_t k = 0; k < crSp.params.size() && k < 8; ++k) pSp.workshopParams[k] = crSp.params[k].defaultVal;
             eng.reset();
-            eng.publishParams(pE);
+            eng.publishParams(pSp);
+
             float pL = 0.0f, pR = 0.0f, mj = 0.0f;
             bool fin = true;
             double eSum = 0.0;
             g_rtAllocCount = 0;
             g_forbidRtAlloc = true;
-            for (int b = 0; b < 760; ++b) { // ~4.05s full vertical cycle
+            for (int b = 0; b < 760; ++b) {
                 for (int i = 0; i < 256; ++i) {
                     const float t = static_cast<float>(b * 256 + i) / 48000.0f;
                     inL[i] = inR[i] = 0.26f * std::sin(2.0f * kPi * 440.0f * t);
@@ -3323,8 +3231,165 @@ end
             }
             g_forbidRtAlloc = false;
             CHECK(g_rtAllocCount == 0 && fin && eSum > 10.0 && mj < 0.09f && !eng.readWorkshopTelemetryUi().faulted,
-                  "%s 4.0s full vertical cycle click-free: maxJump=%.4f (<0.09), E=%.1f, rtAllocs=%d",
-                  elevId, mj, eSum, g_rtAllocCount);
+                  "3D Spherical Spiral 4.0s full cycle click-free: maxJump=%.4f (<0.09), E=%.1f, rtAllocs=%d",
+                  mj, eSum, g_rtAllocCount);
+        }
+
+        // 16d. Near-Field 1.5cm ASMR (builtin_asmr_whisper) & Zero-STFT 2.0 Clarity (builtin_71_cinema_rot)
+        {
+            const auto* dp11 = findBuiltinPreset("builtin_asmr_whisper");
+            auto cr11 = eng.compileAndPublishWorkshopScript(dp11 ? dp11->code : "");
+            CHECK(cr11.ok && !cr11.usesStftStems, "ASMR Whisper compiles zero-STFT (ok=%d, stft=%d)", cr11.ok ? 1 : 0, cr11.usesStftStems ? 1 : 0);
+            SpatialParams p11{};
+            p11.spatialEnabled = true;
+            p11.workshopEnabled = true;
+            for (size_t k = 0; k < cr11.params.size() && k < 8; ++k) p11.workshopParams[k] = cr11.params[k].defaultVal;
+            eng.reset();
+            eng.publishParams(p11);
+            double eL = 0.0, eR = 0.0;
+            float pL = 0.0f, pR = 0.0f, mj = 0.0f;
+            bool fin = true;
+            g_rtAllocCount = 0;
+            g_forbidRtAlloc = true;
+            for (int b = 0; b < 90; ++b) {
+                for (int i = 0; i < 256; ++i) {
+                    const float t = static_cast<float>(b * 256 + i) / 48000.0f;
+                    const float s = 0.22f * std::sin(2.0f * kPi * 360.0f * t)
+                                  + 0.14f * std::sin(2.0f * kPi * 1200.0f * t);
+                    inL[i] = inR[i] = s;
+                }
+                eng.processStereoBlock(inL.data(), inR.data(), outL.data(), outR.data());
+                for (int i = 0; i < 256; ++i) {
+                    if (!std::isfinite(outL[i]) || !std::isfinite(outR[i])) fin = false;
+                    if (b >= 30) {
+                        mj = std::max(mj, std::max(std::abs(outL[i] - pL), std::abs(outR[i] - pR)));
+                        eL += double(outL[i]) * outL[i];
+                        eR += double(outR[i]) * outR[i];
+                    }
+                    pL = outL[i]; pR = outR[i];
+                }
+            }
+            g_forbidRtAlloc = false;
+            const double ild11 = 10.0 * std::log10((eL + 1e-18) / (eR + 1e-18));
+            const auto tel11 = eng.readWorkshopTelemetryUi();
+            CHECK(g_rtAllocCount == 0 && fin && ild11 > 12.5 && mj < 0.09f && tel11.objectCount > 0 && tel11.objects[0].visRadius < 0.35f,
+                  "Near-Field ASMR 1.5cm: ILD=%+.2f dB (>12.5), maxJump=%.4f, visR=%.2f (<0.35), rtAllocs=%d",
+                  ild11, mj, tel11.objectCount > 0 ? tel11.objects[0].visRadius : 1.0f, g_rtAllocCount);
+
+            const auto* dp44 = findBuiltinPreset("builtin_71_cinema_rot");
+            auto cr44 = eng.compileAndPublishWorkshopScript(dp44 ? dp44->code : "");
+            CHECK(cr44.ok && !cr44.usesStftStems, "Panoramic Cinema compiles with 0-STFT 2.0 clarity (ok=%d, stft=%d)",
+                  cr44.ok ? 1 : 0, cr44.usesStftStems ? 1 : 0);
+        }
+
+        // 16e. Beat-Locked 1/8-Circle 8-Direction Compass (builtin_beat_compass):
+        //      verifies 0-STFT, 0 RT allocs, true 120-BPM Kick(1/3)+Snare(2/4)+8th-HiHat lock,
+        //      clean 45-deg clockwise octant stepping (8 beats = full 360-deg orbit), & click-free glide!
+        {
+            const auto* dpB = findBuiltinPreset("builtin_beat_compass");
+            auto crB = eng.compileAndPublishWorkshopScript(dpB ? dpB->code : "");
+            CHECK(crB.ok && !crB.usesStftStems, "Beat 8-Direction Compass compiles zero-STFT (ok=%d, stft=%d)",
+                  crB.ok ? 1 : 0, crB.usesStftStems ? 1 : 0);
+            SpatialParams pB{};
+            pB.spatialEnabled = true;
+            pB.workshopEnabled = true;
+            for (size_t k = 0; k < crB.params.size() && k < 8; ++k) pB.workshopParams[k] = crB.params[k].defaultVal;
+            eng.reset();
+            eng.publishParams(pB);
+
+            std::mt19937 rngB(42);
+            std::uniform_real_distribution<float> nDist(-1.0f, 1.0f);
+            float pL = 0.0f, pR = 0.0f, mj = 0.0f;
+            bool fin = true;
+            double eSum = 0.0;
+            int octantSteps = 0;
+            int lastOct = -1;
+            double kickAge = 9.0, snareAge = 9.0, hatAge = 9.0;
+            int prevBeatIdx = -1;
+            const double dtS = 1.0 / 48000.0;
+
+            g_rtAllocCount = 0;
+            g_forbidRtAlloc = true;
+            for (int b = 0; b < 1125; ++b) {
+                for (int i = 0; i < 256; ++i) {
+                    const double t = double(b * 256 + i) * dtS;
+                    const double beatPos = t * 2.0;
+                    const int bIdx = static_cast<int>(std::floor(beatPos));
+                    const double bFrac = beatPos - double(bIdx);
+                    if (bIdx != prevBeatIdx) {
+                        prevBeatIdx = bIdx;
+                        if ((bIdx % 2) == 0) kickAge = 0.0; else snareAge = 0.0;
+                        hatAge = 0.0;
+                    }
+                    if (std::abs(bFrac - 0.5) < 2.0 * dtS * 0.6) hatAge = 0.0;
+
+                    const float kick  = (kickAge < 0.14) ? float(0.42 * std::exp(-kickAge * 26.0) * std::sin(2.0 * kPi * (52.0 + 105.0 * std::exp(-kickAge * 48.0)) * kickAge)) : 0.0f;
+                    const float snare = (snareAge < 0.14) ? float(0.22 * std::exp(-snareAge * 32.0) * std::sin(2.0 * kPi * 210.0 * snareAge) + 0.30 * std::exp(-snareAge * 38.0) * nDist(rngB)) : 0.0f;
+                    const float hat   = (hatAge < 0.04) ? float(0.10 * std::exp(-hatAge * 95.0) * nDist(rngB)) : 0.0f;
+                    const float pad   = float(0.10 * std::sin(2.0 * kPi * 330.0 * t) + 0.07 * std::sin(2.0 * kPi * 660.0 * t));
+                    inL[i] = kick + snare + hat + pad;
+                    inR[i] = kick + snare + hat + 0.85f * pad;
+                    kickAge += dtS; snareAge += dtS; hatAge += dtS;
+                }
+                eng.processStereoBlock(inL.data(), inR.data(), outL.data(), outR.data());
+                for (int i = 0; i < 256; ++i) {
+                    if (!std::isfinite(outL[i]) || !std::isfinite(outR[i])) fin = false;
+                    if (b >= 30) {
+                        eSum += double(outL[i]) * outL[i] + double(outR[i]) * outR[i];
+                    }
+                }
+                if (b >= 450) {
+                    const auto tel = eng.readWorkshopTelemetryUi();
+                    if (tel.objectCount >= 2) {
+                        const float dAz = std::remainder(tel.objects[0].azDeg - tel.objects[1].azDeg, 360.0f);
+                        const float midAz = std::remainder(tel.objects[1].azDeg + 0.5f * dAz, 360.0f);
+                        const int oct = (static_cast<int>(std::lround(-midAz / 45.0f)) % 8 + 8) % 8;
+                        if (lastOct >= 0 && oct == (lastOct + 1) % 8) ++octantSteps;
+                        lastOct = oct;
+                    }
+                }
+            }
+            g_forbidRtAlloc = false;
+            const float lockedBpm = eng.workshopEngine().debugBeatBpm();
+            CHECK(g_rtAllocCount == 0 && fin && eSum > 5.0 &&
+                  std::abs(lockedBpm - 120.0f) < 2.5f &&
+                  octantSteps >= 6 && octantSteps <= 8 &&
+                  !eng.readWorkshopTelemetryUi().faulted,
+                  "Beat Compass 120-BPM 1/8-circle octant step: bpm=%.1f (~120), cwSteps=%d (6..8), rtAllocs=%d",
+                  lockedBpm, octantSteps, g_rtAllocCount);
+
+            eng.reset();
+            eng.publishParams(pB);
+            pL = pR = mj = 0.0f;
+            int tonalSteps = 0, tonalLastOct = -1;
+            for (int b = 0; b < 900; ++b) {
+                for (int i = 0; i < 256; ++i) {
+                    const double t = double(b * 256 + i) * dtS;
+                    const double bt = std::fmod(t, 0.50);
+                    const float kick = (bt < 0.10) ? float(0.35 * std::exp(-bt * 30.0) * std::sin(2.0 * kPi * (55.0 + 95.0 * std::exp(-bt * 45.0)) * bt)) : 0.0f;
+                    const float pad  = float(0.14 * std::sin(2.0 * kPi * 330.0 * t) + 0.08 * std::sin(2.0 * kPi * 660.0 * t));
+                    inL[i] = kick + pad;
+                    inR[i] = kick + 0.85f * pad;
+                }
+                eng.processStereoBlock(inL.data(), inR.data(), outL.data(), outR.data());
+                for (int i = 0; i < 256; ++i) {
+                    if (b >= 30) mj = std::max(mj, std::max(std::abs(outL[i] - pL), std::abs(outR[i] - pR)));
+                    pL = outL[i]; pR = outR[i];
+                }
+                if (b >= 300) {
+                    const auto tel = eng.readWorkshopTelemetryUi();
+                    if (tel.objectCount >= 2) {
+                        const float dAz = std::remainder(tel.objects[0].azDeg - tel.objects[1].azDeg, 360.0f);
+                        const float midAz = std::remainder(tel.objects[1].azDeg + 0.5f * dAz, 360.0f);
+                        const int oct = (static_cast<int>(std::lround(-midAz / 45.0f)) % 8 + 8) % 8;
+                        if (tonalLastOct >= 0 && oct == (tonalLastOct + 1) % 8) ++tonalSteps;
+                        tonalLastOct = oct;
+                    }
+                }
+            }
+            CHECK(tonalSteps >= 4 && mj < 0.06f,
+                  "Beat Compass click-free 45-deg step glide on tonal kick+pad: cwSteps=%d (>=4), maxJump=%.4f (<0.06)",
+                  tonalSteps, mj);
         }
     }
 }

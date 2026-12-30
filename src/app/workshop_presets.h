@@ -16,18 +16,10 @@ struct WorkshopPresetEntry {
     std::string author;
     std::string category;
     std::string desc;
+    std::string userPrompt; // Natural-language prompt synced to Step 1 box on selection
     std::string code;
     bool isBuiltIn = true;
     std::wstring filePath; // Non-empty for user-saved .ssfx presets
-};
-
-struct WorkshopDevPromptEntry {
-    const char* id;
-    const char* group;
-    const char* title;
-    const char* userPrompt;
-    const char* code;
-    bool isBoundaryApprox = false;
 };
 
 struct WorkshopInspirationChip {
@@ -35,11 +27,8 @@ struct WorkshopInspirationChip {
     const char* promptText;
 };
 
-// Returns the 8 curated built-in factory showcase presets (3-4 clean params each, dt phase-integrated).
+// Returns the 14 curated built-in factory showcase presets (6 featured highlights + 8 more).
 const std::vector<WorkshopPresetEntry>& getBuiltinWorkshopPresets();
-
-// Returns all 30 user-prompt benchmark implementations (T01-T30) for Developer Audition Mode.
-const std::vector<WorkshopDevPromptEntry>& getDevBenchmarkWorkshopPresets();
 
 // Returns 6 inspiration prompt examples (kept for API compatibility / tooling).
 const std::array<WorkshopInspirationChip, 6>& getWorkshopInspirationChips();

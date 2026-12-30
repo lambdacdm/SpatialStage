@@ -250,14 +250,16 @@ private:
     void initWorkshopUi();
     void refreshUserWorkshopPresets();
     void loadWorkshopPresetByIndex(int idx, bool autoEnable);
-    void loadWorkshopDevPresetByIndex(int devIdx, bool autoEnable);
     bool applyWorkshopScriptText(std::string_view raw, bool autoEnable, bool saveAsDraft,
-                                 bool preserveParamValues, bool persistSavedParams = true);
+                                 bool preserveParamValues, bool persistSavedParams = true,
+                                 const std::string& memoryKey = "");
     bool openWorkshopSsfxFileDialog();
     bool saveWorkshopSsfxFileDialog();
     void resetWorkshopOrbOffsets() noexcept;
     bool isWorkshopModifiedFromDefault() const noexcept;
     std::string activeWorkshopTitle() const;
+    std::string activeWorkshopMemoryKey() const;
+    void saveCurrentWorkshopMemory();
 
     HWND hwnd_ = nullptr;
     HINSTANCE hInst_ = nullptr;

@@ -51,6 +51,45 @@ std::string SpatialStageApp::activeWorkshopTitle() const {
     return wsUi_.activeTitle.empty() ? "自定义空间音效" : wsUi_.activeTitle;
 }
 
+std::string SpatialStageApp::activeWorkshopMemoryKey() const {
+    const auto& builtins = getBuiltinWorkshopPresets();
+    const int idx = config_.workshopPresetIndex;
+    if (idx == -1) return "__draft__";
+    if (idx >= 0 && idx < static_cast<int>(builtins.size())) {
+        return builtins[static_cast<size_t>(idx)].id;
+    }
+    const int uIdx = idx - static_cast<int>(builtins.size());
+    if (uIdx >= 0 && uIdx < static_cast<int>(wsUi_.userPresets.size())) {
+        return wsUi_.userPresets[static_cast<size_t>(uIdx)].id;
+    }
+    return "";
+}
+
+void SpatialStageApp::saveCurrentWorkshopMemory() {
+    const std::string key = activeWorkshopMemoryKey();
+    if (key.empty() || !wsUi_.lastCompileOk) return;
+
+    const std::string curSig = computeWorkshopParamSig(wsUi_.activeTitle, wsUi_.activeParams);
+    config_.workshopSavedParams = config_.params.workshopParams;
+    config_.workshopHasSavedParams = true;
+    config_.workshopParamSig = curSig;
+
+    if (isWorkshopModifiedFromDefault()) {
+        if (config_.workshopPresetMemory.find(key) != config_.workshopPresetMemory.end() ||
+            config_.workshopPresetMemory.size() < 64) {
+            WorkshopPresetMemory mem{};
+            mem.paramSig       = curSig;
+            mem.params         = config_.params.workshopParams;
+            mem.orbAzOffsetDeg = config_.params.workshopOrbAzOffsetDeg;
+            mem.orbElOffsetDeg = config_.params.workshopOrbElOffsetDeg;
+            mem.orbGainMul     = config_.params.workshopOrbGainMul;
+            config_.workshopPresetMemory[key] = std::move(mem);
+        }
+    } else {
+        config_.workshopPresetMemory.erase(key);
+    }
+}
+
 void SpatialStageApp::refreshUserWorkshopPresets() {
     wsUi_.userPresets = loadUserWorkshopPresets();
 }
@@ -94,33 +133,51 @@ void SpatialStageApp::initWorkshopUi() {
 
     bool loadedOk = false;
     if (savedIdx == -1 && wsUi_.hasDraft && !wsUi_.draftCode.empty()) {
-        loadedOk = applyWorkshopScriptText(wsUi_.draftCode, /*autoEnable=*/false, /*saveAsDraft=*/false, preserveSavedParams);
+        loadedOk = applyWorkshopScriptText(wsUi_.draftCode, /*autoEnable=*/false, /*saveAsDraft=*/false,
+                                           preserveSavedParams, /*persistSavedParams=*/true, "__draft__");
     } else if (savedIdx >= static_cast<int>(builtins.size())) {
         const size_t uIdx = static_cast<size_t>(savedIdx - static_cast<int>(builtins.size()));
         if (uIdx < wsUi_.userPresets.size()) {
-            loadedOk = applyWorkshopScriptText(wsUi_.userPresets[uIdx].code, false, false, preserveSavedParams);
+            loadedOk = applyWorkshopScriptText(wsUi_.userPresets[uIdx].code, false, false,
+                                               preserveSavedParams, true, wsUi_.userPresets[uIdx].id);
         }
     } else if (savedIdx >= 0 && savedIdx < static_cast<int>(builtins.size())) {
         config_.workshopPresetIndex = savedIdx;
-        loadedOk = applyWorkshopScriptText(builtins[static_cast<size_t>(savedIdx)].code, false, false, preserveSavedParams);
+        loadedOk = applyWorkshopScriptText(builtins[static_cast<size_t>(savedIdx)].code, false, false,
+                                           preserveSavedParams, true, builtins[static_cast<size_t>(savedIdx)].id);
     }
 
     if (!loadedOk) {
         config_.workshopPresetIndex = 0;
-        applyWorkshopScriptText(builtins[0].code, false, false, /*preserveParamValues=*/false);
+        applyWorkshopScriptText(builtins[0].code, false, false,
+                                /*preserveParamValues=*/false, true, builtins[0].id);
+    }
+
+    if (config_.workshopUserPrompt.empty() &&
+        config_.workshopPresetIndex >= 0 &&
+        config_.workshopPresetIndex < static_cast<int>(builtins.size())) {
+        const std::string& initPrompt = builtins[static_cast<size_t>(config_.workshopPresetIndex)].userPrompt;
+        if (!initPrompt.empty()) {
+            copyStringToBuf(initPrompt, wsUi_.promptBuf.data(), wsUi_.promptBuf.size());
+            ++wsUi_.promptEpoch;
+        }
     }
 }
 
 void SpatialStageApp::loadWorkshopPresetByIndex(int idx, bool autoEnable) {
+    // Persist any edits on the outgoing preset before switching away
+    saveCurrentWorkshopMemory();
+
     const auto& builtins = getBuiltinWorkshopPresets();
     std::string codeToLoad;
-    std::string fallbackTitle, fallbackAuthor, fallbackCategory, fallbackDesc;
+    std::string fallbackTitle, fallbackAuthor, fallbackCategory, fallbackDesc, syncedPrompt, memKey;
 
     if (idx == -1 && wsUi_.hasDraft && !wsUi_.draftCode.empty()) {
         codeToLoad = wsUi_.draftCode;
         fallbackTitle = "我的最新创作";
         fallbackAuthor = "自动暂存";
         fallbackCategory = "我的创作";
+        memKey = "__draft__";
     } else if (idx >= 0 && idx < static_cast<int>(builtins.size())) {
         const auto& bp = builtins[static_cast<size_t>(idx)];
         codeToLoad       = bp.code;
@@ -128,6 +185,8 @@ void SpatialStageApp::loadWorkshopPresetByIndex(int idx, bool autoEnable) {
         fallbackAuthor   = bp.author;
         fallbackCategory = bp.category;
         fallbackDesc     = bp.desc;
+        syncedPrompt     = bp.userPrompt;
+        memKey           = bp.id;
     } else {
         const int uIdx = idx - static_cast<int>(builtins.size());
         if (uIdx < 0 || uIdx >= static_cast<int>(wsUi_.userPresets.size())) return;
@@ -137,33 +196,23 @@ void SpatialStageApp::loadWorkshopPresetByIndex(int idx, bool autoEnable) {
         fallbackAuthor   = up.author;
         fallbackCategory = up.category;
         fallbackDesc     = up.desc;
+        syncedPrompt     = up.userPrompt;
+        memKey           = up.id;
     }
 
-    if (applyWorkshopScriptText(codeToLoad, autoEnable, /*saveAsDraft=*/false, /*preserveParamValues=*/false)) {
-        wsUi_.activeDevPresetIdx = -1;
+    if (applyWorkshopScriptText(codeToLoad, autoEnable, /*saveAsDraft=*/false,
+                                /*preserveParamValues=*/false, /*persistSavedParams=*/true, memKey)) {
         config_.workshopPresetIndex = idx;
         if (wsUi_.activeTitle.empty() && !fallbackTitle.empty()) wsUi_.activeTitle = fallbackTitle;
         if (wsUi_.activeAuthor.empty() && !fallbackAuthor.empty()) wsUi_.activeAuthor = fallbackAuthor;
         if (wsUi_.activeCategory.empty() && !fallbackCategory.empty()) wsUi_.activeCategory = fallbackCategory;
         if (wsUi_.activeDesc.empty() && !fallbackDesc.empty()) wsUi_.activeDesc = fallbackDesc;
+        if (!syncedPrompt.empty()) {
+            copyStringToBuf(syncedPrompt, wsUi_.promptBuf.data(), wsUi_.promptBuf.size());
+            ++wsUi_.promptEpoch;
+            config_.workshopUserPrompt = syncedPrompt;
+        }
         config_.workshopHasSavedParams = true;
-        pushParamsAndSave(false);
-    }
-}
-
-void SpatialStageApp::loadWorkshopDevPresetByIndex(int devIdx, bool autoEnable) {
-    const auto& devs = getDevBenchmarkWorkshopPresets();
-    if (devIdx < 0 || devIdx >= static_cast<int>(devs.size())) return;
-    const auto& dpItem = devs[static_cast<size_t>(devIdx)];
-    if (applyWorkshopScriptText(dpItem.code, autoEnable, /*saveAsDraft=*/false,
-                                /*preserveParamValues=*/false, /*persistSavedParams=*/false)) {
-        wsUi_.activeDevPresetIdx = devIdx;
-        copyStringToBuf(dpItem.userPrompt, wsUi_.promptBuf.data(), wsUi_.promptBuf.size());
-        ++wsUi_.promptEpoch;
-        config_.workshopUserPrompt = dpItem.userPrompt;
-        wsUi_.toastText     = std::string("正在试听 ") + dpItem.id + " · " + dpItem.title;
-        wsUi_.toastCol      = dpItem.isBoundaryApprox ? kColAmber : kColCyanBright;
-        wsUi_.toastTimerSec = 3.5f;
         pushParamsAndSave(false);
     }
 }
@@ -172,7 +221,8 @@ bool SpatialStageApp::applyWorkshopScriptText(std::string_view raw,
                                               bool autoEnable,
                                               bool saveAsDraft,
                                               bool preserveParamValues,
-                                              bool persistSavedParams) {
+                                              bool persistSavedParams,
+                                              const std::string& memoryKey) {
     WorkshopCompileResult res = engine_.compileAndPublishWorkshopScript(raw);
     if (!res.ok) {
         wsUi_.lastCompileOk = false;
@@ -209,16 +259,27 @@ bool SpatialStageApp::applyWorkshopScriptText(std::string_view raw,
     wsUi_.codeDirty = false;
 
     const std::string curSig = computeWorkshopParamSig(wsUi_.activeTitle, wsUi_.activeParams);
-    const bool canRestoreSaved = preserveParamValues &&
-                                 config_.workshopHasSavedParams &&
-                                 !config_.workshopParamSig.empty() &&
-                                 (config_.workshopParamSig == curSig);
+    const WorkshopPresetMemory* matchedMem = nullptr;
+    if (!memoryKey.empty()) {
+        const auto it = config_.workshopPresetMemory.find(memoryKey);
+        if (it != config_.workshopPresetMemory.end() && it->second.paramSig == curSig) {
+            matchedMem = &it->second;
+        }
+    }
+    const bool canRestoreLegacy = (matchedMem == nullptr) &&
+                                  preserveParamValues &&
+                                  config_.workshopHasSavedParams &&
+                                  !config_.workshopParamSig.empty() &&
+                                  (config_.workshopParamSig == curSig);
 
     for (int i = 0; i < kMaxWorkshopParams; ++i) {
         if (i < static_cast<int>(wsUi_.activeParams.size())) {
             const auto& sp = wsUi_.activeParams[static_cast<size_t>(i)];
             float val = sp.defaultVal;
-            if (canRestoreSaved) {
+            if (matchedMem != nullptr) {
+                const float prev = matchedMem->params[static_cast<size_t>(i)];
+                if (std::isfinite(prev)) val = std::clamp(prev, sp.minVal, sp.maxVal);
+            } else if (canRestoreLegacy) {
                 const float prev = config_.workshopSavedParams[static_cast<size_t>(i)];
                 if (std::isfinite(prev)) val = std::clamp(prev, sp.minVal, sp.maxVal);
             }
@@ -238,7 +299,11 @@ bool SpatialStageApp::applyWorkshopScriptText(std::string_view raw,
         config_.workshopParamSig = curSig;
     }
 
-    if (!preserveParamValues) {
+    if (matchedMem != nullptr) {
+        config_.params.workshopOrbAzOffsetDeg = matchedMem->orbAzOffsetDeg;
+        config_.params.workshopOrbElOffsetDeg = matchedMem->orbElOffsetDeg;
+        config_.params.workshopOrbGainMul     = matchedMem->orbGainMul;
+    } else if (!canRestoreLegacy) {
         parseWorkshopOrbOffsets(raw,
                                 config_.params.workshopOrbAzOffsetDeg,
                                 config_.params.workshopOrbElOffsetDeg,
@@ -246,10 +311,10 @@ bool SpatialStageApp::applyWorkshopScriptText(std::string_view raw,
     }
 
     if (saveAsDraft) {
-        wsUi_.activeDevPresetIdx = -1;
         wsUi_.draftCode = res.cleanCode;
         wsUi_.hasDraft = true;
         config_.workshopPresetIndex = -1;
+        config_.workshopPresetMemory.erase("__draft__");
         if (!smokeTestMode_) {
             saveWorkshopDraftCode(wsUi_.draftCode);
         }
@@ -372,8 +437,7 @@ void SpatialStageApp::renderPageWorkshop(float width, float height) {
     const bool wsRunning      = config_.params.workshopEnabled && config_.params.spatialEnabled && !gameOverlayEngaged_;
 
     const auto& builtins = getBuiltinWorkshopPresets();
-    const bool isUserPresetSelected = (wsUi_.activeDevPresetIdx < 0) &&
-                                      (config_.workshopPresetIndex >= static_cast<int>(builtins.size()));
+    const bool isUserPresetSelected = (config_.workshopPresetIndex >= static_cast<int>(builtins.size()));
     const std::string& exportSrc = !wsUi_.activeCleanCode.empty() ? wsUi_.activeCleanCode : std::string(wsUi_.codeBuf.data());
 
     auto resumeWorkshopIfSuspended = [&]() {
@@ -410,10 +474,8 @@ void SpatialStageApp::renderPageWorkshop(float width, float height) {
             resetWorkshopOrbOffsets();
             for (size_t i = 0; i < wsUi_.activeParams.size() && i < static_cast<size_t>(kMaxWorkshopParams); ++i) {
                 config_.params.workshopParams[i] = wsUi_.activeParams[i].defaultVal;
-                if (wsUi_.activeDevPresetIdx < 0) {
-                    config_.workshopSavedParams[i] = wsUi_.activeParams[i].defaultVal;
-                }
             }
+            saveCurrentWorkshopMemory();
             pushParamsAndSave(true);
             wsUi_.toastText     = "已恢复默认参数与声源位置";
             wsUi_.toastCol      = kColCyan;
@@ -468,6 +530,7 @@ void SpatialStageApp::renderPageWorkshop(float width, float height) {
 
         ImGui::SetCursorPos(ImVec2(padX, domeY));
         if (drawWorkshopDome(leftW, domeH)) {
+            saveCurrentWorkshopMemory();
             pushParamsAndSave(false);
         }
 
@@ -497,10 +560,10 @@ void SpatialStageApp::renderPageWorkshop(float width, float height) {
 
             ImGui::SameLine();
             ImGui::PushFont(fonts_.regular, typo::kCaptionTight);
-            const char* dblTip = "双击滑块归位";
-            const float tipW = ImGui::CalcTextSize(dblTip).x;
+            const char* rstTip = "右键滑块归位";
+            const float tipW = ImGui::CalcTextSize(rstTip).x;
             ImGui::SetCursorPos(ImVec2(leftW - padInX - tipW, padInY + dp(3.0f)));
-            ImGui::TextDisabled("%s", dblTip);
+            ImGui::TextDisabled("%s", rstTip);
             ImGui::PopFont();
 
             const size_t nP = wsUi_.activeParams.size();
@@ -580,11 +643,7 @@ void SpatialStageApp::renderPageWorkshop(float width, float height) {
 
                 if (paramChanged) {
                     resumeWorkshopIfSuspended();
-                    if (wsUi_.activeDevPresetIdx < 0) {
-                        config_.workshopSavedParams = config_.params.workshopParams;
-                        config_.workshopHasSavedParams = true;
-                        config_.workshopParamSig = computeWorkshopParamSig(wsUi_.activeTitle, wsUi_.activeParams);
-                    }
+                    saveCurrentWorkshopMemory();
                     pushParamsAndSave(false);
                 }
             }
@@ -682,21 +741,28 @@ void SpatialStageApp::renderPageWorkshop(float width, float height) {
         ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.149f, 0.847f, 0.965f, 0.40f));
         const float topBtnH = ImGui::GetFrameHeight();
         const std::string previewLbl = activeWorkshopTitle();
-        if (ImGui::BeginCombo("##ws_preset_combo", previewLbl.c_str(), ImGuiComboFlags_HeightLarge)) {
+        if (ImGui::BeginCombo("##ws_preset_combo", previewLbl.c_str(), ImGuiComboFlags_HeightLargest)) {
             if (wsUi_.hasDraft) {
-                const bool sel = (wsUi_.activeDevPresetIdx < 0 && config_.workshopPresetIndex == -1);
+                const bool sel = (config_.workshopPresetIndex == -1);
                 if (ImGui::Selectable("我的最新创作（自动暂存）##ws_draft", sel)) {
                     loadWorkshopPresetByIndex(-1, /*autoEnable=*/true);
                 }
                 ImGui::Separator();
             }
+            constexpr int kFeaturedCount = 6;
             ImGui::PushFont(fonts_.regular, typo::kCaptionTight);
-            ImGui::TextDisabled("官方精选（点击即刻运行）");
+            ImGui::TextColored(ImVec4(0.38f, 0.86f, 0.98f, 1.0f), "重点推荐");
             ImGui::PopFont();
             for (int i = 0; i < static_cast<int>(builtins.size()); ++i) {
+                if (i == kFeaturedCount) {
+                    ImGui::Separator();
+                    ImGui::PushFont(fonts_.regular, typo::kCaptionTight);
+                    ImGui::TextDisabled("更多精选");
+                    ImGui::PopFont();
+                }
                 const auto& bp = builtins[static_cast<size_t>(i)];
                 const std::string itemLbl = "[" + bp.category + "]  " + bp.title + "##ws_bi_" + std::to_string(i);
-                const bool sel = (wsUi_.activeDevPresetIdx < 0 && config_.workshopPresetIndex == i);
+                const bool sel = (config_.workshopPresetIndex == i);
                 if (ImGui::Selectable(itemLbl.c_str(), sel)) {
                     loadWorkshopPresetByIndex(i, /*autoEnable=*/true);
                 }
@@ -710,7 +776,7 @@ void SpatialStageApp::renderPageWorkshop(float width, float height) {
                     const int idx = static_cast<int>(builtins.size()) + u;
                     const auto& up = wsUi_.userPresets[static_cast<size_t>(u)];
                     const std::string itemLbl = "[收藏]  " + up.title + "##ws_usr_" + std::to_string(u);
-                    const bool sel = (wsUi_.activeDevPresetIdx < 0 && config_.workshopPresetIndex == idx);
+                    const bool sel = (config_.workshopPresetIndex == idx);
                     if (ImGui::Selectable(itemLbl.c_str(), sel)) {
                         loadWorkshopPresetByIndex(idx, /*autoEnable=*/true);
                     }
@@ -746,7 +812,6 @@ void SpatialStageApp::renderPageWorkshop(float width, float height) {
                 for (size_t u = 0; u < wsUi_.userPresets.size(); ++u) {
                     if (wsUi_.userPresets[u].filePath == savedPath) {
                         config_.workshopPresetIndex = static_cast<int>(builtins.size() + u);
-                        wsUi_.activeDevPresetIdx = -1;
                         break;
                     }
                 }
@@ -769,7 +834,7 @@ void SpatialStageApp::renderPageWorkshop(float width, float height) {
         }
 
         ImGui::SetCursorPos(ImVec2(rx, curY));
-        if (DolbyOutlineButton("更多##ws_more", ImVec2(btnMoreW, topBtnH), dpiScale_, config_.workshopDevMode)) {
+        if (DolbyOutlineButton("更多##ws_more", ImVec2(btnMoreW, topBtnH), dpiScale_)) {
             ImGui::OpenPopup("##ws_more_menu");
         }
         ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, dp(10.0f));
@@ -788,6 +853,7 @@ void SpatialStageApp::renderPageWorkshop(float width, float height) {
                 if (ImGui::MenuItem("删除当前收藏预设")) {
                     const size_t uIdx = static_cast<size_t>(config_.workshopPresetIndex - static_cast<int>(builtins.size()));
                     if (uIdx < wsUi_.userPresets.size()) {
+                        config_.workshopPresetMemory.erase(wsUi_.userPresets[uIdx].id);
                         deleteUserWorkshopPreset(wsUi_.userPresets[uIdx].filePath);
                         refreshUserWorkshopPresets();
                         loadWorkshopPresetByIndex(0, /*autoEnable=*/true);
@@ -805,13 +871,6 @@ void SpatialStageApp::renderPageWorkshop(float width, float height) {
             if (ImGui::MenuItem("导出当前音效为 .ssfx 文件...")) {
                 saveWorkshopSsfxFileDialog();
             }
-            ImGui::Separator();
-            const std::string devMenuLbl = "开发者试听模式（全部 " +
-                std::to_string(getDevBenchmarkWorkshopPresets().size()) + " 条实验室预设）";
-            if (ImGui::MenuItem(devMenuLbl.c_str(), nullptr, config_.workshopDevMode)) {
-                config_.workshopDevMode = !config_.workshopDevMode;
-                pushParamsAndSave(true);
-            }
             ImGui::EndPopup();
         }
         ImGui::PopStyleColor(2);
@@ -821,12 +880,13 @@ void SpatialStageApp::renderPageWorkshop(float width, float height) {
         curY += topBtnH + (compact ? dp(8.0f) : dp(10.0f));
 
         // ---------------------------------------------------------------------
-        // ZONE 1B: SINGLE UNIFIED SET OF 1-CLICK DIRECT-RUN GLASS PILLS!
+        // ZONE 1B: SINGLE UNIFIED SET OF 1-CLICK DIRECT-RUN GLASS PILLS (6 HIGHLIGHTS!)
         // ---------------------------------------------------------------------
         {
             const float pillH   = compact ? dp(28.0f) : dp(30.0f);
-            const float pillGap = dp(7.0f);
-            static constexpr int kQuickIdx[] = { 0, 1, 2, 3, 7, 5 };
+            const float pillGap = tightRight ? dp(5.5f) : dp(7.0f);
+            const float pillPad = tightRight ? dp(14.0f) : dp(18.0f);
+            static constexpr int kQuickIdx[] = { 0, 1, 2, 3, 4, 5 };
             ImGui::PushFont(fonts_.regular, typo::kCaptionTight);
 
             float cx = px;
@@ -836,7 +896,7 @@ void SpatialStageApp::renderPageWorkshop(float width, float height) {
                 const auto& bp = builtins[static_cast<size_t>(q)];
                 const char* sLbl = bp.shortLabel.empty() ? bp.title.c_str() : bp.shortLabel.c_str();
                 const ImVec2 lts = ImGui::CalcTextSize(sLbl);
-                const float pw = std::ceil(lts.x + dp(18.0f));
+                const float pw = std::ceil(lts.x + pillPad);
                 if (cx + pw > maxRightX + dp(1.0f)) break;
 
                 ImGui::SetCursorPos(ImVec2(cx, curY));
@@ -845,9 +905,7 @@ void SpatialStageApp::renderPageWorkshop(float width, float height) {
                 const std::string bid = "##ws_run_pill_" + std::to_string(q);
                 const bool clicked = ImGui::InvisibleButton(bid.c_str(), ImVec2(pw, pillH));
                 const bool hov = ImGui::IsItemHovered();
-                const bool isSel = (wsUi_.activeDevPresetIdx < 0) &&
-                                   (config_.workshopPresetIndex == q) &&
-                                   wsRunning;
+                const bool isSel = (config_.workshopPresetIndex == q) && wsRunning;
 
                 const ImU32 bgCol = isSel ? IM_COL32(139, 92, 246, hov ? 72 : 52)
                                   : (hov ? IM_COL32(38, 216, 246, 30) : IM_COL32(255, 255, 255, 11));
@@ -875,87 +933,6 @@ void SpatialStageApp::renderPageWorkshop(float width, float height) {
             }
             ImGui::PopFont();
             curY += pillH + (compact ? dp(8.0f) : dp(10.0f));
-        }
-
-        // ---------------------------------------------------------------------
-        // OPTIONAL DEVELOPER AUDITION BAR (ALL BENCHMARK & LAB PRESETS!)
-        // ---------------------------------------------------------------------
-        if (config_.workshopDevMode) {
-            const auto& devs = getDevBenchmarkWorkshopPresets();
-            const int nDevs = static_cast<int>(devs.size());
-            ImGui::PushFont(fonts_.regular, typo::kCaption);
-            const float stepBtnW = dp(32.0f);
-            const float badgeW   = dp(46.0f);
-            const float devGap   = dp(6.0f);
-            const float devComboW = std::max(dp(140.0f), innerW - badgeW - stepBtnW * 2.0f - devGap * 3.0f);
-
-            std::string devPreview = "开发试听库（" + std::to_string(nDevs) + " 条全量实现，含最新视频灵感实验室...）";
-            if (wsUi_.activeDevPresetIdx >= 0 && wsUi_.activeDevPresetIdx < nDevs) {
-                const auto& curD = devs[static_cast<size_t>(wsUi_.activeDevPresetIdx)];
-                devPreview = std::string(curD.id) + " · " + curD.title +
-                             "  (" + std::to_string(wsUi_.activeDevPresetIdx + 1) + "/" + std::to_string(nDevs) + ")";
-            }
-
-            ImGui::SetCursorPos(ImVec2(px + badgeW + devGap, curY));
-            ImGui::SetNextItemWidth(devComboW);
-            ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
-            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(dp(10.0f), dp(5.0f)));
-            ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, dp(10.0f));
-            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(dp(12.0f), dp(10.0f)));
-            ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(dp(10.0f), dp(6.0f)));
-            ImGui::PushStyleColor(ImGuiCol_PopupBg, ImVec4(0.067f, 0.086f, 0.133f, 0.985f));
-            ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.984f, 0.749f, 0.141f, 0.55f));
-            const float devFrameH = ImGui::GetFrameHeight();
-            if (ImGui::BeginCombo("##ws_dev_combo", devPreview.c_str(), ImGuiComboFlags_HeightLargest)) {
-                const char* lastGrp = nullptr;
-                for (int i = 0; i < nDevs; ++i) {
-                    const auto& d = devs[static_cast<size_t>(i)];
-                    if (!lastGrp || std::strcmp(lastGrp, d.group) != 0) {
-                        if (lastGrp) ImGui::Separator();
-                        ImGui::PushFont(fonts_.regular, typo::kCaptionTight);
-                        ImGui::TextColored(d.isBoundaryApprox ? ImVec4(0.98f, 0.78f, 0.34f, 1.0f)
-                                                              : ImVec4(0.55f, 0.85f, 0.98f, 1.0f),
-                                           "%s", d.group);
-                        ImGui::PopFont();
-                        lastGrp = d.group;
-                    }
-                    const std::string lbl = std::string(d.id) + "  " + d.title + "##dev_item_" + std::to_string(i);
-                    const bool sel = (wsUi_.activeDevPresetIdx == i);
-                    if (ImGui::Selectable(lbl.c_str(), sel)) {
-                        loadWorkshopDevPresetByIndex(i, /*autoEnable=*/true);
-                    }
-                }
-                ImGui::EndCombo();
-            }
-            ImGui::PopStyleColor(2);
-            ImGui::PopStyleVar(5);
-
-            // Crisp amber DEV tag pill aligned to exact devFrameH
-            const ImVec2 dp0(p0.x + px, p0.y + curY + dp(2.0f));
-            const float devPillH = devFrameH - dp(4.0f);
-            cdl->AddRectFilled(dp0, ImVec2(dp0.x + badgeW, dp0.y + devPillH), IM_COL32(251, 191, 36, 36), dp(6.0f));
-            cdl->AddRect(dp0, ImVec2(dp0.x + badgeW, dp0.y + devPillH), IM_COL32(251, 191, 36, 150), dp(6.0f));
-            const ImVec2 dts = ImGui::CalcTextSize("DEV");
-            cdl->AddText(ImVec2(dp0.x + (badgeW - dts.x) * 0.5f, dp0.y + (devPillH - dts.y) * 0.5f),
-                         kColAmber, "DEV");
-
-            // Prev / Next 1-click audition step buttons (< / >)
-            const float stepX = px + badgeW + devGap + devComboW + devGap;
-            ImGui::SetCursorPos(ImVec2(stepX, curY));
-            if (DolbyOutlineButton("<##ws_dev_prev", ImVec2(stepBtnW, devFrameH), dpiScale_)) {
-                const int prev = (wsUi_.activeDevPresetIdx <= 0) ? (nDevs - 1) : (wsUi_.activeDevPresetIdx - 1);
-                loadWorkshopDevPresetByIndex(prev, /*autoEnable=*/true);
-            }
-
-            ImGui::SetCursorPos(ImVec2(stepX + stepBtnW + devGap, curY));
-            if (DolbyOutlineButton(">##ws_dev_next", ImVec2(stepBtnW, devFrameH), dpiScale_)) {
-                const int next = (wsUi_.activeDevPresetIdx < 0 || wsUi_.activeDevPresetIdx + 1 >= nDevs)
-                                     ? 0 : (wsUi_.activeDevPresetIdx + 1);
-                loadWorkshopDevPresetByIndex(next, /*autoEnable=*/true);
-            }
-
-            ImGui::PopFont();
-            curY += devFrameH + (compact ? dp(7.0f) : dp(9.0f));
         }
 
         // Crisp 1px Hairline Divider separating Ready-to-Run Presets from Guided 2-Step AI Studio
@@ -1102,10 +1079,11 @@ void SpatialStageApp::renderPageWorkshop(float width, float height) {
             ImGui::PushFont(fonts_.regular, typo::kCaptionTight);
             const float fixBtnW = std::max(dp(132.0f), ImGui::CalcTextSize("复制报错给 AI 修复").x + dp(20.0f));
             const float errTxtMaxW = std::max(dp(60.0f), innerW - fixBtnW - dp(24.0f));
-            const std::string trErr = TruncateUtf8ToWidth("报错：" + errDetail, errTxtMaxW);
+            const std::string fullErr = "报错：" + errDetail;
+            const std::string trErr = TruncateUtf8ToWidth(fullErr, errTxtMaxW);
             ImGui::SetCursorPos(ImVec2(px + dp(12.0f), curY + (errH - ImGui::GetTextLineHeight()) * 0.5f));
             ImGui::TextColored(ImVec4(1.0f, 0.82f, 0.82f, 1.0f), "%s", trErr.c_str());
-            if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+            if (trErr != fullErr && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
                 DolbyTooltip(errDetail.c_str(), dpiScale_, 460.0f);
             }
 

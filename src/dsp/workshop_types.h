@@ -122,6 +122,10 @@ struct WorkshopMeterSnapshot {
     float dt = 256.0f / 48000.0f;
     float t = 0.0f;
     int channels = 2; // 2 = stereo, 6 = native 5.1, 8 = native 7.1
+    float beat = 0.0f;       // 1.0 on exact locked beat frame (1 block pulse), 0.0 otherwise
+    float beatPhase = 0.0f;  // 0.0..1.0 continuous phase-locked beat progress (0 = beat moment)
+    float bpm = 0.0f;        // Estimated real-time tempo in BPM (0 when silent/unlocked)
+    float beatConf = 0.0f;   // 0.0..1.0 beat-lock confidence (Rayleigh phase coherence)
 };
 
 struct WorkshopObjectCmd {
@@ -134,12 +138,16 @@ struct WorkshopObjectCmd {
     float lpfHz = 20000.0f; // Low-pass cutoff Hz [40, 20000]
     float hpfHz = 20.0f;    // High-pass cutoff Hz [20, 12000]
     float delayMs = 0.0f;   // Delay in milliseconds [0, 1000]
+    float nearAmt = 0.0f;   // Near-field ear proximity [0..1] (3-5cm direct ear bypass + head-shadow ILD + proximity warmth)
+    float visRadius = 0.96f;// Visual dome radius [0.24..1.00] when script supplies dist/distance or near
 };
 
 struct WorkshopSceneFrame {
     uint32_t objectCount = 0;
     std::array<WorkshopObjectCmd, kMaxWorkshopObjects> objects{};
     RoomProfile roomProfile = RoomProfile::Ambient;
+    VirtualRoom virtualRoom = VirtualRoom::ListeningRoom;
+    float roomDistanceM = 1.5f;
     bool hasExplicitRoom = false;
     bool bassBypass = true;
     bool hasExplicitBassBypass = false;
@@ -153,6 +161,7 @@ struct WorkshopLiveObjectVis {
     float rawAzDeg = 0.0f;
     float rawElDeg = 0.0f;
     float gain = 0.0f;
+    float visRadius = 0.96f;
     uint8_t source = 0;
     uint8_t colorGroup = 1;
     uint8_t active = 0;
@@ -163,6 +172,8 @@ struct WorkshopTelemetrySnapshot {
     std::array<WorkshopLiveObjectVis, kMaxWorkshopObjects> objects{};
     WorkshopMeterSnapshot meter{};
     RoomProfile activeRoom = RoomProfile::Ambient;
+    VirtualRoom virtualRoom = VirtualRoom::ListeningRoom;
+    float roomDistanceM = 1.5f;
     bool faulted = false;
     bool limited = false;
     bool usesStft = false;
@@ -182,6 +193,9 @@ struct WorkshopCompileResult {
     std::string metaDesc;
     std::vector<WorkshopParamSpec> params;
     bool usesStftStems = false;
+    RoomProfile roomProfile = RoomProfile::Ambient;
+    VirtualRoom virtualRoom = VirtualRoom::ListeningRoom;
+    float roomDistanceM = 1.5f;
 };
 
 }  // namespace spatial
