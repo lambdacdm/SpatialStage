@@ -1518,45 +1518,9 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
             ImGui::PushFont(fonts_.regular, compact ? typo::kBody : typo::kControlStrong);
             ImGui::TextColored(enabled ? ImVec4(0.84f, 0.89f, 0.96f, 1.0f) : ImVec4(0.50f, 0.56f, 0.66f, 1.0f), "游戏模式");
             ImGui::PopFont();
-
-            ImGui::PushFont(fonts_.regular, typo::kCaption);
-            const char* sigTxt = isGreen ? "原生 5.1/7.1" : "2.0";
-            const ImVec2 sigSz = ImGui::CalcTextSize(sigTxt);
-            const float sigPadX = dp(8.0f);
-            const float sigW = sigSz.x + sigPadX * 2.0f;
-            const float sigH = compact ? dp(20.0f) : dp(22.0f);
-            const float sigX = px + inW - sigW;
-            const float sigY = gmLblY - dp(1.5f);
-            ImGui::SetCursorPos(ImVec2(sigX, sigY));
-            const ImVec2 sigP0 = ImGui::GetCursorScreenPos();
-            const ImVec2 sigP1(sigP0.x + sigW, sigP0.y + sigH);
-            ImGui::InvisibleButton("##game_sig_badge", ImVec2(sigW, sigH));
-            const bool sigHov = ImGui::IsItemHovered();
-            ImDrawList* sigDl = ImGui::GetWindowDrawList();
-            const ImU32 sigFill = isGreen
-                ? (enabled ? IM_COL32(52, 211, 153, sigHov ? 42 : 26) : IM_COL32(52, 211, 153, 14))
-                : (enabled ? IM_COL32(38, 216, 246, sigHov ? 38 : 22) : IM_COL32(110, 124, 148, 16));
-            const ImU32 sigBorder = isGreen
-                ? (enabled ? IM_COL32(52, 211, 153, sigHov ? 150 : 100) : IM_COL32(52, 211, 153, 55))
-                : (enabled ? IM_COL32(38, 216, 246, sigHov ? 135 : 85) : IM_COL32(110, 124, 148, 55));
-            const ImU32 sigTxtCol = isGreen
-                ? (enabled ? IM_COL32(116, 236, 186, 245) : IM_COL32(110, 168, 148, 190))
-                : (enabled ? IM_COL32(138, 224, 248, 240) : IM_COL32(140, 154, 176, 195));
-            sigDl->AddRectFilled(sigP0, sigP1, sigFill, sigH * 0.5f);
-            sigDl->AddRect(sigP0, sigP1, sigBorder, sigH * 0.5f, 0, 1.0f);
-            sigDl->AddText(ImVec2(sigP0.x + sigPadX, sigP0.y + (sigH - sigSz.y) * 0.5f), sigTxtCol, sigTxt);
-            if (sigHov) {
-                DolbyTooltip(isGreen
-                    ? "当前为原生 5.1/7.1 多声道信号\n已自动跳过 2.0 上混，直接进行低延迟多声道定位渲染"
-                    : "当前为 2.0 信号\n接入原生 5.1/7.1 游戏时自动展开重低音与侧后方调节",
-                    dpiScale_);
-            }
-            ImGui::PopFont();
-
             if (isGreen || hasCustomOrDiscPinna) {
-                const float pillRightX = sigX - dp(6.0f);
-                const float pillMaxW = std::max(dp(72.0f), std::min(dp(210.0f), inW - dp(84.0f) - sigW - dp(6.0f)));
-                renderPinnaQuickPill(pillRightX, gmLblY, pillMaxW, "game", compact);
+                renderPinnaQuickPill(px + inW, gmLblY,
+                                     std::min(dp(210.0f), inW - dp(84.0f)), "game", compact);
             }
             ImGui::SetCursorPos(ImVec2(px, gmLblY + (compact ? dp(21.0f) : dp(24.0f))));
 
@@ -1613,8 +1577,8 @@ void SpatialStageApp::renderPageSoundstage(float width, float height) {
                 ImGui::Dummy(ImVec2(0, compact ? dp(5.0f) : dp(8.0f)));
                 ImGui::SetCursorPosX(px);
                 ImGui::PushFont(fonts_.regular, typo::kCaption);
-                DrawWrappedTextUtf8("请勿与游戏内置 3D 音频或 Windows 空间音效同时开启\n"
-                                    "关闭环绕声虚拟可获最低延迟；开启可获最佳定位",
+                DrawWrappedTextUtf8("关闭环绕声虚拟可获最低延迟；开启可获最佳定位\n"
+                                    "请勿与游戏内置 3D 音频或 Windows 空间音效同时开启",
                                     inW, ImVec4(0.56f, 0.64f, 0.76f, 0.90f), dp(3.0f));
                 ImGui::PopFont();
             }
