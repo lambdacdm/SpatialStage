@@ -1013,21 +1013,49 @@ void AppRouter::pruneDeadRoutesLocked() {
 }
 
 bool AppRouter::routeProcess(uint32_t pid, const std::wstring& exeName,
-                             const std::wstring& sinkEndpointId, bool persistAcrossExit) {
+                             const std::wstring& sinkEndpointId, bool persistAcrossExit,
+                             bool* outWasAlreadyRouted) {
+    if (outWasAlreadyRouted) *outWasAlreadyRouted = false;
     if (!factoryReady_.load(std::memory_order_acquire) || s_policyFaulted.load(std::memory_order_acquire) ||
         pid == 0 || pid == GetCurrentProcessId() || sinkEndpointId.empty()) {
         return false;
     }
+
     const std::wstring swd = formatSwdRenderId(sinkEndpointId);
-    if (!setPersistedEndpointRaw(pid, &swd)) {
-        if (s_policyFaulted.load(std::memory_order_acquire)) {
-            factoryReady_.store(false, std::memory_order_release);
-            policyDegraded_.store(true, std::memory_order_release);
-            std::lock_guard<std::mutex> lk(mu_);
-            policyDegradedReason_ = "单应用路由调用触发安全熔断，已降级：请使用「全局应用」（通话/DAW 直通保护暂不可用）。";
+    const std::wstring targetGuid = extractEndpointGuid(sinkEndpointId);
+
+    // CRITICAL IDEMPOTENCY GUARD (fixes Unity/FMOD 50 Hz infinite OnAudioDeviceChange silence loop!):
+    // Re-invoking SetPersistedDefaultAudioEndpoint with the SAME endpoint ID still causes Windows AudioSrv
+    // to broadcast AUDCLNT_E_DEVICE_INVALIDATED -> Unity tears down & recreates its WASAPI session ->
+    // ProcessSentinel::OnSessionCreated fires -> re-routes -> permanent silence loop.
+    // Query BOTH eConsole & eMultimedia first; skip COM write if both already point to `sinkEndpointId`!
+    bool alreadyPersistedBoth = false;
+    {
+        ComPtr<IAudioPolicyConfigFactoryVtbl> factory;
+        if (!acquirePolicyFactory(factory)) {
+            return false;
         }
-        return false;
+        if (!targetGuid.empty()) {
+            std::wstring curC, curM;
+            const bool hasC = getPersistedEndpointRoleWithFactory(factory.Get(), pid, eConsole, curC) &&
+                              !curC.empty() && (toLowerW(curC).find(targetGuid) != std::wstring::npos);
+            const bool hasM = getPersistedEndpointRoleWithFactory(factory.Get(), pid, eMultimedia, curM) &&
+                              !curM.empty() && (toLowerW(curM).find(targetGuid) != std::wstring::npos);
+            alreadyPersistedBoth = (hasC && hasM);
+        }
+        if (!alreadyPersistedBoth) {
+            if (!setPersistedEndpointWithFactory(factory.Get(), pid, &swd)) {
+                if (s_policyFaulted.load(std::memory_order_acquire)) {
+                    factoryReady_.store(false, std::memory_order_release);
+                    policyDegraded_.store(true, std::memory_order_release);
+                    std::lock_guard<std::mutex> lk(mu_);
+                    policyDegradedReason_ = "单应用路由调用触发安全熔断，已降级：请使用「全局应用」（通话/DAW 直通保护暂不可用）。";
+                }
+                return false;
+            }
+        }
     }
+    if (outWasAlreadyRouted) *outWasAlreadyRouted = alreadyPersistedBoth;
 
     const uint64_t ct = queryProcessCreationTime(pid);
     const std::wstring appId = queryProcessAppIdentity(pid);
@@ -1036,8 +1064,14 @@ bool AppRouter::routeProcess(uint32_t pid, const std::wstring& exeName,
     pruneDeadRoutesLocked();
 
     bool updated = false;
+    bool stateUnchanged = false;
     for (auto& r : routed_) {
         if (r.pid == pid) {
+            stateUnchanged = (r.targetSinkId == sinkEndpointId) &&
+                             (r.persistedGameProfile == persistAcrossExit) &&
+                             (r.creationTime == ct) &&
+                             (r.exeName == exeName) &&
+                             (appId.empty() || r.appIdentity == appId);
             r.exeName = exeName;
             if (!appId.empty()) r.appIdentity = appId;
             r.targetSinkId = sinkEndpointId;
@@ -1057,11 +1091,15 @@ bool AppRouter::routeProcess(uint32_t pid, const std::wstring& exeName,
         info.persistedGameProfile = persistAcrossExit;
         routed_.push_back(std::move(info));
     }
+    bool histAddedOrChanged = false;
     if (!exeName.empty() && isKnownVirtualSinkLocked(sinkEndpointId)) {
         const std::wstring lowExe = toLowerW(exeName);
         bool histFound = false;
         for (auto& h : routedExeHistory_) {
             if (toLowerW(h.exeName) == lowExe) {
+                if (h.sinkEndpointId != sinkEndpointId || (!appId.empty() && h.appIdentity != appId)) {
+                    histAddedOrChanged = true;
+                }
                 h.sinkEndpointId = sinkEndpointId;
                 if (!appId.empty()) h.appIdentity = appId;
                 histFound = true;
@@ -1070,10 +1108,13 @@ bool AppRouter::routeProcess(uint32_t pid, const std::wstring& exeName,
         }
         if (!histFound) {
             routedExeHistory_.push_back({exeName, appId, sinkEndpointId});
+            histAddedOrChanged = true;
         }
     }
-    syncWatchdogShmLocked();
-    writeWalLocked();
+    if (!alreadyPersistedBoth || !stateUnchanged || histAddedOrChanged) {
+        syncWatchdogShmLocked();
+        writeWalLocked();
+    }
     return true;
 }
 

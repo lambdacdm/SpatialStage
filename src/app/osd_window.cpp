@@ -55,31 +55,36 @@ void OsdWindow::destroy() {
     }
 }
 
-bool OsdWindow::isTrueExclusiveFullscreenActive() {
-    QUERY_USER_NOTIFICATION_STATE st = QUNS_ACCEPTS_NOTIFICATIONS;
-    if (SUCCEEDED(SHQueryUserNotificationState(&st))) {
-        return st == QUNS_RUNNING_D3D_FULL_SCREEN;
-    }
-    return false;
-}
-
-void OsdWindow::showToast(const std::wstring& title, const std::wstring& subtitle, bool active) {
+void OsdWindow::showToast(const std::wstring& title, const std::wstring& subtitle,
+                          bool active, bool greenAccent) {
     if (!hwnd_ || !gdiplusOk_) return;
-    // Never interrupt True Exclusive Fullscreen D3D games!
-    if (isTrueExclusiveFullscreenActive()) return;
 
     title_ = title;
     subtitle_ = subtitle;
     active_ = active;
+    greenAccent_ = greenAccent;
 
-    // Position on upper-right edge of primary monitor work area
+    // Position on upper-right edge of the monitor hosting the active foreground window (multi-monitor gaming friendly!)
+    RECT wa{};
+    HWND fg = GetForegroundWindow();
+    HMONITOR hMon = fg ? MonitorFromWindow(fg, MONITOR_DEFAULTTOPRIMARY)
+                       : MonitorFromWindow(hwnd_, MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (hMon && GetMonitorInfoW(hMon, &mi)) {
+        wa = mi.rcWork;
+    } else {
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
+    }
+
+    // Move onto target monitor first so GetDpiForWindow reflects that monitor's per-monitor DPI
+    SetWindowPos(hwnd_, HWND_TOPMOST, wa.left, wa.top, 0, 0,
+                 SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOREDRAW);
     const UINT dpi = GetDpiForWindow(hwnd_);
-    const float scale = static_cast<float>(dpi) / 96.0f;
+    const float scale = (dpi > 0) ? (static_cast<float>(dpi) / 96.0f) : 1.0f;
     width_ = static_cast<int>(std::round(396.0f * scale));
     height_ = static_cast<int>(std::round(92.0f * scale));
 
-    RECT wa{};
-    SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
     const int margin = static_cast<int>(std::round(24.0f * scale));
     const int x = wa.right - width_ - margin;
     const int y = wa.top + static_cast<int>(std::round(56.0f * scale));
@@ -92,6 +97,9 @@ void OsdWindow::showToast(const std::wstring& title, const std::wstring& subtitl
     lastRenderedAlpha_ = -1;
     renderLayered(16);
     ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
+    // Re-assert HWND_TOPMOST after becoming visible so it reliably floats above Flip-Model / borderless fullscreen games
+    SetWindowPos(hwnd_, HWND_TOPMOST, x, y, width_, height_,
+                 SWP_NOACTIVATE | SWP_NOOWNERZORDER);
     SetTimer(hwnd_, kOsdTimerId, 16, nullptr); // ~60 FPS fade animation
 }
 
@@ -158,25 +166,34 @@ void OsdWindow::renderLayered(BYTE alpha) {
         Gdiplus::SolidBrush bgBrush(Gdiplus::Color(235, 22, 26, 35));
         g.FillPath(&bgBrush, &path);
 
-        // Crisp subtle border (accent-tinted when ON)
-        Gdiplus::Color borderCol = active_ ? Gdiplus::Color(215, 38, 216, 246)
-                                           : Gdiplus::Color(150, 110, 120, 138);
+        // Crisp subtle border (emerald green for native 5.1/7.1, cyan for 2.0 spatial, muted grey when OFF)
+        const bool isGreen = active_ && greenAccent_;
+        Gdiplus::Color borderCol = isGreen ? Gdiplus::Color(215, 52, 211, 153)
+                                 : (active_ ? Gdiplus::Color(215, 38, 216, 246)
+                                            : Gdiplus::Color(150, 110, 120, 138));
         Gdiplus::Pen borderPen(borderCol, 1.5f * sc);
         g.DrawPath(&borderPen, &path);
 
         // Left vertical accent pill bar
-        Gdiplus::SolidBrush pillBrush(active_ ? Gdiplus::Color(255, 38, 216, 246)
-                                              : Gdiplus::Color(255, 130, 140, 158));
+        Gdiplus::SolidBrush pillBrush(isGreen ? Gdiplus::Color(255, 52, 211, 153)
+                                    : (active_ ? Gdiplus::Color(255, 38, 216, 246)
+                                               : Gdiplus::Color(255, 130, 140, 158)));
         g.FillRectangle(&pillBrush, 14.0f * sc, 21.0f * sc, 4.0f * sc, 50.0f * sc);
 
         // Vector acoustic ring badge
         const float cx = 46.0f * sc;
         const float cy = 46.0f * sc;
-        Gdiplus::Pen ringPen(active_ ? Gdiplus::Color(225, 38, 216, 246) : Gdiplus::Color(160, 130, 140, 158), 1.9f * sc);
+        Gdiplus::Pen ringPen(isGreen ? Gdiplus::Color(230, 52, 211, 153)
+                           : (active_ ? Gdiplus::Color(225, 38, 216, 246)
+                                      : Gdiplus::Color(160, 130, 140, 158)), 1.9f * sc);
         g.DrawEllipse(&ringPen, cx - 15.0f * sc, cy - 15.0f * sc, 30.0f * sc, 30.0f * sc);
-        Gdiplus::Pen innerPen(active_ ? Gdiplus::Color(165, 52, 211, 153) : Gdiplus::Color(110, 120, 130, 145), 1.5f * sc);
+        Gdiplus::Pen innerPen(isGreen ? Gdiplus::Color(180, 110, 231, 183)
+                            : (active_ ? Gdiplus::Color(165, 52, 211, 153)
+                                       : Gdiplus::Color(110, 120, 130, 145)), 1.5f * sc);
         g.DrawEllipse(&innerPen, cx - 9.0f * sc, cy - 9.0f * sc, 18.0f * sc, 18.0f * sc);
-        Gdiplus::SolidBrush dotBrush(active_ ? Gdiplus::Color(255, 38, 216, 246) : Gdiplus::Color(200, 140, 150, 165));
+        Gdiplus::SolidBrush dotBrush(isGreen ? Gdiplus::Color(255, 52, 211, 153)
+                                   : (active_ ? Gdiplus::Color(255, 38, 216, 246)
+                                              : Gdiplus::Color(200, 140, 150, 165)));
         g.FillEllipse(&dotBrush, cx - 3.8f * sc, cy - 3.8f * sc, 7.6f * sc, 7.6f * sc);
 
         // Text (Microsoft YaHei UI — crisp readable sizing)

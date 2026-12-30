@@ -350,6 +350,12 @@ private:
     bool uiIsGreenMode_ = false;
     bool greenManualOverride_ = false;
     std::wstring lastGreenPrimaryExe_;
+    bool pendingNativeGreenOsd_ = false;
+    std::wstring pendingNativeGreenOsdExe_;
+    std::wstring lastGreenOsdExe_;
+    std::chrono::steady_clock::time_point lastGreenOsdAt_{};
+    std::chrono::steady_clock::time_point greenExitedAt_{};
+    bool hasExitedGreen_ = false;
     uint64_t greenSnapVersionAtEnter_ = 0;
     std::chrono::steady_clock::time_point greenReclassifyUntil_{};
 

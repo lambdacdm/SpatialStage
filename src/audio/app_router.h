@@ -51,8 +51,12 @@ public:
     std::string policyDegradedReason() const;
 
     // Route a running PID (sets BOTH eConsole and eMultimedia -> handles Spotify/games cleanly).
+    // Strictly idempotent: if BOTH eConsole and eMultimedia already point to `sinkEndpointId`,
+    // skips redundant SetPersistedDefaultAudioEndpoint calls (prevents Unity/FMOD infinite
+    // OnAudioDeviceChange feedback loops!) while still adopting the PID into SHM/WAL tracking.
     bool routeProcess(uint32_t pid, const std::wstring& exeName,
-                      const std::wstring& sinkEndpointId, bool persistAcrossExit = false);
+                      const std::wstring& sinkEndpointId, bool persistAcrossExit = false,
+                      bool* outWasAlreadyRouted = nullptr);
 
     // Restore a single PID back to Windows system default (nullptr).
     bool unrouteProcess(uint32_t pid);

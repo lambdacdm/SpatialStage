@@ -577,7 +577,7 @@ void SpatialStageApp::toggleSpatialEnabled(bool showOsd) {
                               : (isDiscOnly ? L"%ls  |  %.0f° 离散 7.1 环绕" : L"%ls  |  %.0f° 全景空间声场"),
                            sceneW.c_str(), config_.params.stretchMaxDeg);
             }
-            osd_.showToast(L"空间环绕声已启用", sub, true);
+            osd_.showToast(L"空间环绕声已启用", sub, true, uiIsGreenMode_);
         } else {
             const bool isHt = (config_.params.outputTarget != OutputTarget::Headphones);
             const bool hpBound = isHeadphoneBound();
@@ -634,7 +634,7 @@ void SpatialStageApp::selectScene(SceneSlot slot, bool isManual, bool showOsd) {
     trayHotkey_.updateTrayTooltip(config_.params.spatialEnabled, sceneW);
     if (showOsd && config_.osdEnabled) {
         osd_.showToast(uiIsGreenMode_ ? L"已切换多声道场景" : L"已切换声场场景",
-                       sceneW, config_.params.spatialEnabled);
+                       sceneW, config_.params.spatialEnabled, uiIsGreenMode_);
     }
 }
 
@@ -771,6 +771,24 @@ void SpatialStageApp::updateBlueGreenStateMachine() {
             if (!primaryExe.empty()) lastGreenPrimaryExe_ = primaryExe;
         }
 
+        // Queue one-shot native 5.1/7.1 OSD toast (strictly deduplicated against cutscene pauses & GamePreset OSD)
+        if (!smokeTestMode_ && config_.osdEnabled && config_.params.spatialEnabled) {
+            const bool longAbsence = hasExitedGreen_ &&
+                (std::chrono::duration_cast<std::chrono::seconds>(now - greenExitedAt_).count() >= 60);
+            if (longAbsence) {
+                lastGreenOsdExe_.clear();
+            }
+            const bool sameOsdApp = !primaryExe.empty() && !lastGreenOsdExe_.empty() &&
+                                    (_wcsicmp(primaryExe.c_str(), lastGreenOsdExe_.c_str()) == 0);
+            const bool recentAnon = primaryExe.empty() && lastGreenOsdAt_.time_since_epoch().count() != 0 &&
+                                    (std::chrono::duration_cast<std::chrono::seconds>(now - lastGreenOsdAt_).count() < 30);
+            if (!sameOsdApp && !recentAnon) {
+                pendingNativeGreenOsd_ = true;
+                pendingNativeGreenOsdExe_ = primaryExe;
+            }
+        }
+        hasExitedGreen_ = false;
+
         applyActiveSceneToParams();
         syncFlavorUiAfterSceneChange();
         syncHeadphoneUiAfterSceneChange();
@@ -796,6 +814,9 @@ void SpatialStageApp::updateBlueGreenStateMachine() {
         if (!exitingExe.empty()) lastGreenPrimaryExe_ = exitingExe;
 
         uiIsGreenMode_ = false;
+        pendingNativeGreenOsd_ = false;
+        greenExitedAt_ = now;
+        hasExitedGreen_ = true;
         applyActiveSceneToParams();
         syncFlavorUiAfterSceneChange();
         syncHeadphoneUiAfterSceneChange();
@@ -962,6 +983,22 @@ void SpatialStageApp::updateGamePresetStateMachine() {
     bool publishNeeded = false;
     if (dec.acousticChanged) {
         if (dec.acousticActive) {
+            // Switch the active UI scene tab to Game cleanly (preserving prior scene params before switching!)
+            if (activeSceneSlot() != SceneSlot::Game) {
+                if (!wasEngaged) {
+                    syncActiveParamsToCurrentScene();
+                }
+                suppressGameSceneOverride_ = true;
+                if (uiIsGreenMode_) config_.activeGreenScene = SceneSlot::Game;
+                else                config_.activeBlueScene = SceneSlot::Game;
+                applyActiveSceneToParams();
+                syncFlavorUiAfterSceneChange();
+                syncHeadphoneUiAfterSceneChange();
+                suppressGameSceneOverride_ = false;
+                trayHotkey_.updateTrayTooltip(
+                    config_.params.spatialEnabled,
+                    AudioDeviceManager::utf8ToWide(ConfigStore::sceneDisplayName(SceneSlot::Game)));
+            }
             applyGameAcousticOverlay(dec.effectiveAcoustic, uiIsGreenMode_);
             ++capsuleEpoch_;
             publishNeeded = true;
@@ -977,6 +1014,9 @@ void SpatialStageApp::updateGamePresetStateMachine() {
             ++capsuleEpoch_;
             publishNeeded = true;
             suppressGameSceneOverride_ = false;
+            trayHotkey_.updateTrayTooltip(
+                config_.params.spatialEnabled,
+                AudioDeviceManager::utf8ToWide(ConfigStore::sceneDisplayName(activeSceneSlot())));
         }
     }
 
@@ -1033,14 +1073,28 @@ void SpatialStageApp::updateGamePresetStateMachine() {
             (dec.effectiveMode == GamePresetMode::CompetitiveFps) ? L"竞技 FPS · 低延迟定位" :
             (dec.effectiveMode == GamePresetMode::Immersive3A)    ? L"3A 沉浸 · 宽声场低延迟" :
             (dec.effectiveMode == GamePresetMode::Custom)         ? L"自定义游戏预设" : L"游戏预设";
+        const std::wstring nativeTag = uiIsGreenMode_ ? L" · 原生多声道直通" : L"";
         if (dec.osdEvent == GameOsdEvent::Engaged || dec.osdEvent == GameOsdEvent::SwitchedGame) {
-            osd_.showToast(L"已自动切换游戏预设", dec.activeGameExe + L"  |  " + modeLabel, true);
+            osd_.showToast(L"已自动切换游戏预设", dec.activeGameExe + L"  |  " + modeLabel + nativeTag, true, uiIsGreenMode_);
+            if (uiIsGreenMode_) {
+                pendingNativeGreenOsd_ = false;
+                if (!dec.activeGameExe.empty()) lastGreenOsdExe_ = dec.activeGameExe;
+                lastGreenOsdAt_ = std::chrono::steady_clock::now();
+            }
         } else if (dec.osdEvent == GameOsdEvent::Restored) {
             const std::wstring sceneW = AudioDeviceManager::utf8ToWide(ConfigStore::sceneDisplayName(activeSceneSlot()));
-            osd_.showToast(L"游戏已退出 · 已还原预设", sceneW, config_.params.spatialEnabled);
+            osd_.showToast(L"游戏已退出 · 已还原预设", sceneW, config_.params.spatialEnabled, uiIsGreenMode_);
         } else if (dec.osdEvent == GameOsdEvent::ExclusiveDowngraded && !dec.blockingVoiceExe.empty()) {
             osd_.showToast(L"独占模式已自动回落共享低延迟",
-                           L"保护语音直通：" + dec.blockingVoiceExe, true);
+                           L"保护语音直通：" + dec.blockingVoiceExe, true, uiIsGreenMode_);
+        }
+    } else if (pendingNativeGreenOsd_) {
+        pendingNativeGreenOsd_ = false;
+        if (config_.osdEnabled && uiIsGreenMode_ && config_.params.spatialEnabled) {
+            const std::wstring sceneW = AudioDeviceManager::utf8ToWide(ConfigStore::sceneDisplayName(activeSceneSlot()));
+            osd_.showToast(L"已识别原生多声道直通", sceneW + L"  |  原生 5.1/7.1 无损渲染", true, true);
+            if (!pendingNativeGreenOsdExe_.empty()) lastGreenOsdExe_ = pendingNativeGreenOsdExe_;
+            lastGreenOsdAt_ = std::chrono::steady_clock::now();
         }
     }
 }

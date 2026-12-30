@@ -849,16 +849,37 @@ void AudioControlWorker::workerRefreshEndpoints(bool restartBridgeIfChanged, boo
 void AudioControlWorker::workerRefreshSessions() {
     wSessions_ = sentinel_.enumerateSessions(wActiveVirtualId_, wGameProfiles71_);
     if (!wGlobalModeRunning_ && !wActiveVirtualId_.empty()) {
-        AppRouter::PolicyScope policyScope(router_);
-        for (auto& s : wSessions_) {
-            bool anyPersisted = false;
-            for (uint32_t pid : s.allPids) {
-                if (policyScope.isProcessRoutedTo(pid, wActiveVirtualId_)) {
-                    anyPersisted = true;
-                    break;
+        std::vector<size_t> missedAutoRouteIdx;
+        {
+            AppRouter::PolicyScope policyScope(router_);
+            for (size_t i = 0; i < wSessions_.size(); ++i) {
+                auto& s = wSessions_[i];
+                bool anyPersisted = false;
+                for (uint32_t pid : s.allPids) {
+                    if (policyScope.isProcessRoutedTo(pid, wActiveVirtualId_)) {
+                        anyPersisted = true;
+                        break;
+                    }
+                }
+                s.isRoutedToVirtual = anyPersisted;
+                if (!anyPersisted && !s.isVoiceExcluded) {
+                    if (containsExeIgnoreCase(wAutoRouteApps_, s.exeName) ||
+                        containsExeIgnoreCase(wGameProfiles71_, s.exeName)) {
+                        missedAutoRouteIdx.push_back(i);
+                    }
                 }
             }
-            s.isRoutedToVirtual = anyPersisted;
+        }
+        // Safety net: if a newly launched app in autoRouteApps / gameProfiles71 missed OnSessionCreated,
+        // idempotently route it here so it never stays stuck at "未接入"!
+        if (!missedAutoRouteIdx.empty()) {
+            for (size_t idx : missedAutoRouteIdx) {
+                auto& s = wSessions_[idx];
+                const bool isGame71 = containsExeIgnoreCase(wGameProfiles71_, s.exeName);
+                if (router_.routeProcessGroup(s.allPids, s.exeName, wActiveVirtualId_, isGame71)) {
+                    s.isRoutedToVirtual = true;
+                }
+            }
         }
     } else {
         for (auto& s : wSessions_) {
@@ -909,8 +930,9 @@ void AudioControlWorker::workerHandleNewSession(uint32_t pid, const std::wstring
     const bool isAutoApp = containsExeIgnoreCase(wAutoRouteApps_, exeName);
     const bool isGame71  = containsExeIgnoreCase(wGameProfiles71_, exeName);
     if (isAutoApp || isGame71) {
-        router_.routeProcess(pid, exeName, wActiveVirtualId_, isGame71);
-        if (isGame71) {
+        bool wasAlreadyRouted = false;
+        router_.routeProcess(pid, exeName, wActiveVirtualId_, isGame71, &wasAlreadyRouted);
+        if (isGame71 && !wasAlreadyRouted) {
             enqueueOsdFromWorker(L"游戏 7.1 通道已自动接入",
                                  exeName + L"  ·  原生多声道零延迟直通", true);
         }

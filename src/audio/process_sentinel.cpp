@@ -573,12 +573,16 @@ bool ProcessSentinel::startSessionNotifications(NewSessionCallback cb) {
         ComPtr<IAudioSessionManager2> mgr;
         if (FAILED(dev->Activate(__uuidof(IAudioSessionManager2), CLSCTX_ALL, nullptr, &mgr))) continue;
 
-        ComPtr<IAudioSessionEnumerator> dummyEnum;
-        mgr->GetSessionEnumerator(&dummyEnum);
-
         ComPtr<SessionNotifyClient> client;
         client.Attach(new SessionNotifyClient(cb));
         if (SUCCEEDED(mgr->RegisterSessionNotification(client.Get()))) {
+            // Microsoft WASAPI docs require calling GetSessionEnumerator() + GetCount() AFTER
+            // RegisterSessionNotification() so Audiosrv activates OnSessionCreated delivery!
+            ComPtr<IAudioSessionEnumerator> primeEnum;
+            if (SUCCEEDED(mgr->GetSessionEnumerator(&primeEnum)) && primeEnum) {
+                int primeCount = 0;
+                primeEnum->GetCount(&primeCount);
+            }
             impl_->regs.push_back({mgr, client});
         }
     }
