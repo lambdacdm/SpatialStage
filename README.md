@@ -80,7 +80,7 @@
 ## 技术架构与配套论文（面向进阶玩家与音频工程师）
 
 如果你关心底层声学算法与客观测量数据，可以阅读随仓库附带的 **10 页英文技术论文**：
-- 论文源码与 PDF：[SpatialStage FP12: Phase-Preserving Orthogonal Stereo-to-Ambisonics Upmixing Co-Designed with Open Binaural Rendering (`paper/spatialstage_fp12.pdf`)](paper/spatialstage_fp12.pdf)（最新勘误已同步至 [`paper/spatialstage_fp12.tex`](paper/spatialstage_fp12.tex)）
+- 论文 PDF：[SpatialStage FP12: Phase-Preserving Orthogonal Stereo-to-Ambisonics Upmixing Co-Designed with Open Binaural Rendering (`paper/spatialstage_fp12.pdf`)](paper/spatialstage_fp12.pdf)（源码见 [`paper/spatialstage_fp12.tex`](paper/spatialstage_fp12.tex)）
 - 全部实测数据与复现脚本位于 [`paper/`](paper/)。
 
 > **比特精确承诺**：自 `v1.1.0` 发布论文以来，所有后续版本（直至 `v1.8.0`）在默认 `OBR KU100` 听音室正常听歌路径下，均通过自动化回归验证与 FP12 核心保持 **`0.000e+00`（逐样本比特精确一致）**。
@@ -98,7 +98,7 @@ FP12 彻底告别了传统频域级联减法上混的水声毛刺，也绕开了
    - **默认 OBR 3OA KU100 与多耳模统一管线**：启动时直接查表（0-ULP 预烘焙 6 档标准采样率标定）获取各房间最优侧向峰值锚点（`58°–61°`），避开 KU100 `90°` 对侧衍射陷坑与 `135°` ITD 悬崖；切换至 MIT KEMAR / SADIE H20 / SADIE D2 / 个人 `.sofa` 或商业影院/交响音乐厅时，无缝切入零延迟两级分区卷积 `AdjustableRoom3OADecoder`（全房间 BS.1770 等响度误差 `≤ 0.32 dB`）；
    - **物理 5.1/7.1 家庭影院**：自动跳过 HRTF，对齐物理标准音箱角并支持 LFE `-10 dB` 功放校准。
 
-### 客观基准实测速览（48 kHz，`3OAAmbient`，编译后 C++20，与论文表 2 / 表 4 / 图 5 严格一致）
+### 客观基准实测速览（48 kHz，`3OAAmbient`，编译后 C++20，与论文表 3 / 表 6 / 图 3 严格一致）
 
 | 测试维度 | Virtual 2.0 | 被动 7.1 矩阵 | 学术 Linear LS-PAE | 减法参考 7.1 (Eary) | **SpatialStage FP12 3OA** |
 |---|---:|---:|---:|---:|---:|
