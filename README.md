@@ -4,7 +4,20 @@
 
 无需折腾专业宿主软件（DAW）或复杂的音频路由，打开 Spotify、浏览器、本地播放器或游戏就能直接用——完全免费、原生 C++20 编写、单文件便携免安装（约 **`11.4 MiB`**）、`0` 实时堆分配、极低延迟与极低占用。
 
-> **立即下载**：前往 [Releases 页面](https://github.com/lambdacdm/SpatialStage/releases) 下载最新 Windows x64 便携压缩包（`SpatialStage-v*.zip`），解压后运行 `SpatialStage.exe` 即可。
+> **在线试听对比**：[**戴上耳机，前往 SpatialStage 展示页（30 秒零停顿 A/B 切换）↗**](https://lambdacdm.github.io/SpatialStage/) — 同一段真实引擎渲染音频（严格对齐 `-15.5 LUFS`、时间零偏移），直接切听原声 / 传统 7.1 / SpatialStage 全景 / 物理影院大厅 / 创意工坊。  
+> **立即下载**：前往 [Releases 页面](https://github.com/lambdacdm/SpatialStage/releases/latest) 下载最新 Windows x64 便携压缩包（`SpatialStage-v*.zip`），解压后运行 `SpatialStage.exe` 即可。
+
+![SpatialStage 主界面：135° 空间声场与虚拟房间控制](docs/images/ui_soundstage.webp)
+
+---
+
+## 界面预览
+
+| 空间创意工坊（3D 穹顶 + AI 两步脚本） | Pro-Q 16 段均衡与 8,849 款耳机校准 |
+| :---: | :---: |
+| ![空间创意工坊界面](docs/images/ui_workshop.webp) | ![Pro-Q 均衡与耳机优化界面](docs/images/ui_equalizer.webp) |
+| **1 分钟左右耳听觉校准与实测多耳模 / `.sofa`** | **按应用路由与低延迟实时诊断** |
+| ![个人听觉校准与多耳模界面](docs/images/ui_hearing.webp) | ![应用路由与音频诊断界面](docs/images/ui_apps.webp) |
 
 ---
 
@@ -159,7 +172,7 @@ SpatialStage/
 ├── paper/           # 10 页英文技术论文 LaTeX 源码、PDF、实测数据表与采集脚本
 ├── patches/         # AOMedia OAR/OBR MSVC C++20 与 3OA-only 精简补丁
 ├── scripts/         # 依赖拉取 setup_deps.ps1 与离线资产打包脚本
-└── docs/            # 架构设计、第一性原理调研、性能规划与验收账本
+└── docs/            # 界面截图（images/）、架构设计、第一性原理调研、性能规划与验收账本
 ```
 
 ---

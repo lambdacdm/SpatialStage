@@ -1,6 +1,6 @@
 # SpatialStage — 产品演进与高回报规划路线图（Roadmap）
 
-> **更新基线**：`003d7a6`（FP12 核心引擎 + Pro-Q 16 段参数均衡 + AutoEq 8850+ 耳机库 + 个人听觉校准 + 原生 `.sofa` 14ch/3OA MagLS 引擎 + 创意工坊 + 游戏 7.1 自动预设 + 5-Tab 界面架构）  
+> **更新基线**：`v1.8.0`（FP12 核心引擎 `0.000e+00` 比特等价 + 4 套实测多耳模 & `.sofa` 统一接入物理商业影院/交响音乐厅 + 44.1–192 kHz 低延迟 WASAPI 桥接与非低周期共享缓冲封顶 + Pro-Q 16 段均衡 + AutoEq 8,849 耳机库 + 个人左右耳听觉校准 + 14 款精选创意工坊 + 5-Tab 界面架构 + GitHub Pages 在线 A/B 展示页）  
 > **维护约定**：本文档汇总跨会话达成共识的**四大高回报规划方向**及**中长期技术演进备选池**，方便随时核对优先级与进度。
 
 ---
@@ -16,33 +16,28 @@
 
 ---
 
-### 🔥 2. 展示与转化基建（当前 **P0 最高 ROI**）
-- **现状痛点**：
-  - 当前 [`README.md`](../README.md) 仍停留在早期 v1.0 描述（仅提到 10 段图示 EQ），尚未体现 Pro-Q、AutoEq 8850+ 耳机库、听觉校准、`.sofa` 个人耳模、创意工坊、游戏自动预设与全新 5-Tab 界面；
-  - 缺少真实高质量软件截图，也缺少免版权的等响度在线盲听对比，新用户仅凭文字很难感知听感差距。
-- **待办拆解**：
-  1. **更新 `README.md`（中/英或精炼双语导览）**：同步全部核心能力、架构亮点、清晰区分“算法延迟（9.3 ms）”与“整机桥接延迟”，并补充真实界面截图（主界面 2.5D 穹顶 / 均衡 Pro-Q + 耳机库 / 听觉校准 / 创意工坊 / 应用与诊断）。
-  2. **零成本 GitHub Pages 在线盲听页（30 秒无缝 A/B 切换）**：
-     - 选取 2–3 段免版权公开素材（人声流行、宽声场器乐/电影片段、电子/鼓点），使用 `render_wav_bench` 导出严格等响度对比样本：**原声立体声 vs 传统矩阵/被动 7.1 vs SpatialStage FP12（及创意工坊示例）**；
-     - 静态单页 HTML + Web Audio API 实现毫秒级无卡顿同步切换，直接挂在 GitHub Pages 并在 README 首屏置顶链接。
-  3. **整理新一版 GitHub Release（如 `v1.2.0` / `v1.5.0`）**：核对版本号常量、更新日志（Changelog）与压缩包体积，让外部用户一键下载到最新全功能版本。
+### ✅ 2. 展示与转化基建（**P0 本地交付已完成，待推送上线**）
+- **已完成项**：
+  1. ✅ **更新 [`README.md`](../README.md) 并嵌入 5 张 DX11 实机高清截图**（`docs/images/ui_soundstage.webp` / `ui_workshop.webp` / `ui_equalizer.webp` / `ui_hearing.webp` / `ui_apps.webp`），同步 v1.8.0 全部核心能力、实测基准、论文链接与在线试听入口；
+  2. ✅ **GitHub Pages 在线无停顿 A/B 盲听展示页（本地孤儿分支 `gh-pages` 已就绪）**：
+     - 选取 3 首经完整 CC BY 署名核验的免版权曲目（流行女声 *Never Again*、电影管弦 *Ride The Wind*、80s 强鼓 *Falls Through Walls*），由真实 `SpatialEngine` 离线渲染 15 条音轨，统一对齐 **`-15.5 LUFS`** 且经 FFT 互相关补偿至 **`0.00 ms`** 延迟对齐；
+     - 静态单页（Editorial 暖纸质 + 深色专业听音台 + 中英双语 + 移动端零溢出）支持 Web Audio 毫秒级 5 档无停顿切换（原声 / 传统被动 7.1 / SpatialStage 135° / 物理影院或交响大厅 / 创意工坊 8D 绕头·教堂穹顶·节拍罗盘），置顶醒目下载入口与创意工坊展示；
+  3. ✅ **同步 [`.github/workflows/release.yml`](../.github/workflows/release.yml) 与 `v1.8.0` 版本元数据**：更新 `35/35` 测试项计数、在线试听页链接与 v1.8.0 发行说明模板。
+- **上线操作（待确认推送）**：推送 `main` 与 `gh-pages` 至 GitHub，在仓库 Settings → Pages 选择 `gh-pages / (root)`，并推送 `v1.8.0` Tag 触发自动打包发布。
 
 ---
 
-### 🛡️ 3. 发版前的稳定性与长期防崩溃护城河（**P1 紧随发布前/同步推进**）
+### 🛡️ 3. 发版前的稳定性与长期防崩溃护城河（**P1 核心代码项已完成，持续真机压测**）
 - **已完成部分**：
-  - ✅ `gui_app.cpp` 模块化拆分为 10 个独立页面文件（`3b35759`），维护边界清晰；
-  - ✅ `AudioPolicyConfig` 未公开接口 SEH 自检与无感降级（失效时不崩溃，自动提示回落全局应用，已入 `audio_bridge_tests`）；
-  - ✅ `ConfigStore` 原子写入迁移与无头 `IAudioTransport` / `AudioControlWorker` 解耦。
-- **待补齐项**：
-  1. **多硬件真实环境压测清单**：
-     - 高抖动蓝牙耳机（SBC/AAC/LDAC/aptX，验证漂移重采样与 `DeferredAutoBackoff` 不爆音、不死锁）；
-     - 多采样率 DAC 切换（`44.1 / 48 / 96 / 192 kHz`）与独占模式安全回落；
-     - 系统休眠/唤醒（`PBT_APMSUSPEND` / `PBT_APMRESUMEAUTOMATIC`）与 USB DAC 热插拔拔插恢复；
-     - 常见第三方虚拟驱动共存验证（VB-CABLE / Voicemeeter / VB-Matrix）。
-  2. **长测与测试代码维护**：
-     - 按需拆分体量较大的 `tests/dsp_tests.cpp` 为清晰的子套件，维持编译与排查速度；
-     - 验证 GitHub Actions CI（Release workflow）在最新依赖（含 `libmysofa`、AutoEq 数据等）下全绿灯打包。
+  - ✅ `gui_app.cpp` 模块化拆分为独立页面文件，`tests/dsp_tests.cpp` 拆分为 5 个子模块（共 35 项确定性门禁，支持 `--filter`）；
+  - ✅ `AudioPolicyConfig` 未公开接口 SEH 自检与无感降级（已入 `audio_bridge_tests`）；
+  - ✅ `ConfigStore` 原子写入迁移、无头 `IAudioTransport` / `AudioControlWorker` 解耦、44.1–192 kHz 采样率自适应与传统共享 DAC 缓冲封顶及自愈护栏；
+  - ✅ `release.yml` 已同步最新依赖与 35 项门禁说明。
+- **持续跟进（真机环境清单）**：
+  - 高抖动蓝牙耳机（SBC/AAC/LDAC/aptX，验证漂移重采样与 `DeferredAutoBackoff` 不爆音、不死锁）；
+  - 多采样率 DAC 切换（`44.1 / 48 / 96 / 192 kHz`）与独占模式安全回落；
+  - 系统休眠/唤醒（`PBT_APMSUSPEND` / `PBT_APMRESUMEAUTOMATIC`）与 USB DAC 热插拔恢复；
+  - 第三方虚拟驱动共存（VB-CABLE / Voicemeeter / VB-Matrix）与打 `v1.8.0` Tag 验证 GitHub Actions 全绿灯打包。
 
 ---
 
@@ -67,4 +62,4 @@
 | **3OA 球谐头部追踪（OpenTrack / IMU / 摄像头）** | 3OA 天然旋转不变，Wigner-D 旋转 `<0.2% CPU`、`0 ms` 音频延迟；解决头中效应的终极体验 | 中等（UDP 接收 OpenTrack 协议即可快速打通，硬件依赖用户摄像头/IMU） | 中期加分项（可作为独立可选开关接入） |
 | **环绕声 DSP 进阶（`.4` 顶置漫射穹顶 + 复协方差 ITD 优化）** | 补齐 3D 高度空间包裹感；修复古典 AB 间距话筒延时录音的实部翻相盲区 | 中等（纯 DSP、零额外延迟，需严格盲听与 10 曲回归保护） | 中期声学精进 |
 | **音乐专属流式 AI 分轨（Band-SCNet 等）** | 突破双声道混合香农天花板，人声独立锚定 + 伴奏 3D 展开（`~92 ms` 因果延迟，仅音乐场景启用） | 较高（ONNX/DirectML 推理集成、包体增大、独立异步线程架构） | 远期天花板突破 |
-| **主程序版本一致性与自动更新闭环** | 同步 `appVersionString()` 与 GitHub Release tag，打通新版本发布与用户内更新提醒 | 低（配合 P0 发布即可顺手完成） | 随下一次 Release 落地 |
+| **主程序版本一致性与自动更新闭环** | 同步 `appVersionString()` 与 GitHub Release tag，打通新版本发布与用户内更新提醒 | 低（`v1.8.0` 版本号与文档已统一，后续可补轻量 GitHub Release 检查提醒） | 版本对齐已完成，更新提醒按需补齐 |
