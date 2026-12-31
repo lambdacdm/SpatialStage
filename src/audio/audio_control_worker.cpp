@@ -24,6 +24,33 @@ bool containsExeIgnoreCase(const std::vector<std::wstring>& vec, const std::wstr
     return false;
 }
 
+std::wstring toLowerWideCopy(const std::wstring& s) {
+    std::wstring out = s;
+    for (wchar_t& c : out) {
+        if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c - L'A' + L'a');
+    }
+    return out;
+}
+
+bool pidsOverlap(const std::vector<uint32_t>& a, const std::vector<uint32_t>& b) noexcept {
+    for (uint32_t pa : a) {
+        if (pa == 0) continue;
+        for (uint32_t pb : b) {
+            if (pa == pb) return true;
+        }
+    }
+    return false;
+}
+
+void mergeUniquePids(std::vector<uint32_t>& dst, const std::vector<uint32_t>& src) {
+    for (uint32_t p : src) {
+        if (p == 0) continue;
+        if (std::find(dst.begin(), dst.end(), p) == dst.end()) {
+            dst.push_back(p);
+        }
+    }
+}
+
 }  // namespace
 
 AudioControlWorker::AudioControlWorker(IAudioTransport& transport, const SpatialMeters& meters)
@@ -62,6 +89,7 @@ void AudioControlWorker::start(const AudioControlInitConfig& initCfg, WakeUiCall
     }
     {
         std::lock_guard<std::mutex> lk(inbox_->mu);
+        inbox_->taskMu = &taskMu_;
         inbox_->taskCv = &taskCv_;
         inbox_->alive = true;
         inbox_->pendingDevEvents.clear();
@@ -69,6 +97,7 @@ void AudioControlWorker::start(const AudioControlInitConfig& initCfg, WakeUiCall
         inbox_->devicesDirty.store(false, std::memory_order_relaxed);
         inbox_->sessionsDirty.store(false, std::memory_order_relaxed);
     }
+    wManualUnroutedExes_.clear();
 
     sessionPollQueued_.store(false, std::memory_order_release);
     fastOsShutdown_.store(false, std::memory_order_release);
@@ -85,11 +114,15 @@ void AudioControlWorker::detachWakeCallback() {
 }
 
 void AudioControlWorker::stop() {
-    controlStop_.store(true, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lk(taskMu_);
+        controlStop_.store(true, std::memory_order_release);
+    }
     transport_.signalStop();
     if (inbox_) {
         std::lock_guard<std::mutex> lk(inbox_->mu);
         inbox_->alive = false;
+        inbox_->taskMu = nullptr;
         inbox_->taskCv = nullptr;
     }
     taskCv_.notify_all();
@@ -105,11 +138,15 @@ void AudioControlWorker::stop() {
 
 void AudioControlWorker::stopForSystemShutdown(uint32_t maxWaitMs) {
     fastOsShutdown_.store(true, std::memory_order_release);
-    controlStop_.store(true, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lk(taskMu_);
+        controlStop_.store(true, std::memory_order_release);
+    }
     transport_.signalStop();
     if (inbox_) {
         std::lock_guard<std::mutex> lk(inbox_->mu);
         inbox_->alive = false;
+        inbox_->taskMu = nullptr;
         inbox_->taskCv = nullptr;
     }
     taskCv_.notify_all();
@@ -192,11 +229,12 @@ void AudioControlWorker::notifyUiWake() {
 
 void AudioControlWorker::enqueueOsdFromWorker(const std::wstring& title,
                                               const std::wstring& subtitle,
-                                              bool active) {
+                                              bool active,
+                                              bool greenAccent) {
     if (!wOsdEnabled_) return;
     {
         std::lock_guard<std::mutex> lk(osdMu_);
-        pendingOsds_.push_back({ title, subtitle, active });
+        pendingOsds_.push_back({ title, subtitle, active, greenAccent });
     }
     notifyUiWake();
 }
@@ -273,11 +311,16 @@ void AudioControlWorker::setAppRouted(std::vector<uint32_t> pids,
     postControlTask([this, pids = std::move(pids), exeName = std::move(exeName),
                      route, list = std::move(updatedAutoRouteApps)]() {
         wAutoRouteApps_ = list;
-        if (route && !wActiveVirtualId_.empty() && !wGlobalModeRunning_ &&
-            !ProcessSentinel::isVoiceExcludedExe(exeName)) {
-            router_.routeProcessGroup(pids, exeName, wActiveVirtualId_, false);
-        } else if (!route) {
+        if (route) {
+            workerClearManualUnroute(exeName);
+            if (!wActiveVirtualId_.empty() && !wGlobalModeRunning_ &&
+                !ProcessSentinel::isVoiceExcludedExe(exeName)) {
+                const bool isGame71 = containsExeIgnoreCase(wGameProfiles71_, exeName);
+                router_.routeProcessGroup(pids, exeName, wActiveVirtualId_, isGame71);
+            }
+        } else {
             router_.unrouteProcessGroup(pids, exeName);
+            workerRecordManualUnroute(exeName, pids);
         }
         workerRefreshSessions();
     });
@@ -291,9 +334,11 @@ void AudioControlWorker::routeAllEligibleApps(std::vector<AudioSessionEntry> app
             workerRefreshSessions();
             return;
         }
+        wManualUnroutedExes_.clear();
         for (const auto& s : apps) {
             if (!s.isVoiceExcluded && !ProcessSentinel::isVoiceExcludedExe(s.exeName)) {
-                router_.routeProcessGroup(s.allPids, s.exeName, wActiveVirtualId_, false);
+                const bool isGame71 = containsExeIgnoreCase(wGameProfiles71_, s.exeName);
+                router_.routeProcessGroup(s.allPids, s.exeName, wActiveVirtualId_, isGame71);
             }
         }
         workerRefreshSessions();
@@ -310,12 +355,23 @@ void AudioControlWorker::unrouteAllApps() {
             }
         }
         router_.unrouteAll(true);
-        workerRefreshSessions();
+        workerRefreshSessions(/*suppressAllGame71AsManual=*/true);
     });
 }
 
 void AudioControlWorker::setGameProfiles71(std::vector<std::wstring> updatedGameProfiles71) {
     postControlTask([this, list = std::move(updatedGameProfiles71)]() {
+        // Clear suppression for any exe newly added to (or removed from) gameProfiles71
+        for (const auto& exe : list) {
+            if (!containsExeIgnoreCase(wGameProfiles71_, exe)) {
+                workerClearManualUnroute(exe);
+            }
+        }
+        for (const auto& oldExe : wGameProfiles71_) {
+            if (!containsExeIgnoreCase(list, oldExe)) {
+                workerClearManualUnroute(oldExe);
+            }
+        }
         wGameProfiles71_ = list;
         for (auto& wg : wInstalledGames_) {
             wg.autoRoute71 = containsExeIgnoreCase(wGameProfiles71_, wg.exeName);
@@ -378,6 +434,7 @@ void AudioControlWorker::onPowerSuspend() {
 void AudioControlWorker::onPowerResume() {
     if (controlStop_.load(std::memory_order_acquire)) return;
     if (inbox_) {
+        std::lock_guard<std::mutex> lk(taskMu_);
         inbox_->devicesDirty.store(true, std::memory_order_release);
         inbox_->sessionsDirty.store(true, std::memory_order_release);
     }
@@ -433,22 +490,21 @@ void AudioControlWorker::controlWorkerMain() {
         bool propDebounceDue = false;
         {
             std::unique_lock<std::mutex> lk(taskMu_);
-            auto waitDur = std::chrono::milliseconds(150);
-            if (wPropDebouncePending_) {
-                const auto nowW = std::chrono::steady_clock::now();
-                if (nowW >= wPropDebounceUntil_) {
-                    waitDur = std::chrono::milliseconds(0);
-                } else {
-                    const auto rem = std::chrono::duration_cast<std::chrono::milliseconds>(wPropDebounceUntil_ - nowW);
-                    waitDur = std::min(waitDur, rem + std::chrono::milliseconds(1));
-                }
-            }
-            taskCv_.wait_for(lk, waitDur, [&]() {
+            auto pred = [&]() {
                 return controlStop_.load(std::memory_order_acquire) ||
                        !taskQueue_.empty() ||
                        inbox_->devicesDirty.load(std::memory_order_acquire) ||
                        inbox_->sessionsDirty.load(std::memory_order_acquire);
-            });
+            };
+            if (wPropDebouncePending_) {
+                const auto nowW = std::chrono::steady_clock::now();
+                if (nowW < wPropDebounceUntil_) {
+                    taskCv_.wait_until(lk, wPropDebounceUntil_, pred);
+                }
+            } else {
+                // Zero-wakeup idle sleep: every mutator of pred() holds taskMu_ before notify!
+                taskCv_.wait(lk, pred);
+            }
 
             if (controlStop_.load(std::memory_order_acquire)) break;
 
@@ -572,7 +628,12 @@ void AudioControlWorker::workerInitializeAudio() {
         std::lock_guard<std::mutex> lk(inboxRef->mu);
         if (!inboxRef->alive) return;
         inboxRef->pendingNewSessions.emplace_back(pid, exe);
-        inboxRef->sessionsDirty.store(true, std::memory_order_release);
+        if (inboxRef->taskMu) {
+            std::lock_guard<std::mutex> tlk(*inboxRef->taskMu);
+            inboxRef->sessionsDirty.store(true, std::memory_order_release);
+        } else {
+            inboxRef->sessionsDirty.store(true, std::memory_order_release);
+        }
         if (inboxRef->taskCv) inboxRef->taskCv->notify_one();
     });
 
@@ -580,7 +641,12 @@ void AudioControlWorker::workerInitializeAudio() {
         std::lock_guard<std::mutex> lk(inboxRef->mu);
         if (!inboxRef->alive) return;
         inboxRef->pendingDevEvents.emplace_back(id, ev);
-        inboxRef->devicesDirty.store(true, std::memory_order_release);
+        if (inboxRef->taskMu) {
+            std::lock_guard<std::mutex> tlk(*inboxRef->taskMu);
+            inboxRef->devicesDirty.store(true, std::memory_order_release);
+        } else {
+            inboxRef->devicesDirty.store(true, std::memory_order_release);
+        }
         if (inboxRef->taskCv) inboxRef->taskCv->notify_one();
     });
 
@@ -846,37 +912,125 @@ void AudioControlWorker::workerRefreshEndpoints(bool restartBridgeIfChanged, boo
     publishSnapshotFromWorker();
 }
 
-void AudioControlWorker::workerRefreshSessions() {
+void AudioControlWorker::workerRecordManualUnroute(const std::wstring& exeName,
+                                                   const std::vector<uint32_t>& hintPids) {
+    if (exeName.empty()) return;
+    std::vector<uint32_t> livePids = AppRouter::findLivePidsByExeName(exeName);
+    if (livePids.empty()) {
+        // Process already exited — do not leave stale suppression behind!
+        wManualUnroutedExes_.erase(toLowerWideCopy(exeName));
+        return;
+    }
+    mergeUniquePids(livePids, hintPids);
+    wManualUnroutedExes_[toLowerWideCopy(exeName)] = std::move(livePids);
+}
+
+void AudioControlWorker::workerClearManualUnroute(const std::wstring& exeName) {
+    if (exeName.empty()) return;
+    wManualUnroutedExes_.erase(toLowerWideCopy(exeName));
+}
+
+bool AudioControlWorker::workerIsManuallyUnroutedInstance(const std::wstring& exeName,
+                                                          const std::vector<uint32_t>& candidatePids) {
+    if (exeName.empty() || wManualUnroutedExes_.empty()) return false;
+    const std::wstring key = toLowerWideCopy(exeName);
+    auto it = wManualUnroutedExes_.find(key);
+    if (it == wManualUnroutedExes_.end()) return false;
+
+    if (pidsOverlap(it->second, candidatePids)) {
+        mergeUniquePids(it->second, candidatePids);
+        return true;
+    }
+    // Check live OS PIDs (Toolhelp32 snapshot, zero OpenProcess) to distinguish a sibling worker PID
+    // of the still-running instance from a brand-new relaunch after exit!
+    const std::vector<uint32_t> livePids = AppRouter::findLivePidsByExeName(exeName);
+    if (pidsOverlap(it->second, livePids)) {
+        mergeUniquePids(it->second, livePids);
+        mergeUniquePids(it->second, candidatePids);
+        return true;
+    }
+    wManualUnroutedExes_.erase(it);
+    return false;
+}
+
+void AudioControlWorker::workerPruneManualUnroutedExes() {
+    if (wManualUnroutedExes_.empty()) return;
+    for (auto it = wManualUnroutedExes_.begin(); it != wManualUnroutedExes_.end(); ) {
+        bool stillAlive = false;
+        for (const auto& s : wSessions_) {
+            if (_wcsicmp(s.exeName.c_str(), it->first.c_str()) == 0 && pidsOverlap(it->second, s.allPids)) {
+                mergeUniquePids(it->second, s.allPids);
+                stillAlive = true;
+                break;
+            }
+        }
+        if (!stillAlive) {
+            const std::vector<uint32_t> livePids = AppRouter::findLivePidsByExeName(it->first);
+            if (pidsOverlap(it->second, livePids)) {
+                mergeUniquePids(it->second, livePids);
+                stillAlive = true;
+            }
+        }
+        if (!stillAlive) it = wManualUnroutedExes_.erase(it);
+        else             ++it;
+    }
+}
+
+void AudioControlWorker::workerRefreshSessions(bool suppressAllGame71AsManual) {
     wSessions_ = sentinel_.enumerateSessions(wActiveVirtualId_, wGameProfiles71_);
+    workerPruneManualUnroutedExes();
+
     if (!wGlobalModeRunning_ && !wActiveVirtualId_.empty()) {
-        std::vector<size_t> missedAutoRouteIdx;
+        struct MissedAutoRouteItem {
+            size_t sessionIdx = 0;
+            std::vector<uint32_t> unroutedPids;
+            bool isGame71 = false;
+        };
+        std::vector<MissedAutoRouteItem> missedItems;
+        std::vector<size_t> suppressGame71Indices;
         {
             AppRouter::PolicyScope policyScope(router_);
             for (size_t i = 0; i < wSessions_.size(); ++i) {
                 auto& s = wSessions_[i];
                 bool anyPersisted = false;
+                std::vector<uint32_t> unroutedPids;
                 for (uint32_t pid : s.allPids) {
                     if (policyScope.isProcessRoutedTo(pid, wActiveVirtualId_)) {
                         anyPersisted = true;
-                        break;
+                    } else if (pid != 0) {
+                        unroutedPids.push_back(pid);
                     }
                 }
                 s.isRoutedToVirtual = anyPersisted;
-                if (!anyPersisted && !s.isVoiceExcluded) {
-                    if (containsExeIgnoreCase(wAutoRouteApps_, s.exeName) ||
-                        containsExeIgnoreCase(wGameProfiles71_, s.exeName)) {
-                        missedAutoRouteIdx.push_back(i);
+
+                const bool inGame71 = containsExeIgnoreCase(wGameProfiles71_, s.exeName);
+                if (suppressAllGame71AsManual) {
+                    if (inGame71) suppressGame71Indices.push_back(i);
+                    continue;
+                }
+                if (!unroutedPids.empty() && !s.isVoiceExcluded && router_.isPolicyFactoryReady()) {
+                    const bool isAutoApp = containsExeIgnoreCase(wAutoRouteApps_, s.exeName);
+                    const bool isGame71  = inGame71 && !workerIsManuallyUnroutedInstance(s.exeName, s.allPids);
+                    if (isAutoApp || isGame71) {
+                        missedItems.push_back({ i, std::move(unroutedPids), isGame71 });
                     }
                 }
             }
         }
-        // Safety net: if a newly launched app in autoRouteApps / gameProfiles71 missed OnSessionCreated,
-        // idempotently route it here so it never stays stuck at "未接入"!
-        if (!missedAutoRouteIdx.empty()) {
-            for (size_t idx : missedAutoRouteIdx) {
+        if (suppressAllGame71AsManual) {
+            for (size_t idx : suppressGame71Indices) {
                 auto& s = wSessions_[idx];
-                const bool isGame71 = containsExeIgnoreCase(wGameProfiles71_, s.exeName);
-                if (router_.routeProcessGroup(s.allPids, s.exeName, wActiveVirtualId_, isGame71)) {
+                if (s.isRoutedToVirtual) {
+                    router_.unrouteProcessGroup(s.allPids, s.exeName);
+                    s.isRoutedToVirtual = false;
+                }
+                workerRecordManualUnroute(s.exeName, s.allPids);
+            }
+        } else if (!missedItems.empty()) {
+            // Safety net: idempotently route newly launched apps or sibling PIDs that missed OnSessionCreated.
+            for (const auto& item : missedItems) {
+                auto& s = wSessions_[item.sessionIdx];
+                if (router_.routeProcessGroup(item.unroutedPids, s.exeName, wActiveVirtualId_, item.isGame71)) {
                     s.isRoutedToVirtual = true;
                 }
             }
@@ -928,13 +1082,14 @@ void AudioControlWorker::workerHandleNewSession(uint32_t pid, const std::wstring
     }
     if (ProcessSentinel::isVoiceExcludedExe(exeName)) return;
     const bool isAutoApp = containsExeIgnoreCase(wAutoRouteApps_, exeName);
-    const bool isGame71  = containsExeIgnoreCase(wGameProfiles71_, exeName);
+    const bool isGame71  = containsExeIgnoreCase(wGameProfiles71_, exeName) &&
+                           !workerIsManuallyUnroutedInstance(exeName, {pid});
     if (isAutoApp || isGame71) {
         bool wasAlreadyRouted = false;
-        router_.routeProcess(pid, exeName, wActiveVirtualId_, isGame71, &wasAlreadyRouted);
-        if (isGame71 && !wasAlreadyRouted) {
+        const bool routedOk = router_.routeProcess(pid, exeName, wActiveVirtualId_, isGame71, &wasAlreadyRouted);
+        if (routedOk && isGame71 && !wasAlreadyRouted) {
             enqueueOsdFromWorker(L"游戏 7.1 通道已自动接入",
-                                 exeName + L"  ·  原生多声道零延迟直通", true);
+                                 exeName + L"  ·  原生多声道零延迟直通", true, /*greenAccent=*/true);
         }
     }
 }

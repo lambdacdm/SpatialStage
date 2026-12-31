@@ -533,6 +533,102 @@ void ws3oaProcessBinsAvx2(const UpmixerFrameKernelArgs& args) noexcept {
     *args.outQuadE += hsum256(accQuadE);
 }
 
+void pffftDualEarMac1Avx2(const float* x, const float* kL, const float* kR,
+                          float* accL, float* accR, int n) noexcept {
+    const float oldL0 = accL[0], oldL4 = accL[4];
+    const float oldR0 = accR[0], oldR4 = accR[4];
+    const __m256 vSignLow = _mm256_setr_ps(-0.0f, -0.0f, -0.0f, -0.0f, +0.0f, +0.0f, +0.0f, +0.0f);
+
+    for (int i = 0; i < n; i += 8) {
+        __m256 aL = _mm256_load_ps(accL + i);
+        __m256 aR = _mm256_load_ps(accR + i);
+
+        const __m256 xRi = _mm256_load_ps(x + i);
+        const __m256 xIr = _mm256_permute2f128_ps(xRi, xRi, 0x01);
+        const __m256 xNiPr = _mm256_xor_ps(xIr, vSignLow);
+
+        const __m256 kLRr = _mm256_broadcast_ps(reinterpret_cast<const __m128*>(kL + i));
+        const __m256 kLIi = _mm256_broadcast_ps(reinterpret_cast<const __m128*>(kL + i + 4));
+        aL = _mm256_fmadd_ps(xRi, kLRr, aL);
+        aL = _mm256_fmadd_ps(xNiPr, kLIi, aL);
+
+        const __m256 kRRr = _mm256_broadcast_ps(reinterpret_cast<const __m128*>(kR + i));
+        const __m256 kRIi = _mm256_broadcast_ps(reinterpret_cast<const __m128*>(kR + i + 4));
+        aR = _mm256_fmadd_ps(xRi, kRRr, aR);
+        aR = _mm256_fmadd_ps(xNiPr, kRIi, aR);
+
+        _mm256_store_ps(accL + i, aL);
+        _mm256_store_ps(accR + i, aR);
+    }
+
+    accL[0] = oldL0 + x[0] * kL[0];
+    accL[4] = oldL4 + x[4] * kL[4];
+    accR[0] = oldR0 + x[0] * kR[0];
+    accR[4] = oldR4 + x[4] * kR[4];
+}
+
+void pffftDualEarMac2Avx2(const float* x0, const float* kL0, const float* kR0,
+                          const float* x1, const float* kL1, const float* kR1,
+                          float* accL, float* accR, int n) noexcept {
+    const float oldL0 = accL[0], oldL4 = accL[4];
+    const float oldR0 = accR[0], oldR4 = accR[4];
+    const __m256 vSignLow = _mm256_setr_ps(-0.0f, -0.0f, -0.0f, -0.0f, +0.0f, +0.0f, +0.0f, +0.0f);
+
+    for (int i = 0; i < n; i += 8) {
+        __m256 aL = _mm256_load_ps(accL + i);
+        __m256 aR = _mm256_load_ps(accR + i);
+
+        {
+            const __m256 xRi = _mm256_load_ps(x0 + i);
+            const __m256 xIr = _mm256_permute2f128_ps(xRi, xRi, 0x01);
+            const __m256 xNiPr = _mm256_xor_ps(xIr, vSignLow);
+
+            const __m256 kLRr = _mm256_broadcast_ps(reinterpret_cast<const __m128*>(kL0 + i));
+            const __m256 kLIi = _mm256_broadcast_ps(reinterpret_cast<const __m128*>(kL0 + i + 4));
+            aL = _mm256_fmadd_ps(xRi, kLRr, aL);
+            aL = _mm256_fmadd_ps(xNiPr, kLIi, aL);
+
+            const __m256 kRRr = _mm256_broadcast_ps(reinterpret_cast<const __m128*>(kR0 + i));
+            const __m256 kRIi = _mm256_broadcast_ps(reinterpret_cast<const __m128*>(kR0 + i + 4));
+            aR = _mm256_fmadd_ps(xRi, kRRr, aR);
+            aR = _mm256_fmadd_ps(xNiPr, kRIi, aR);
+        }
+        {
+            const __m256 xRi = _mm256_load_ps(x1 + i);
+            const __m256 xIr = _mm256_permute2f128_ps(xRi, xRi, 0x01);
+            const __m256 xNiPr = _mm256_xor_ps(xIr, vSignLow);
+
+            const __m256 kLRr = _mm256_broadcast_ps(reinterpret_cast<const __m128*>(kL1 + i));
+            const __m256 kLIi = _mm256_broadcast_ps(reinterpret_cast<const __m128*>(kL1 + i + 4));
+            aL = _mm256_fmadd_ps(xRi, kLRr, aL);
+            aL = _mm256_fmadd_ps(xNiPr, kLIi, aL);
+
+            const __m256 kRRr = _mm256_broadcast_ps(reinterpret_cast<const __m128*>(kR1 + i));
+            const __m256 kRIi = _mm256_broadcast_ps(reinterpret_cast<const __m128*>(kR1 + i + 4));
+            aR = _mm256_fmadd_ps(xRi, kRRr, aR);
+            aR = _mm256_fmadd_ps(xNiPr, kRIi, aR);
+        }
+
+        _mm256_store_ps(accL + i, aL);
+        _mm256_store_ps(accR + i, aR);
+    }
+
+    accL[0] = oldL0 + x0[0] * kL0[0] + x1[0] * kL1[0];
+    accL[4] = oldL4 + x0[4] * kL0[4] + x1[4] * kL1[4];
+    accR[0] = oldR0 + x0[0] * kR0[0] + x1[0] * kR1[0];
+    accR[4] = oldR4 + x0[4] * kR0[4] + x1[4] * kR1[4];
+}
+
+void pffftScaleDualEarAvx2(float* accL, float* accR, float scale, int n) noexcept {
+    const __m256 vS = _mm256_set1_ps(scale);
+    for (int i = 0; i < n; i += 16) {
+        _mm256_store_ps(accL + i,     _mm256_mul_ps(_mm256_load_ps(accL + i),     vS));
+        _mm256_store_ps(accL + i + 8, _mm256_mul_ps(_mm256_load_ps(accL + i + 8), vS));
+        _mm256_store_ps(accR + i,     _mm256_mul_ps(_mm256_load_ps(accR + i),     vS));
+        _mm256_store_ps(accR + i + 8, _mm256_mul_ps(_mm256_load_ps(accR + i + 8), vS));
+    }
+}
+
 }  // namespace spatial
 
 #endif  // SPATIALSTAGE_HAS_X86_AVX2_KERNEL

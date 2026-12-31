@@ -107,6 +107,12 @@ public:
 
     // RT-safe read of active slot timing & bass alignment metrics (published atomically with slot!).
     PinnaSlotMetrics activeMetricsRt() const noexcept;
+    bool hasPendingOrFadeRt() const noexcept {
+        return (rtFadeRem_ > 0) || (pendingSlot_.load(std::memory_order_acquire) >= 0);
+    }
+    void advanceSilentBlockRt() noexcept {
+        fdlHead_ = (fdlHead_ + 1) & (kMaxParts - 1);
+    }
     // Diagnostic helper verifying lazy RAM deferral (false on default KU100 boot until first build!).
     bool isRtAllocated() const noexcept { return rtReady_.load(std::memory_order_acquire); }
 

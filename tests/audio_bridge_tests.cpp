@@ -25,6 +25,7 @@
 #ifndef SPATIAL_AUDIO_BRIDGE_STANDALONE_TEST
 #include "app/autoeq_store.h"
 #include "app/config_store.h"
+#include "app/scene_osd_coordinator.h"
 #include "app/update_checker.h"
 #include "audio/app_router.h"
 #include "audio/audio_control_worker.h"
@@ -2286,6 +2287,131 @@ static void testSharedFallbackRenderCapAndGuard() {
     }
 }
 
+#ifndef SPATIAL_AUDIO_BRIDGE_STANDALONE_TEST
+static void testSceneOsdCoordinatorAndWorkerZeroWakeup() {
+    std::printf("\n=== SceneOsdCoordinator (7 Deterministic Cases) & AudioControlWorker Zero-Wakeup Shutdown ===\n");
+
+    // Case 1: Stale pre-launch snapshot defers Native 7.1 OSD -> fresh GamePreset suppresses duplicate toast
+    {
+        SceneOsdCoordinator c;
+        const auto ent = c.onEnterGreen(1000, /*snapVer=*/10, true, false, true, true, SceneSlot::Custom, L"");
+        const auto pStale = c.pollPendingNativeGreenOsd(1050, /*snapVer=*/10, true, true, true, L"");
+        const auto rec = c.onGreenTick(1120, /*snapVer=*/11, SceneSlot::Custom, SceneSlot::Game, L"cs2.exe");
+        c.onGamePresetOsdShown(L"cs2.exe", 1120);
+        const auto pPost = c.pollPendingNativeGreenOsd(1120, /*snapVer=*/11, true, true, true, L"cs2.exe");
+        CHECK(ent.shouldRequestSessionRefresh && !pStale.shouldShowToast &&
+              rec.shouldSwitchScene && rec.newGreenScene == SceneSlot::Game &&
+              !pPost.shouldShowToast && !c.hasPendingNativeGreenOsd(),
+              "Case 1: Stale snap defers OSD -> fresh GamePreset reclassifies & suppresses duplicate toast");
+    }
+
+    // Case 2: Stale Spotify session on Green enter -> fresh 7.1 game snapshot replaces stale exe & shows single toast
+    {
+        SceneOsdCoordinator c;
+        const auto ent = c.onEnterGreen(2000, /*snapVer=*/20, true, false, true, true, SceneSlot::Music, L"spotify.exe");
+        const auto pStale = c.pollPendingNativeGreenOsd(2050, /*snapVer=*/20, true, true, true, L"spotify.exe");
+        const auto rec = c.onGreenTick(2100, /*snapVer=*/21, SceneSlot::Music, SceneSlot::Game, L"bigwalk.exe");
+        const auto pFresh = c.pollPendingNativeGreenOsd(2100, /*snapVer=*/21, true, true, true, L"bigwalk.exe");
+        const auto pRepeat = c.pollPendingNativeGreenOsd(2150, /*snapVer=*/21, true, true, true, L"bigwalk.exe");
+        CHECK(ent.shouldSwitchScene && ent.newGreenScene == SceneSlot::Music &&
+              !pStale.shouldShowToast && rec.shouldSwitchScene && rec.newGreenScene == SceneSlot::Game &&
+              pFresh.shouldShowToast && !pRepeat.shouldShowToast && c.lastGreenPrimaryExe() == L"bigwalk.exe",
+              "Case 2: Stale Spotify snap ignored until fresh snap -> single Green toast for bigwalk.exe");
+    }
+
+    // Case 3: 5.1 movie dedup on quick re-entry (<60s), then clean re-arm after 65s absence
+    {
+        SceneOsdCoordinator c;
+        c.onEnterGreen(1000, 1, true, false, true, true, SceneSlot::Movie, L"mpv.exe");
+        const auto p1 = c.pollPendingNativeGreenOsd(1050, 2, true, true, true, L"mpv.exe");
+        c.onExitGreen(5000, L"mpv.exe");
+        // Quick re-entry 10s later -> deduped!
+        c.onEnterGreen(15000, 3, true, false, true, true, SceneSlot::Movie, L"mpv.exe");
+        const auto p2 = c.pollPendingNativeGreenOsd(15050, 4, true, true, true, L"mpv.exe");
+        c.onExitGreen(20000, L"mpv.exe");
+        // Long absence (65s later) -> clears lastGreenOsdExe_ -> re-arms!
+        c.onEnterGreen(85000, 5, true, false, true, true, SceneSlot::Movie, L"mpv.exe");
+        const auto p3 = c.pollPendingNativeGreenOsd(85050, 6, true, true, true, L"mpv.exe");
+        CHECK(p1.shouldShowToast && !p2.shouldShowToast && p3.shouldShowToast,
+              "Case 3: 5.1 movie OSD fires once, dedups within 10s, re-arms after 65s absence");
+    }
+
+    // Case 4: Anonymous 5.1 stream waits for exact 450 ms deadline -> fires once -> 30s anon dedup
+    {
+        SceneOsdCoordinator c;
+        c.onEnterGreen(1000, 10, true, false, true, true, SceneSlot::Custom, L"");
+        const auto pEarly = c.pollPendingNativeGreenOsd(1449, 11, true, true, true, L"");
+        const auto pDue   = c.pollPendingNativeGreenOsd(1450, 11, true, true, true, L"");
+        c.onExitGreen(2000, L"");
+        c.onEnterGreen(10000, 12, true, false, true, true, SceneSlot::Custom, L"");
+        const auto pDedup = c.pollPendingNativeGreenOsd(10500, 13, true, true, true, L"");
+        CHECK(!pEarly.shouldShowToast && pDue.shouldShowToast && !pDedup.shouldShowToast,
+              "Case 4: Anonymous 5.1 stream holds until 450 ms deadline, fires once, dedups within 30s");
+    }
+
+    // Case 5: Brief 100 ms Green glitch cancels pending toast cleanly
+    {
+        SceneOsdCoordinator c;
+        c.onEnterGreen(1000, 10, true, false, true, true, SceneSlot::Custom, L"");
+        c.onExitGreen(1100, L"");
+        const auto pAfter = c.pollPendingNativeGreenOsd(1600, 11, true, true, true, L"");
+        CHECK(!c.hasPendingNativeGreenOsd() && !pAfter.shouldShowToast,
+              "Case 5: Brief 100 ms Green glitch cancels pending toast cleanly");
+    }
+
+    // Case 6: Cross-plane Green -> Blue 4s exit-grace restores BOTH planes independently
+    {
+        SceneOsdCoordinator c;
+        SceneSlot activeBlue = SceneSlot::Music;
+        SceneSlot activeGreen = SceneSlot::Movie;
+        c.setGreenModeDirect(true);
+        c.saveSceneBeforeGameSwitch(true, activeGreen);
+        activeGreen = SceneSlot::Game;
+        // During 4s exit grace, audio drops to 2.0 (Blue plane!) -> GamePreset switches Blue to Game too
+        c.setGreenModeDirect(false);
+        c.saveSceneBeforeGameSwitch(false, activeBlue);
+        activeBlue = SceneSlot::Game;
+        // Game exits -> MUST restore BOTH activeBlue==Music AND activeGreen==Movie!
+        c.restoreSavedGameScenes(activeBlue, activeGreen, SceneSlot::Custom);
+        CHECK(activeBlue == SceneSlot::Music && activeGreen == SceneSlot::Movie,
+              "Case 6: Cross-plane Green->Blue exit restores both Blue=%d(Music) & Green=%d(Movie)",
+              static_cast<int>(activeBlue), static_cast<int>(activeGreen));
+    }
+
+    // Case 7: Cross-plane Blue -> Green -> Green exit restores BOTH planes without clobbering Blue
+    {
+        SceneOsdCoordinator c;
+        SceneSlot activeBlue = SceneSlot::Music;
+        SceneSlot activeGreen = SceneSlot::Custom;
+        c.setGreenModeDirect(false);
+        c.saveSceneBeforeGameSwitch(false, activeBlue);
+        activeBlue = SceneSlot::Game;
+        // Game later opens 7.1 stream (Green plane!)
+        c.setGreenModeDirect(true);
+        c.saveSceneBeforeGameSwitch(true, activeGreen);
+        activeGreen = SceneSlot::Game;
+        c.restoreSavedGameScenes(activeBlue, activeGreen, SceneSlot::Movie);
+        CHECK(activeBlue == SceneSlot::Music && activeGreen == SceneSlot::Custom,
+              "Case 7: Cross-plane Blue->Green exit restores both Blue=%d(Music) & Green=%d(Custom)",
+              static_cast<int>(activeBlue), static_cast<int>(activeGreen));
+    }
+
+    // Case 8: PendingWorkerOsd carries greenAccent flag cleanly & manual Scene selection cancels pending Green OSD
+    {
+        PendingWorkerOsd oDefault{};
+        PendingWorkerOsd oGreen{ L"原生 7.1 环绕", L"已自动接入", true, true };
+        SceneOsdCoordinator c;
+        c.onEnterGreen(1000, 10, true, false, true, true, SceneSlot::Custom, L"");
+        c.onManualSceneSelected();
+        const auto rec = c.onGreenTick(1050, 11, SceneSlot::Custom, SceneSlot::Game, L"cs2.exe");
+        const auto pol = c.pollPendingNativeGreenOsd(1500, 11, true, true, true, L"cs2.exe");
+        CHECK(!oDefault.greenAccent && oGreen.greenAccent &&
+              !c.hasPendingNativeGreenOsd() && !rec.shouldSwitchScene && !pol.shouldShowToast,
+              "Case 8: PendingWorkerOsd::greenAccent & manual Green scene override suppress auto-reclassify/OSD");
+    }
+}
+#endif
+
 int main() {
     testDriftResamplerSoak(+200.0);
     testDriftResamplerSoak(-200.0);
@@ -2307,6 +2433,7 @@ int main() {
     testConfigStoreV17AutoLoudnessAndMigration();
     testStep1ConfigMigrationSaveOrderRegression();
     testStep2MultiSampleRateBridgeAndConfig();
+    testSceneOsdCoordinatorAndWorkerZeroWakeup();
 #endif
 
     std::printf("\n============================================\n");

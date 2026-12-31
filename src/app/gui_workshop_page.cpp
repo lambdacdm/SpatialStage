@@ -367,7 +367,7 @@ bool SpatialStageApp::applyWorkshopScriptText(std::string_view raw,
         if (activeSceneSlot() != SceneSlot::Workshop) {
             if (uiIsGreenMode_) {
                 config_.activeGreenScene = SceneSlot::Workshop;
-                greenManualOverride_ = true;
+                sceneOsd_.onManualSceneSelected();
             } else {
                 config_.activeBlueScene = SceneSlot::Workshop;
             }

@@ -11,7 +11,6 @@
 #include "app/config_store.h"
 #include "app/gui_eq_internal.h"
 #include "app/workshop_presets.h"
-#include "dsp/custom_sofa_3oa.h"
 #include "dsp/discrete_pinna.h"
 #include "dsp/personal_hearing.h"
 #include "dsp/spatial_types.h"
@@ -294,7 +293,7 @@ struct EarUiState {
 
     // Cached active pinna / 3OA SOFA metrics & room sync tracker
     PinnaSlotMetrics pinnaMetrics{};
-    CustomSofa3OAMetrics custom3OAMetrics{};
+    float customSphereCoveragePct = 0.0f;
     bool customSupports3OA = false;
     RoomProfile lastBuiltPinnaRoom = RoomProfile::Ambient;
     VirtualRoom lastBuiltPinnaVirtualRoom = VirtualRoom::ListeningRoom;

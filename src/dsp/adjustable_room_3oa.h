@@ -113,6 +113,34 @@ public:
 
     // RT-safe state reset, block entry gate, and combined 2-stage dual-3OA processor (0-alloc, 0-lock!)
     void resetRtState() noexcept;
+    int allocatedMaxTailParts() const noexcept { return allocatedMaxTailParts_; }
+    bool hasActiveTransitionOrPendingRt(bool wantDir) const noexcept {
+        if (!poolAllocated_.load(std::memory_order_acquire) || !rt_) return true;
+        const auto& r = *rt_;
+        return (r.rtPrevSlot >= 0) ||
+               (r.rtStagedSlot >= 0) ||
+               (r.tailStageState != TailStageState::Idle) ||
+               r.tailStageReady ||
+               (!wantDir && r.dirDrainBlocks > 0) ||
+               (pendingPacked_.load(std::memory_order_acquire) != kEmptyPending);
+    }
+    // O(1) lockstep FDL & Stage-2 sub-block phase ticker during tray-idle silence auto-sleep
+    // (guarantees exact 0.000e+00 wakeup parity by keeping tailSub / headFdlHead / tailFdlHead aligned!).
+    void advanceSilentBlockRt() noexcept {
+        if (!poolAllocated_.load(std::memory_order_acquire) || !rt_) return;
+        auto& r = *rt_;
+        r.headFdlHead = (r.headFdlHead + 1) % kHeadParts;
+        if (r.dirDrainBlocks > 0) {
+            r.dirFdlHead = (r.dirFdlHead + 1) % kMaxDirectParts;
+        }
+        if (r.tailSub == 7) {
+            r.tailWorkIdx = (r.tailWorkIdx + 1) % 3;
+            if (allocatedMaxTailParts_ > 0) {
+                r.tailFdlHead = (r.tailFdlHead + 1) % allocatedMaxTailParts_;
+            }
+        }
+        r.tailSub = (r.tailSub + 1) & 7;
+    }
     bool prepareBlockRt(bool wantAdjustable, const AdjustableRoomSpecKey& reqKey,
                         bool wasUsingAdjustable,
                         AdjustableRoomMetrics& outMetrics) noexcept;

@@ -127,7 +127,7 @@ jobs:
             ""
             "### Verification"
             "- Built cleanly from source on GitHub Actions ``windows-latest`` (MSVC x64 Release, ``-DOBR_EMBED_3OA_ONLY=ON``)"
-            "- Passed ``dsp_tests.exe`` (35/35), ``audio_bridge_tests.exe``, and ``SpatialStage.exe --smoke-test``"
+            "- Passed ``dsp_tests.exe`` (36/36), ``audio_bridge_tests.exe``, and ``SpatialStage.exe --smoke-test``"
             "- SHA256 (``$zip``): ``$sha``"
           ) -join "`n"
           $notes | Out-File -FilePath release_notes.md -Encoding utf8

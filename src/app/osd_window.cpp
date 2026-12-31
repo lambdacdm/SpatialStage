@@ -17,6 +17,29 @@ constexpr UINT_PTR kOsdTimerId = 42;
 constexpr ULONGLONG kFadeInMs  = 150;
 constexpr ULONGLONG kHoldMs    = 1850;
 constexpr ULONGLONG kFadeOutMs = 300;
+
+UINT queryMonitorDpiSafe(HMONITOR hMon, HWND fallbackHwnd) noexcept {
+    if (hMon) {
+        using GetDpiForMonitorFn = HRESULT(WINAPI*)(HMONITOR, int, UINT*, UINT*);
+        static const GetDpiForMonitorFn pGetDpiForMonitor = []() -> GetDpiForMonitorFn {
+            HMODULE h = GetModuleHandleW(L"shcore.dll");
+            if (!h) h = LoadLibraryExW(L"shcore.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+            return h ? reinterpret_cast<GetDpiForMonitorFn>(GetProcAddress(h, "GetDpiForMonitor")) : nullptr;
+        }();
+        if (pGetDpiForMonitor) {
+            UINT dpiX = 96, dpiY = 96;
+            if (SUCCEEDED(pGetDpiForMonitor(hMon, /*MDT_EFFECTIVE_DPI=*/0, &dpiX, &dpiY)) && dpiX > 0) {
+                return dpiX;
+            }
+        }
+    }
+    if (fallbackHwnd) {
+        const UINT wDpi = GetDpiForWindow(fallbackHwnd);
+        if (wDpi > 0) return wDpi;
+    }
+    const UINT sysDpi = GetDpiForSystem();
+    return (sysDpi > 0) ? sysDpi : 96u;
+}
 }  // namespace
 
 OsdWindow::~OsdWindow() {
@@ -24,11 +47,6 @@ OsdWindow::~OsdWindow() {
 }
 
 bool OsdWindow::create(HINSTANCE hInst) {
-    Gdiplus::GdiplusStartupInput input;
-    if (Gdiplus::GdiplusStartup(&gdiplusToken_, &input, nullptr) == Gdiplus::Ok) {
-        gdiplusOk_ = true;
-    }
-
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
     wc.lpfnWndProc = &OsdWindow::wndProc;
@@ -43,9 +61,41 @@ bool OsdWindow::create(HINSTANCE hInst) {
     return hwnd_ != nullptr;
 }
 
+bool OsdWindow::ensureGdiplus() {
+    if (gdiplusOk_) return true;
+    Gdiplus::GdiplusStartupInput input;
+    if (Gdiplus::GdiplusStartup(&gdiplusToken_, &input, nullptr) == Gdiplus::Ok) {
+        gdiplusOk_ = true;
+    }
+    return gdiplusOk_;
+}
+
+void OsdWindow::releaseCachedBitmap() {
+    if (cachedDc_) {
+        if (cachedOldBmp_) {
+            SelectObject(cachedDc_, cachedOldBmp_);
+            cachedOldBmp_ = nullptr;
+        }
+        if (cachedBmp_) {
+            DeleteObject(cachedBmp_);
+            cachedBmp_ = nullptr;
+        }
+        DeleteDC(cachedDc_);
+        cachedDc_ = nullptr;
+    } else if (cachedBmp_) {
+        DeleteObject(cachedBmp_);
+        cachedBmp_ = nullptr;
+    }
+}
+
 void OsdWindow::destroy() {
     if (hwnd_) {
         KillTimer(hwnd_, kOsdTimerId);
+        ShowWindow(hwnd_, SW_HIDE);
+        visible_ = false;
+    }
+    releaseCachedBitmap();
+    if (hwnd_) {
         DestroyWindow(hwnd_);
         hwnd_ = nullptr;
     }
@@ -57,7 +107,7 @@ void OsdWindow::destroy() {
 
 void OsdWindow::showToast(const std::wstring& title, const std::wstring& subtitle,
                           bool active, bool greenAccent) {
-    if (!hwnd_ || !gdiplusOk_) return;
+    if (!hwnd_ || !ensureGdiplus()) return;
 
     title_ = title;
     subtitle_ = subtitle;
@@ -77,29 +127,28 @@ void OsdWindow::showToast(const std::wstring& title, const std::wstring& subtitl
         SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
     }
 
-    // Move onto target monitor first so GetDpiForWindow reflects that monitor's per-monitor DPI
-    SetWindowPos(hwnd_, HWND_TOPMOST, wa.left, wa.top, 0, 0,
-                 SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOREDRAW);
-    const UINT dpi = GetDpiForWindow(hwnd_);
-    const float scale = (dpi > 0) ? (static_cast<float>(dpi) / 96.0f) : 1.0f;
+    const UINT dpi = queryMonitorDpiSafe(hMon, hwnd_);
+    const float scale = std::clamp(static_cast<float>(dpi) / 96.0f, 0.75f, 4.0f);
     width_ = static_cast<int>(std::round(396.0f * scale));
     height_ = static_cast<int>(std::round(92.0f * scale));
 
     const int margin = static_cast<int>(std::round(24.0f * scale));
-    const int x = wa.right - width_ - margin;
-    const int y = wa.top + static_cast<int>(std::round(56.0f * scale));
+    posX_ = wa.right - width_ - margin;
+    posY_ = wa.top + static_cast<int>(std::round(56.0f * scale));
 
-    SetWindowPos(hwnd_, HWND_TOPMOST, x, y, width_, height_,
-                 SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+    if (!renderToastToCache()) return;
 
     showStartTick_ = GetTickCount64();
     visible_ = true;
     lastRenderedAlpha_ = -1;
-    renderLayered(16);
+
+    // Atomic UpdateLayeredWindow sets bitmap + position + size in ONE DWM commit (zero 1-frame flash!)
+    POINT ptDst{ posX_, posY_ };
+    presentCached(16, &ptDst);
     ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
     // Re-assert HWND_TOPMOST after becoming visible so it reliably floats above Flip-Model / borderless fullscreen games
-    SetWindowPos(hwnd_, HWND_TOPMOST, x, y, width_, height_,
-                 SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+    SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
     SetTimer(hwnd_, kOsdTimerId, 16, nullptr); // ~60 FPS fade animation
 }
 
@@ -109,28 +158,33 @@ void OsdWindow::onTimer() {
 
     if (elapsed < kFadeInMs) {
         const float t = static_cast<float>(elapsed) / static_cast<float>(kFadeInMs);
-        renderLayered(static_cast<BYTE>(std::clamp(t * 245.0f, 1.0f, 245.0f)));
+        const BYTE a = static_cast<BYTE>(std::clamp(t * 245.0f, 1.0f, 245.0f));
+        if (static_cast<int>(a) != lastRenderedAlpha_) presentCached(a, nullptr);
     } else if (elapsed < kFadeInMs + kHoldMs) {
-        if (lastRenderedAlpha_ != 245) renderLayered(245);
+        if (lastRenderedAlpha_ != 245) presentCached(245, nullptr);
     } else if (elapsed < kFadeInMs + kHoldMs + kFadeOutMs) {
         const float t = static_cast<float>(elapsed - kFadeInMs - kHoldMs) / static_cast<float>(kFadeOutMs);
-        const float a = (1.0f - t) * 245.0f;
-        renderLayered(static_cast<BYTE>(std::clamp(a, 0.0f, 245.0f)));
+        const BYTE a = static_cast<BYTE>(std::clamp((1.0f - t) * 245.0f, 0.0f, 245.0f));
+        if (static_cast<int>(a) != lastRenderedAlpha_) presentCached(a, nullptr);
     } else {
-        // STRICT MPO/VRR SAFETY: Hide window completely after fade-out!
+        // STRICT MPO/VRR SAFETY: Hide window completely & release cached DIB after fade-out!
         KillTimer(hwnd_, kOsdTimerId);
         ShowWindow(hwnd_, SW_HIDE);
+        releaseCachedBitmap();
         visible_ = false;
         lastRenderedAlpha_ = -1;
     }
 }
 
-void OsdWindow::renderLayered(BYTE alpha) {
-    if (!hwnd_ || !gdiplusOk_) return;
-    lastRenderedAlpha_ = alpha;
+bool OsdWindow::renderToastToCache() {
+    releaseCachedBitmap();
+    if (!hwnd_ || !gdiplusOk_ || width_ <= 0 || height_ <= 0) return false;
 
     HDC hdcScreen = GetDC(nullptr);
-    HDC hdcMem = CreateCompatibleDC(hdcScreen);
+    if (!hdcScreen) return false;
+    cachedDc_ = CreateCompatibleDC(hdcScreen);
+    ReleaseDC(nullptr, hdcScreen);
+    if (!cachedDc_) return false;
 
     BITMAPINFO bmi{};
     bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
@@ -141,11 +195,15 @@ void OsdWindow::renderLayered(BYTE alpha) {
     bmi.bmiHeader.biCompression = BI_RGB;
 
     void* bits = nullptr;
-    HBITMAP hBmp = CreateDIBSection(hdcMem, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
-    HGDIOBJ hOld = SelectObject(hdcMem, hBmp);
+    cachedBmp_ = CreateDIBSection(cachedDc_, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (!cachedBmp_ || !bits) {
+        releaseCachedBitmap();
+        return false;
+    }
+    cachedOldBmp_ = SelectObject(cachedDc_, cachedBmp_);
 
     {
-        Gdiplus::Graphics g(hdcMem);
+        Gdiplus::Graphics g(cachedDc_);
         g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
         g.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
         g.Clear(Gdiplus::Color(0, 0, 0, 0));
@@ -212,19 +270,29 @@ void OsdWindow::renderLayered(BYTE alpha) {
         g.DrawString(title_.c_str(), -1, &titleFont, titleRect, &sf, &titleBrush);
         g.DrawString(subtitle_.c_str(), -1, &subFont, subRect, &sf, &subBrush);
     }
+    return true;
+}
 
-    POINT ptSrc{0, 0};
-    SIZE sz{width_, height_};
+void OsdWindow::presentCached(BYTE alpha, const POINT* ptDstOrNull) {
+    if (!hwnd_ || !cachedDc_ || !cachedBmp_) return;
+    lastRenderedAlpha_ = alpha;
+
+    HDC hdcScreen = GetDC(nullptr);
+    if (!hdcScreen) return;
+    POINT ptSrc{ 0, 0 };
+    SIZE sz{ width_, height_ };
     BLENDFUNCTION bf{};
     bf.BlendOp = AC_SRC_OVER;
     bf.SourceConstantAlpha = alpha;
     bf.AlphaFormat = AC_SRC_ALPHA;
 
-    UpdateLayeredWindow(hwnd_, hdcScreen, nullptr, &sz, hdcMem, &ptSrc, 0, &bf, ULW_ALPHA);
-
-    SelectObject(hdcMem, hOld);
-    DeleteObject(hBmp);
-    DeleteDC(hdcMem);
+    POINT ptDstCopy{};
+    POINT* ptDstPtr = nullptr;
+    if (ptDstOrNull) {
+        ptDstCopy = *ptDstOrNull;
+        ptDstPtr = &ptDstCopy;
+    }
+    UpdateLayeredWindow(hwnd_, hdcScreen, ptDstPtr, &sz, cachedDc_, &ptSrc, 0, &bf, ULW_ALPHA);
     ReleaseDC(nullptr, hdcScreen);
 }
 

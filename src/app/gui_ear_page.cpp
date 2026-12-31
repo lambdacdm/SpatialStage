@@ -80,7 +80,6 @@ void SpatialStageApp::rebuildActivePinnaSlot(bool publishParams, RoomProfile* ov
         std::clamp(config_.params.pinnaProfileId, 0, static_cast<int>(PinnaProfileId::Count) - 1));
     if (pid == PinnaProfileId::ObrDefault) {
         earUi_.pinnaMetrics = PinnaSlotMetrics{};
-        earUi_.custom3OAMetrics = CustomSofa3OAMetrics{};
         earUi_.lastBuiltPinnaRoom = targetRoom;
         earUi_.lastBuiltPinnaVirtualRoom = targetVr;
         earUi_.lastBuiltPinnaDistanceM = targetDist;
@@ -90,7 +89,7 @@ void SpatialStageApp::rebuildActivePinnaSlot(bool publishParams, RoomProfile* ov
     if (pid == PinnaProfileId::CustomWav && !engine_.discreteConvolver().hasCustomWav()) {
         config_.params.pinnaProfileId = static_cast<int>(PinnaProfileId::ObrDefault);
         earUi_.pinnaMetrics = PinnaSlotMetrics{};
-        earUi_.custom3OAMetrics = CustomSofa3OAMetrics{};
+        earUi_.customSphereCoveragePct = 0.0f;
         if (publishParams) engine_.publishParams(config_.params);
         return;
     }
@@ -150,7 +149,7 @@ bool SpatialStageApp::openPinnaWavFileDialog() {
     config_.pinnaCustomWavPath = wpath;
     config_.pinnaCustomWavName = res.displayName;
     earUi_.customSupports3OA = res.supports3OA;
-    earUi_.custom3OAMetrics.sphereCoveragePct = res.sphereCoveragePct;
+    earUi_.customSphereCoveragePct = res.sphereCoveragePct;
     config_.params.pinnaProfileId = static_cast<int>(PinnaProfileId::CustomWav);
     rebuildActivePinnaSlot(false);
     pushParamsAndSave(true);
@@ -1061,7 +1060,7 @@ void SpatialStageApp::renderEarCalibrationSubPage(float width, float height, flo
                 char fullTip[384];
                 if (earUi_.customSupports3OA) {
                     std::snprintf(fullTip, sizeof(fullTip), "%s\n模式：3D 全景声（3OA MagLS · 球面覆盖 %.0f%%）",
-                                  rawName.c_str(), earUi_.custom3OAMetrics.sphereCoveragePct);
+                                  rawName.c_str(), earUi_.customSphereCoveragePct);
                 } else if (!earUi_.pinnaMetrics.isDryHrir) {
                     std::snprintf(fullTip, sizeof(fullTip), "%s\n模式：14ch 离散房间 BRIR（保留文件自带混响）",
                                   rawName.c_str());
@@ -1080,6 +1079,7 @@ void SpatialStageApp::renderEarCalibrationSubPage(float width, float height, flo
                 config_.pinnaCustomWavPath.clear();
                 config_.pinnaCustomWavName.clear();
                 earUi_.customSupports3OA = false;
+                earUi_.customSphereCoveragePct = 0.0f;
                 if (config_.params.pinnaProfileId == static_cast<int>(PinnaProfileId::CustomWav)) {
                     applyPinnaSelection(PinnaProfileId::ObrDefault, true, true);
                 } else {

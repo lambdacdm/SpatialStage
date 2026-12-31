@@ -39,7 +39,7 @@ std::string SpatialStageApp::appVersionString() {
 #ifdef SPATIALSTAGE_VERSION_STR
     return std::string("v") + SPATIALSTAGE_VERSION_STR;
 #else
-    return "v1.8.0";
+    return "v1.9.0";
 #endif
 }
 
@@ -145,7 +145,7 @@ bool SpatialStageApp::initialize(HWND hwnd, HINSTANCE hInst, float dpiScale,
             ? engine_.loadCustomPinnaFromPath(config_.pinnaCustomWavPath)
             : PinnaWavLoadResult{};
         earUi_.customSupports3OA = lr.ok && lr.supports3OA;
-        earUi_.custom3OAMetrics.sphereCoveragePct = lr.sphereCoveragePct;
+        earUi_.customSphereCoveragePct = lr.sphereCoveragePct;
         if (!lr.ok && config_.params.pinnaProfileId == static_cast<int>(PinnaProfileId::CustomWav)) {
             config_.params.pinnaProfileId = static_cast<int>(PinnaProfileId::ObrDefault);
             if (!smokeTestMode_) configDirty_ = true;
@@ -446,7 +446,7 @@ void SpatialStageApp::reprepareEngineForSampleRate(int targetSampleRate) {
             ? engine_.loadCustomPinnaFromPath(config_.pinnaCustomWavPath)
             : PinnaWavLoadResult{};
         earUi_.customSupports3OA = lr.ok && lr.supports3OA;
-        earUi_.custom3OAMetrics.sphereCoveragePct = lr.sphereCoveragePct;
+        earUi_.customSphereCoveragePct = lr.sphereCoveragePct;
         if (!lr.ok && config_.params.pinnaProfileId == static_cast<int>(PinnaProfileId::CustomWav)) {
             config_.params.pinnaProfileId = static_cast<int>(PinnaProfileId::ObrDefault);
             if (!smokeTestMode_) configDirty_ = true;
@@ -480,6 +480,7 @@ void SpatialStageApp::reprepareEngineForSampleRate(int targetSampleRate) {
 void SpatialStageApp::smokeForceGreenMode() noexcept {
     if (!smokeTestMode_) return;
     smokeForceGreen_ = true;
+    sceneOsd_.setGreenModeDirect(true);
     uiIsGreenMode_ = true;
     if (activeSceneSlot() == SceneSlot::Workshop) {
         ensureWorkshopScriptCompiled();
@@ -612,9 +613,11 @@ void SpatialStageApp::selectScene(SceneSlot slot, bool isManual, bool showOsd) {
 
     if (uiIsGreenMode_) {
         config_.activeGreenScene = slot;
-        if (isManual) greenManualOverride_ = true;
     } else {
         config_.activeBlueScene = slot;
+    }
+    if (isManual) {
+        sceneOsd_.onManualSceneSelected();
     }
 
     if (activeSceneSlot() == SceneSlot::Workshop) {
@@ -755,39 +758,21 @@ void SpatialStageApp::updateBlueGreenStateMachine() {
     if (smokeForceGreen_) return;
     const bool isNative = (engine_.meters().activeNativeSurround.load(std::memory_order_relaxed) != 0);
     const bool wantGreen = isNative && (config_.params.outputTarget == OutputTarget::Headphones);
+    const int64_t nowMs = appMonotonicMs();
     const auto now = std::chrono::steady_clock::now();
 
-    if (wantGreen && !uiIsGreenMode_) {
+    if (wantGreen && !sceneOsd_.isGreenMode()) {
         syncActiveParamsToCurrentScene();
-        uiIsGreenMode_ = true;
 
         std::wstring primaryExe;
         const SceneSlot detSlot = classifyGreenSceneFromSessions(&primaryExe);
-        const bool sameAppResumed = !primaryExe.empty() && !lastGreenPrimaryExe_.empty() &&
-                                    (_wcsicmp(primaryExe.c_str(), lastGreenPrimaryExe_.c_str()) == 0);
-        if (!sameAppResumed) {
-            greenManualOverride_ = false;
-            config_.activeGreenScene = detSlot;
-            if (!primaryExe.empty()) lastGreenPrimaryExe_ = primaryExe;
+        const auto res = sceneOsd_.onEnterGreen(
+            nowMs, lastReadSnapVersion_, uiSnap_.audioInitialized, smokeTestMode_,
+            config_.osdEnabled, config_.params.spatialEnabled, detSlot, primaryExe);
+        uiIsGreenMode_ = sceneOsd_.isGreenMode();
+        if (res.shouldSwitchScene) {
+            config_.activeGreenScene = res.newGreenScene;
         }
-
-        // Queue one-shot native 5.1/7.1 OSD toast (strictly deduplicated against cutscene pauses & GamePreset OSD)
-        if (!smokeTestMode_ && config_.osdEnabled && config_.params.spatialEnabled) {
-            const bool longAbsence = hasExitedGreen_ &&
-                (std::chrono::duration_cast<std::chrono::seconds>(now - greenExitedAt_).count() >= 60);
-            if (longAbsence) {
-                lastGreenOsdExe_.clear();
-            }
-            const bool sameOsdApp = !primaryExe.empty() && !lastGreenOsdExe_.empty() &&
-                                    (_wcsicmp(primaryExe.c_str(), lastGreenOsdExe_.c_str()) == 0);
-            const bool recentAnon = primaryExe.empty() && lastGreenOsdAt_.time_since_epoch().count() != 0 &&
-                                    (std::chrono::duration_cast<std::chrono::seconds>(now - lastGreenOsdAt_).count() < 30);
-            if (!sameOsdApp && !recentAnon) {
-                pendingNativeGreenOsd_ = true;
-                pendingNativeGreenOsdExe_ = primaryExe;
-            }
-        }
-        hasExitedGreen_ = false;
 
         applyActiveSceneToParams();
         syncFlavorUiAfterSceneChange();
@@ -798,25 +783,21 @@ void SpatialStageApp::updateBlueGreenStateMachine() {
         trayHotkey_.updateTrayTooltip(config_.params.spatialEnabled,
                                       AudioDeviceManager::utf8ToWide(ConfigStore::sceneDisplayName(activeSceneSlot())));
 
-        greenSnapVersionAtEnter_ = lastReadSnapVersion_;
-        greenReclassifyUntil_ = now + std::chrono::milliseconds(2500);
-        if (uiSnap_.audioInitialized) {
-            audioCtrl_.requestSessionRefresh(/*coalesced=*/true);
+        if (res.shouldRequestSessionRefresh) {
+            // Non-coalesced refresh guarantees the returned snapshot reflects the post-entry 5.1/7.1 session!
+            audioCtrl_.requestSessionRefresh(/*coalesced=*/false);
             lastSessionPoll_ = now;
         }
         return;
     }
 
-    if (uiIsGreenMode_ && !wantGreen) {
+    if (sceneOsd_.isGreenMode() && !wantGreen) {
         syncActiveParamsToCurrentScene();
         std::wstring exitingExe;
         classifyGreenSceneFromSessions(&exitingExe);
-        if (!exitingExe.empty()) lastGreenPrimaryExe_ = exitingExe;
 
-        uiIsGreenMode_ = false;
-        pendingNativeGreenOsd_ = false;
-        greenExitedAt_ = now;
-        hasExitedGreen_ = true;
+        sceneOsd_.onExitGreen(nowMs, exitingExe);
+        uiIsGreenMode_ = sceneOsd_.isGreenMode();
         applyActiveSceneToParams();
         syncFlavorUiAfterSceneChange();
         syncHeadphoneUiAfterSceneChange();
@@ -829,27 +810,21 @@ void SpatialStageApp::updateBlueGreenStateMachine() {
         return;
     }
 
-    if (uiIsGreenMode_ && !greenManualOverride_ &&
-        now < greenReclassifyUntil_ && lastReadSnapVersion_ != greenSnapVersionAtEnter_) {
-        greenSnapVersionAtEnter_ = lastReadSnapVersion_;
+    if (sceneOsd_.isGreenMode()) {
         std::wstring primaryExe;
         const SceneSlot detSlot = classifyGreenSceneFromSessions(&primaryExe);
-        if (!primaryExe.empty()) {
-            lastGreenPrimaryExe_ = primaryExe;
-            if (detSlot != config_.activeGreenScene) {
-                config_.activeGreenScene = detSlot;
-                applyActiveSceneToParams();
-                syncFlavorUiAfterSceneChange();
-                syncHeadphoneUiAfterSceneChange();
-                ++capsuleEpoch_;
-                syncPinnaRoomIfNeeded(config_.params.roomProfile);
-                engine_.publishParams(config_.params);
-                trayHotkey_.updateTrayTooltip(config_.params.spatialEnabled,
-                                              AudioDeviceManager::utf8ToWide(ConfigStore::sceneDisplayName(activeSceneSlot())));
-            }
-            if (detSlot != SceneSlot::Custom) {
-                greenReclassifyUntil_ = now;
-            }
+        const auto reRes = sceneOsd_.onGreenTick(
+            nowMs, lastReadSnapVersion_, config_.activeGreenScene, detSlot, primaryExe);
+        if (reRes.shouldSwitchScene) {
+            config_.activeGreenScene = reRes.newGreenScene;
+            applyActiveSceneToParams();
+            syncFlavorUiAfterSceneChange();
+            syncHeadphoneUiAfterSceneChange();
+            ++capsuleEpoch_;
+            syncPinnaRoomIfNeeded(config_.params.roomProfile);
+            engine_.publishParams(config_.params);
+            trayHotkey_.updateTrayTooltip(config_.params.spatialEnabled,
+                                          AudioDeviceManager::utf8ToWide(ConfigStore::sceneDisplayName(activeSceneSlot())));
         }
     }
 }
@@ -956,9 +931,6 @@ void SpatialStageApp::updateGamePresetStateMachine() {
 
     const bool wasEngaged = lastGameDecision_.isEngaged;
     const GameResolverDecision dec = gamePresetResolver_.tick(in, nowMs);
-    if (!wasEngaged && dec.isEngaged) {
-        gameEngagedPlaneWasGreen_ = uiIsGreenMode_;
-    }
     lastGameDecision_ = dec;
     gameOverlayEngaged_ = dec.isEngaged && dec.acousticActive;
 
@@ -983,11 +955,12 @@ void SpatialStageApp::updateGamePresetStateMachine() {
     bool publishNeeded = false;
     if (dec.acousticChanged) {
         if (dec.acousticActive) {
-            // Switch the active UI scene tab to Game cleanly (preserving prior scene params before switching!)
+            // Switch the active UI scene tab to Game cleanly (saving EACH plane's prior scene independently!)
             if (activeSceneSlot() != SceneSlot::Game) {
                 if (!wasEngaged) {
                     syncActiveParamsToCurrentScene();
                 }
+                sceneOsd_.saveSceneBeforeGameSwitch(uiIsGreenMode_, activeSceneSlot());
                 suppressGameSceneOverride_ = true;
                 if (uiIsGreenMode_) config_.activeGreenScene = SceneSlot::Game;
                 else                config_.activeBlueScene = SceneSlot::Game;
@@ -1006,8 +979,7 @@ void SpatialStageApp::updateGamePresetStateMachine() {
             suppressGameSceneOverride_ = true;
             const auto targetSlot = static_cast<SceneSlot>(
                 std::clamp(dec.restoreSceneSlot, 0, static_cast<int>(SceneSlot::Count) - 1));
-            if (gameEngagedPlaneWasGreen_) config_.activeGreenScene = targetSlot;
-            else                           config_.activeBlueScene = targetSlot;
+            sceneOsd_.restoreSavedGameScenes(config_.activeBlueScene, config_.activeGreenScene, targetSlot);
             applyActiveSceneToParams();
             syncFlavorUiAfterSceneChange();
             syncHeadphoneUiAfterSceneChange();
@@ -1018,6 +990,9 @@ void SpatialStageApp::updateGamePresetStateMachine() {
                 config_.params.spatialEnabled,
                 AudioDeviceManager::utf8ToWide(ConfigStore::sceneDisplayName(activeSceneSlot())));
         }
+    }
+    if (!dec.isEngaged) {
+        sceneOsd_.clearSavedGameScenes();
     }
 
     if (!dec.isEngaged && !dec.shouldRestorePriorEq) {
@@ -1076,25 +1051,13 @@ void SpatialStageApp::updateGamePresetStateMachine() {
         const std::wstring nativeTag = uiIsGreenMode_ ? L" · 原生多声道直通" : L"";
         if (dec.osdEvent == GameOsdEvent::Engaged || dec.osdEvent == GameOsdEvent::SwitchedGame) {
             osd_.showToast(L"已自动切换游戏预设", dec.activeGameExe + L"  |  " + modeLabel + nativeTag, true, uiIsGreenMode_);
-            if (uiIsGreenMode_) {
-                pendingNativeGreenOsd_ = false;
-                if (!dec.activeGameExe.empty()) lastGreenOsdExe_ = dec.activeGameExe;
-                lastGreenOsdAt_ = std::chrono::steady_clock::now();
-            }
+            sceneOsd_.onGamePresetOsdShown(dec.activeGameExe, nowMs);
         } else if (dec.osdEvent == GameOsdEvent::Restored) {
             const std::wstring sceneW = AudioDeviceManager::utf8ToWide(ConfigStore::sceneDisplayName(activeSceneSlot()));
             osd_.showToast(L"游戏已退出 · 已还原预设", sceneW, config_.params.spatialEnabled, uiIsGreenMode_);
         } else if (dec.osdEvent == GameOsdEvent::ExclusiveDowngraded && !dec.blockingVoiceExe.empty()) {
             osd_.showToast(L"独占模式已自动回落共享低延迟",
                            L"保护语音直通：" + dec.blockingVoiceExe, true, uiIsGreenMode_);
-        }
-    } else if (pendingNativeGreenOsd_) {
-        pendingNativeGreenOsd_ = false;
-        if (config_.osdEnabled && uiIsGreenMode_ && config_.params.spatialEnabled) {
-            const std::wstring sceneW = AudioDeviceManager::utf8ToWide(ConfigStore::sceneDisplayName(activeSceneSlot()));
-            osd_.showToast(L"已识别原生多声道直通", sceneW + L"  |  原生 5.1/7.1 无损渲染", true, true);
-            if (!pendingNativeGreenOsdExe_.empty()) lastGreenOsdExe_ = pendingNativeGreenOsdExe_;
-            lastGreenOsdAt_ = std::chrono::steady_clock::now();
         }
     }
 }
@@ -1214,6 +1177,19 @@ void SpatialStageApp::tickPeriodic(bool windowVisible) {
 
     updateBlueGreenStateMachine();
     updateGamePresetStateMachine();
+    // Poll deferred Native 5.1/7.1 OSD unconditionally (outside GamePreset memoization gate!)
+    // so fresh post-entry session classification & 450 ms anonymous fallback never starve.
+    if (!smokeTestMode_ && sceneOsd_.hasPendingNativeGreenOsd()) {
+        std::wstring freshExe;
+        classifyGreenSceneFromSessions(&freshExe);
+        const auto osdRes = sceneOsd_.pollPendingNativeGreenOsd(
+            appMonotonicMs(), lastReadSnapVersion_, uiSnap_.audioInitialized,
+            config_.osdEnabled, config_.params.spatialEnabled, freshExe);
+        if (osdRes.shouldShowToast) {
+            const std::wstring sceneW = AudioDeviceManager::utf8ToWide(ConfigStore::sceneDisplayName(activeSceneSlot()));
+            osd_.showToast(L"已识别原生多声道直通", sceneW + L"  |  原生 5.1/7.1 无损渲染", true, true);
+        }
+    }
     if (config_.params.workshopEnabled &&
         config_.params.pinnaProfileId != static_cast<int>(PinnaProfileId::ObrDefault) &&
         isPinna3OACapable(static_cast<PinnaProfileId>(
@@ -1236,7 +1212,7 @@ void SpatialStageApp::tickPeriodic(bool windowVisible) {
     std::deque<PendingWorkerOsd> toShow;
     audioCtrl_.drainPendingOsds(toShow);
     for (const auto& o : toShow) {
-        if (config_.osdEnabled) osd_.showToast(o.title, o.subtitle, o.active);
+        if (config_.osdEnabled) osd_.showToast(o.title, o.subtitle, o.active, o.greenAccent);
     }
 
     // Auto-clear any stale "no loopback signal" warning as soon as live audio flows through the bridge!

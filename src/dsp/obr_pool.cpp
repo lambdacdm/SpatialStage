@@ -67,6 +67,10 @@ bool Obr3OAPool::buildDecoder(int idx, const char* assetPrefix, bool deriveRoomC
     auto shL = obr::CreateShHrirsFromAssets(leftName, sampleRate_, &resampler);
     auto shR = obr::CreateShHrirsFromAssets(rightName, sampleRate_, &resampler);
     if (!shL || !shR) return false;
+    {
+        const int nFr = static_cast<int>(std::min(shL->num_frames(), shR->num_frames()));
+        numPartitions_[idx] = std::max(1, (nFr + blockSize_ - 1) / std::max(1, blockSize_));
+    }
 
     // Layer-3 Renderer-Only HRIR Physical Self-Derivation (skipped on standard SRs via 0-ULP baked table!)
     if (deriveRoomCal) {

@@ -60,6 +60,10 @@ public:
     int blockSize() const noexcept { return blockSize_; }
     int measuredDirectPeakDelay() const noexcept { return measuredPeakDelay_; }
     int measuredLowFreqDelay() const noexcept { return measuredLowFreqDelay_; }
+    int profilePartitions(RoomProfile profile) const noexcept {
+        const int idx = std::clamp(static_cast<int>(profile), 0, 2);
+        return numPartitions_[idx];
+    }
     const RoomHrirCal& roomCal(RoomProfile profile) const noexcept {
         const int idx = std::clamp(static_cast<int>(profile), 0, 2);
         return roomCal_[idx];
@@ -110,6 +114,7 @@ private:
 
     std::unique_ptr<obr::FftManager> fftManager_;
     std::unique_ptr<obr::AmbisonicBinauralDecoder> decoders_[3]; // 0=Ambient, 1=Direct, 2=Reverberant
+    int numPartitions_[3] = { 32, 2, 32 };
     RoomHrirCal roomCal_[3];
     double h0_60_re_[3] = {};
     double h0_60_im_[3] = {};

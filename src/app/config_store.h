@@ -160,8 +160,6 @@ struct AppConfig {
     bool closeToTray = true;
     bool startMinimized = false;
     bool launchAtLogin = false;
-    bool showAdvancedDrawer = false;
-    bool showEqExpanded = false;
 
     // Auto-route & Pre-Registered Game Profiles (lowercase exe names)
     std::vector<std::wstring> autoRouteApps = { L"spotify.exe" };
@@ -230,9 +228,6 @@ public:
     static bool isSceneAtDefault(bool isGreen, SceneSlot slot, const SceneProfile& cur) noexcept;
     static const char* sceneDisplayName(SceneSlot slot) noexcept;
     static SceneSlot legacyPresetToScene(PresetId preset) noexcept;
-
-    // Legacy compatibility helper (maps PresetId -> SceneProfile)
-    static void applyPreset(PresetId preset, SpatialParams& params);
 
     static bool load(AppConfig& cfg, bool persistMigration = true);
     static bool save(const AppConfig& cfg, bool writeThrough = false);

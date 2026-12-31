@@ -631,15 +631,6 @@ bool ConfigStore::isSceneAtDefault(bool isGreen, SceneSlot slot, const SceneProf
     return true;
 }
 
-void ConfigStore::applyPreset(PresetId preset, SpatialParams& p) {
-    const bool keepEq = p.eqEnabled;
-    const LevelerStrength keepLv = p.levelerStrength;
-    const SceneSlot slot = legacyPresetToScene(preset);
-    applySceneProfile(p, defaultSceneProfile(false, slot));
-    p.eqEnabled = keepEq;
-    p.levelerStrength = keepLv;
-}
-
 void ConfigStore::setSmokeTestMode(bool enable) noexcept {
     s_smokeTestMode.store(enable, std::memory_order_release);
 }
@@ -705,8 +696,6 @@ bool ConfigStore::saveToPath(const std::wstring& path, const AppConfig& cfg, boo
     f << "closeToTray=" << (cfg.closeToTray ? 1 : 0) << "\n";
     f << "startMinimized=" << (cfg.startMinimized ? 1 : 0) << "\n";
     f << "launchAtLogin=" << (cfg.launchAtLogin ? 1 : 0) << "\n";
-    f << "showAdvancedDrawer=" << (cfg.showAdvancedDrawer ? 1 : 0) << "\n";
-    f << "showEqExpanded=" << (cfg.showEqExpanded ? 1 : 0) << "\n";
     f << "autoRouteApps=" << joinWList(cfg.autoRouteApps) << "\n";
     f << "gameProfiles71=" << joinWList(cfg.gameProfiles71) << "\n";
 
@@ -1018,8 +1007,7 @@ bool ConfigStore::loadFromPath(const std::wstring& path, AppConfig& cfg, bool pe
         else if (k == "closeToTray") cfg.closeToTray = (asInt() != 0);
         else if (k == "startMinimized") cfg.startMinimized = (asInt() != 0);
         else if (k == "launchAtLogin") cfg.launchAtLogin = (asInt() != 0);
-        else if (k == "showAdvancedDrawer") cfg.showAdvancedDrawer = (asInt() != 0);
-        else if (k == "showEqExpanded") cfg.showEqExpanded = (asInt() != 0);
+        else if (k == "showAdvancedDrawer" || k == "showEqExpanded") { /* Retired legacy UI flags; ignore cleanly */ }
         else if (k == "autoRouteApps") cfg.autoRouteApps = splitWList(v);
         else if (k == "gameProfiles71") cfg.gameProfiles71 = splitWList(v);
         else if (k == "workshopEnabled") p.workshopEnabled = (asInt() != 0);

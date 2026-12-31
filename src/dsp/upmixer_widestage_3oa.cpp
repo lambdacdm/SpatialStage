@@ -523,6 +523,8 @@ void WideStage3OAUpmixer::reset() noexcept {
     for (int s = 0; s < 13; ++s) gSm_[s].zero();
 
     arcGeom_ = ArcGeometry{};
+    lastFrameAmbSettled_ = false;
+    lastBlockSettled_ = false;
     lastUseRear_ = false;
     wideRefE_ = wideFgE_ = wideLinE_ = wideQuadE_ = 0.0f;
     ambEqGainSm_ = 1.0f;
@@ -1042,6 +1044,7 @@ void WideStage3OAUpmixer::processFrame(const SpatialParams& params, bool applyOb
         }
     }
     // 3 ms EMA in exact lockstep with gainSm_ (bit-exact 1.0 when settled at amb == 100%!)
+    const float prevAmbEq = ambEqGainSm_;
     if (!ambActive && std::abs(ambEqGainSm_ - 1.0f) < 1e-6f) {
         ambEqGainSm_ = 1.0f;
     } else if (!wasWideInited && wideInited_) {
@@ -1049,6 +1052,7 @@ void WideStage3OAUpmixer::processFrame(const SpatialParams& params, bool applyOb
     } else {
         ambEqGainSm_ += aGain * (tgtEqGain - ambEqGainSm_);
     }
+    lastFrameAmbSettled_ = (ambEqGainSm_ == prevAmbEq);
     const bool applyEqScale = (ambEqGainSm_ != 1.0f);
 
     // 3. Inverse FFTs + Zero-Padded Symmetric COLA OLA (skip Streams 5/6 cleanly when st <= 90 deg!)
@@ -1155,6 +1159,7 @@ void WideStage3OAUpmixer::processChunk3OA(const float* inL, const float* inR,
 
         const float* stPtr[kNumStreams];
         for (int s = 0; s < kNumStreams; ++s) stPtr[s] = fifo_[s].data();
+        bool tdSettled = (maxDiff < 1e-5f);
 
         if (maxDiff < 1e-5f) {
             const float cAmb = 1.0f - curVocDirMix_;
@@ -1202,10 +1207,16 @@ void WideStage3OAUpmixer::processChunk3OA(const float* inL, const float* inR,
             }
         } else {
             const float a = tdWeightAlpha_;
+            bool movedOnLastSample = false;
             for (int i = 0; i < emit; ++i) {
+                const bool trackLast = (i == emit - 1);
+                const float pV = curVocDirMix_, pD = curDirLowCal_, pA = curDiffAmbSend_;
                 curVocDirMix_   += a * (tgtVocDir    - curVocDirMix_);
                 curDirLowCal_   += a * (tgtDirLowCal - curDirLowCal_);
                 curDiffAmbSend_ += a * (tgtDiffAmb   - curDiffAmbSend_);
+                if (trackLast && (curVocDirMix_ != pV || curDirLowCal_ != pD || curDiffAmbSend_ != pA)) {
+                    movedOnLastSample = true;
+                }
                 const float cAmb = 1.0f - curVocDirMix_;
                 const float cDir = curVocDirMix_ * curDirLowCal_;
                 const float dAmb = curDiffAmbSend_;
@@ -1215,7 +1226,9 @@ void WideStage3OAUpmixer::processChunk3OA(const float* inL, const float* inR,
 
                 for (int q = 0; q < kNumSH; ++q) {
                     for (int s = 0; s < kNumStreams; ++s) {
+                        const float pS = curSh_[s][q];
                         curSh_[s][q] += a * (tgtSh[s][q] - curSh_[s][q]);
+                        if (trackLast && curSh_[s][q] != pS) movedOnLastSample = true;
                     }
                     const float vc = curSh_[0][q] * x0;
                     const float vs = curSh_[1][q] * x1 + curSh_[2][q] * x2
@@ -1225,7 +1238,9 @@ void WideStage3OAUpmixer::processChunk3OA(const float* inL, const float* inR,
                     outDirectSH[q][i]  = cDir * vc + dDir * vs;
                 }
             }
+            tdSettled = !movedOnLastSample;
         }
+        lastBlockSettled_ = tdWeightsInited_ && tdSettled && lastFrameAmbSettled_;
 
         // True continuous 32-sector 2D horizontal 3OA max-rE polar soundfield radar!
         const bool hasDirOut = (curVocDirMix_ > 1e-5f || curDiffAmbSend_ < 0.99999f || maxDiff >= 1e-5f);
@@ -1275,6 +1290,7 @@ void WideStage3OAUpmixer::processChunk71(const float* inL, const float* inR,
         static constexpr int kDstSlot[7] = { 0, 1, 2, 4, 5, 6, 7 };
         const float* stPtr[kNumStreams];
         for (int s = 0; s < kNumStreams; ++s) stPtr[s] = fifo_[s].data();
+        bool tdSettled = (maxDiff < 1e-5f);
 
         if (maxDiff < 1e-5f) {
             for (int c = 0; c < 7; ++c) {
@@ -1288,19 +1304,25 @@ void WideStage3OAUpmixer::processChunk71(const float* inL, const float* inR,
             }
         } else {
             const float a = tdWeightAlpha_;
+            bool movedOnLastSample = false;
             for (int i = 0; i < emit; ++i) {
+                const bool trackLast = (i == emit - 1);
                 const float x0 = stPtr[0][i], x1 = stPtr[1][i], x2 = stPtr[2][i];
                 const float x3 = stPtr[3][i], x4 = stPtr[4][i], x5 = stPtr[5][i], x6 = stPtr[6][i];
                 for (int c = 0; c < 7; ++c) {
                     for (int s = 0; s < kNumStreams; ++s) {
+                        const float pS = curSpk7_[s][c];
                         curSpk7_[s][c] += a * (tgtSpk7[s][c] - curSpk7_[s][c]);
+                        if (trackLast && curSpk7_[s][c] != pS) movedOnLastSample = true;
                     }
                     outWin8[kDstSlot[c]][i] = curSpk7_[0][c] * x0 + curSpk7_[1][c] * x1 + curSpk7_[2][c] * x2
                                             + curSpk7_[3][c] * x3 + curSpk7_[4][c] * x4 + curSpk7_[5][c] * x5
                                             + curSpk7_[6][c] * x6;
                 }
             }
+            tdSettled = !movedOnLastSample;
         }
+        lastBlockSettled_ = tdWeightsInited_ && tdSettled && lastFrameAmbSettled_;
 
         // Exact discrete 7.1 speaker RMS radar (aligned to C=0, FL=3, FR=29, RL=12, RR=20, SL=8, SR=24)
         static constexpr int kWinSec[7] = { 3, 29, 0, 12, 20, 8, 24 };
@@ -1368,6 +1390,20 @@ void WideStage3OAUpmixer::processToWin71(const float* inL, const float* inR,
         processChunk71(inL + off, inR + off, winPtrs, nChunk, params, applyObrEq);
     }
 
+    if (radarOut) {
+        std::memcpy(radarOut, radarSmooth_, sizeof(float) * kRadarSectors);
+    }
+}
+
+void WideStage3OAUpmixer::advanceSilentBlockRt(int numSamples, float* radarOut) noexcept {
+    if (anaSize_ > 0) {
+        inWrite_ = (inWrite_ + numSamples) % anaSize_;
+    }
+    const float tauRatio = static_cast<float>(numSamples) / std::max(1.0f, static_cast<float>(sampleRate_ * 0.015));
+    const float aR = tauRatio / (1.0f + tauRatio);
+    for (int s = 0; s < kRadarSectors; ++s) {
+        radarSmooth_[s] += aR * (0.0f - radarSmooth_[s]);
+    }
     if (radarOut) {
         std::memcpy(radarOut, radarSmooth_, sizeof(float) * kRadarSectors);
     }

@@ -75,6 +75,15 @@ void ws3oaMix3OAAvx2(const float* const stPtr[7], const float w[7],
                      float* dstAmb, float* dstDir,
                      float cAmb, float cDir, float dAmb, float dDir,
                      bool needDir, int emit) noexcept;
+
+// 256-bit AVX2+FMA fused dual-ear complex MAC on PFFFT unordered real spectra (SIMD_SZ == 4, n % 16 == 0).
+// Accumulates unscaled X * KL into accL and X * KR into accR (reads X once; caller scales by 1/N once before IFFT).
+void pffftDualEarMac1Avx2(const float* x, const float* kL, const float* kR,
+                          float* accL, float* accR, int n) noexcept;
+void pffftDualEarMac2Avx2(const float* x0, const float* kL0, const float* kR0,
+                          const float* x1, const float* kL1, const float* kR1,
+                          float* accL, float* accR, int n) noexcept;
+void pffftScaleDualEarAvx2(float* accL, float* accR, float scale, int n) noexcept;
 #else
 #define SPATIALSTAGE_HAS_X86_AVX2_KERNEL 0
 #endif

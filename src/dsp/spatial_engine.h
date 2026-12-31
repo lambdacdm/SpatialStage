@@ -67,6 +67,7 @@ public:
     SpatialMeters& metersMut() noexcept { return meters_; }
     int sampleRate() const noexcept { return atomicSampleRate_.load(std::memory_order_acquire); }
     int currentAlgoLatencySamples() const noexcept;
+    bool isSilenceAutoSleepingRt() const noexcept { return silenceAutoSleeping_.load(std::memory_order_relaxed); }
     void clearFeedbackTrip() noexcept { limiter_.clearFeedbackTrip(); meters_.feedbackTripped.store(0, std::memory_order_relaxed); }
 
     // Spatial Workshop UI-thread compile/publish & lock-free telemetry read
@@ -91,7 +92,6 @@ public:
     // v1.3/v1.5 Personal Hearing, Discrete 14ch Pinna, Custom 3OA SOFA MagLS & Radar Audition
     Discrete71Convolver& discreteConvolverMut() noexcept { return discreteConvolver_; }
     const Discrete71Convolver& discreteConvolver() const noexcept { return discreteConvolver_; }
-    CustomSofa3OADecoder& customSofa3OAMut() noexcept { return customSofa3OA_; }
     const CustomSofa3OADecoder& customSofa3OA() const noexcept { return customSofa3OA_; }
     bool isPinna3OACapable(int pinnaProfileId) const noexcept {
         if (pinnaProfileId == static_cast<int>(PinnaProfileId::ObrDefault)) return true;
@@ -129,7 +129,9 @@ private:
             reset();
         }
         void reset() noexcept { z1 = z2 = 0.0; }
+        bool isZero() const noexcept { return (z1 == 0.0 && z2 == 0.0); }
         inline float tick(float x) noexcept {
+            if (x == 0.0f && z1 == 0.0 && z2 == 0.0) return 0.0f;
             const double in = static_cast<double>(x);
             const double y = b0 * in + z1;
             z1 = b1 * in - a1 * y + z2;
@@ -226,7 +228,7 @@ private:
     PersonalHearingEq personalHearing_; // Stereo-linked 6-band L/R independent ear calibration EQ (Headphones only)
     HearingTestGenerator hearingTestGen_; // Lock-free 240 ms lease-guarded audiometry stimulus generator
     Discrete71Convolver discreteConvolver_; // Heap-backed 4-slot wait-free 14ch OLS PFFFT convolver
-    CustomSofa3OADecoder customSofa3OA_;    // Lazy 4-slot wait-free 3OA MagLS + SH-Room decoder for 3D .sofa
+    CustomSofa3OADecoder customSofa3OA_;    // Stateless offline .sofa -> Dry 3OA MagLS compiler (fed into AdjustableRoom3OADecoder)
     RadarAuditionGenerator radarAudition_;  // Lock-free 0.50 s radar virtual speaker click-to-audition
     VolumeLeveler leveler_;
     TruePeakSafetyLimiter limiter_;
@@ -267,11 +269,17 @@ private:
     int transitionFadeSamples_ = 0;    // Clean 10 ms fade-in after mode/latency switch
     int transitionFadeTotal_ = 480;
 
+    // Tray-idle Silence Auto-Sleep state (0.000e+00 bit-exact wakeup parity, zero RT allocs)
+    int spatialSilentBlocks_ = 0;
+    bool lastWetExactZero_ = true;
+    uint64_t lastSpatialParamHash_ = 0;
+    bool spatialParamHashInited_ = false;
+    std::atomic<bool> silenceAutoSleeping_{ false };
+
     // Per-module dirty flags (eliminates double-resets & multi-MB 192 kHz RT memset spikes!)
     uint8_t dirtyObrMask_ = 0;         // bit 0=Ambient, 1=Direct, 2=Reverberant
     uint8_t dirtyUpmixerMask_ = 0;     // bit 0=VideoLowLatency, 1=MusicBalanced, 2=MusicHighRes
     bool dirtyAdjustableRoom_ = false;
-    bool dirtyCustom3OA_ = false;
     bool dirtyDiscrete_ = false;
     bool dirtyWorkshop_ = false;
     bool dirtyLr4_ = false;
@@ -316,7 +324,6 @@ private:
     float cachedUnifiedAutoDb_ = 0.0f;
     float cachedUnifiedTotalDb_ = 0.0f;
     bool lastUseDiscretePinna_ = false;
-    bool lastUseCustom3OA_ = false;
     bool lastUseAdjustableRoom_ = false;
     bool lastWorkshopActive_ = false;
     RoomProfile lastWorkshopRoom_ = RoomProfile::Ambient;

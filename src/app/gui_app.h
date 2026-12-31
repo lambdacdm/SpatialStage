@@ -14,6 +14,7 @@
 #include "app/config_store.h"
 #include "app/gui_ui_state.h"
 #include "app/osd_window.h"
+#include "app/scene_osd_coordinator.h"
 #include "app/tray_and_hotkey.h"
 #include "app/update_checker.h"
 #include "audio/audio_control_worker.h"
@@ -346,18 +347,9 @@ private:
     LiveSceneStripCache stripCache_{};
     StatusFooterCache footerCache_{};
 
-    // Blue (2.0) <-> Green (5.1/7.1) parallel state machine (runs in tickPeriodic even when minimized!)
-    bool uiIsGreenMode_ = false;
-    bool greenManualOverride_ = false;
-    std::wstring lastGreenPrimaryExe_;
-    bool pendingNativeGreenOsd_ = false;
-    std::wstring pendingNativeGreenOsdExe_;
-    std::wstring lastGreenOsdExe_;
-    std::chrono::steady_clock::time_point lastGreenOsdAt_{};
-    std::chrono::steady_clock::time_point greenExitedAt_{};
-    bool hasExitedGreen_ = false;
-    uint64_t greenSnapVersionAtEnter_ = 0;
-    std::chrono::steady_clock::time_point greenReclassifyUntil_{};
+    // Blue (2.0) <-> Green (5.1/7.1) + deferred Native 7.1 OSD + cross-plane GamePreset coordinator
+    SceneOsdCoordinator sceneOsd_{};
+    bool uiIsGreenMode_ = false; // Mirror of sceneOsd_.isGreenMode() for sibling gui_*.cpp readers
 
     // GUI-thread owned config, cached snapshot & shell utilities
     AppConfig config_{};
@@ -414,7 +406,6 @@ private:
     int64_t lastGameTickMs_ = 0;
     bool gameOverlayEngaged_ = false;
     bool gameEqOverlayActive_ = false;
-    bool gameEngagedPlaneWasGreen_ = false;
     bool suppressGameSceneOverride_ = false;
 };
 

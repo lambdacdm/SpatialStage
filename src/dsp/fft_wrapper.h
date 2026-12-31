@@ -62,6 +62,18 @@ public:
     void convolveAccumulateUnorderedAligned(const float* aAligned, const float* bAligned,
                                             float* accAligned, float scale) noexcept;
 
+    // Fused dual-ear unscaled complex MAC for PFFFT unordered real spectra (reads X once, uses 256-bit AVX2+FMA
+    // when available; caller applies scaleUnorderedDualEarAligned(accL, accR, 1.0f/N) ONCE before IFFT).
+    void convolveAccumulateDualEarUnorderedAligned(const float* xAligned,
+                                                   const float* kLAligned, const float* kRAligned,
+                                                   float* accLAligned, float* accRAligned) noexcept;
+    void convolveAccumulateDualEar2xUnorderedAligned(const float* x0Aligned,
+                                                     const float* kL0Aligned, const float* kR0Aligned,
+                                                     const float* x1Aligned,
+                                                     const float* kL1Aligned, const float* kR1Aligned,
+                                                     float* accLAligned, float* accRAligned) noexcept;
+    void scaleUnorderedDualEarAligned(float* accLAligned, float* accRAligned, float scale) noexcept;
+
     // Prepare-time helper: permutes an ordered real spectrum array (length = size_) into
     // PFFFT's native unordered layout safely via internal aligned non-aliasing scratch.
     void reorderBackward(const float* orderedIn, float* unorderedOut) noexcept;

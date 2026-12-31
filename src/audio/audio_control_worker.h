@@ -9,6 +9,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -52,6 +53,7 @@ struct PendingWorkerOsd {
     std::wstring title;
     std::wstring subtitle;
     bool active = false;
+    bool greenAccent = false;
 };
 
 struct AudioControlInitConfig {
@@ -137,6 +139,7 @@ private:
     // UnregisterEndpointNotificationCallback / UnregisterSessionNotification can NEVER UAF!
     struct NotifyInbox {
         std::mutex mu;
+        std::mutex* taskMu = nullptr;
         std::condition_variable* taskCv = nullptr;
         bool alive = false;
         std::atomic<bool> devicesDirty{false};
@@ -148,12 +151,17 @@ private:
     void postControlTask(std::function<void()> task);
     void notifyUiWake();
     void publishSnapshotFromWorker();
-    void enqueueOsdFromWorker(const std::wstring& title, const std::wstring& subtitle, bool active);
+    void enqueueOsdFromWorker(const std::wstring& title, const std::wstring& subtitle,
+                              bool active, bool greenAccent = false);
 
     void controlWorkerMain();
     void workerInitializeAudio();
     void workerRefreshEndpoints(bool restartBridgeIfChanged, bool probeAllVirtualSinks);
-    void workerRefreshSessions();
+    void workerRefreshSessions(bool suppressAllGame71AsManual = false);
+    void workerRecordManualUnroute(const std::wstring& exeName, const std::vector<uint32_t>& hintPids);
+    void workerClearManualUnroute(const std::wstring& exeName);
+    bool workerIsManuallyUnroutedInstance(const std::wstring& exeName, const std::vector<uint32_t>& candidatePids);
+    void workerPruneManualUnroutedExes();
     void workerAutoRouteMatchingSessions();
     void workerPinExcludedAppsForGlobalMode();
     void workerHandleNewSession(uint32_t pid, const std::wstring& exeHint);
@@ -188,6 +196,9 @@ private:
     OutputTarget wOutputTarget_ = OutputTarget::Headphones;
     std::vector<std::wstring> wAutoRouteApps_;
     std::vector<std::wstring> wGameProfiles71_;
+    // Worker-only suppression map: lowercase exe -> live PIDs of instances manually unrouted by user
+    // (prevents safety net / OnSessionCreated snap-back while auto-clearing cleanly once the game exits!)
+    std::unordered_map<std::wstring, std::vector<uint32_t>> wManualUnroutedExes_;
     bool wOsdEnabled_ = true;
     bool wStartInGlobalMode_ = false;
     bool wSmokeTestMode_ = false;

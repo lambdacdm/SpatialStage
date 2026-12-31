@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <vector>
 
 namespace spatial {
@@ -33,6 +34,38 @@ public:
         std::fill(delayBufL_.begin(), delayBufL_.end(), 0.0f);
         std::fill(delayBufR_.begin(), delayBufR_.end(), 0.0f);
         delayWrite_ = 0;
+        silentDelaySamples_ = maxDelay_;
+        lastOutputsExactZero_ = true;
+    }
+
+    bool lastOutputsExactZero() const noexcept { return lastOutputsExactZero_; }
+
+    // O(1) self-bypass once all 16 double states + delay ring reach exact 0.0;
+    // otherwise ticks only the 8 double biquads on 0.0 so double states stay 0-ULP bit-exact without FTZ/DAZ!
+    void advanceSilentZeroIn(int numSamples) noexcept {
+        const bool allStatesZero =
+            lp1_[0].isZero() && lp1_[1].isZero() && lp2_[0].isZero() && lp2_[1].isZero() &&
+            hp1_[0].isZero() && hp1_[1].isZero() && hp2_[0].isZero() && hp2_[1].isZero();
+        if (allStatesZero && silentDelaySamples_ >= maxDelay_) {
+            delayWrite_ = (delayWrite_ + numSamples) % maxDelay_;
+            lastOutputsExactZero_ = true;
+            return;
+        }
+        bool allZeroOut = true;
+        bool allZeroLo = true;
+        for (int i = 0; i < numSamples; ++i) {
+            const float loL = static_cast<float>(lp2_[0].tick(lp1_[0].tick(0.0, lp_), lp_));
+            const float loR = static_cast<float>(lp2_[1].tick(lp1_[1].tick(0.0, lp_), lp_));
+            const float hiL = static_cast<float>(hp2_[0].tick(hp1_[0].tick(0.0, hp_), hp_));
+            const float hiR = static_cast<float>(hp2_[1].tick(hp1_[1].tick(0.0, hp_), hp_));
+            if (loL != 0.0f || loR != 0.0f) { allZeroLo = false; allZeroOut = false; }
+            if (hiL != 0.0f || hiR != 0.0f) { allZeroOut = false; }
+            delayBufL_[static_cast<size_t>(delayWrite_)] = loL;
+            delayBufR_[static_cast<size_t>(delayWrite_)] = loR;
+            if (++delayWrite_ >= maxDelay_) delayWrite_ = 0;
+        }
+        silentDelaySamples_ = allZeroLo ? std::min(maxDelay_, silentDelaySamples_ + numSamples) : 0;
+        lastOutputsExactZero_ = allZeroOut && (silentDelaySamples_ >= maxDelay_);
     }
 
     void setCutoff(float cutoffHz) noexcept {
@@ -66,7 +99,26 @@ public:
                       float* highL, float* highR,
                       float* lowDelayedL, float* lowDelayedR,
                       int numSamples, int stftDelaySamples) noexcept {
+        bool allZeroIn = true;
+        for (int i = 0; i < numSamples; ++i) {
+            if (inL[i] != 0.0f || inR[i] != 0.0f) { allZeroIn = false; break; }
+        }
+        const bool allStatesZero =
+            lp1_[0].isZero() && lp1_[1].isZero() && lp2_[0].isZero() && lp2_[1].isZero() &&
+            hp1_[0].isZero() && hp1_[1].isZero() && hp2_[0].isZero() && hp2_[1].isZero();
+        if (allZeroIn && allStatesZero && silentDelaySamples_ >= maxDelay_) {
+            std::memset(highL, 0, sizeof(float) * static_cast<size_t>(numSamples));
+            std::memset(highR, 0, sizeof(float) * static_cast<size_t>(numSamples));
+            std::memset(lowDelayedL, 0, sizeof(float) * static_cast<size_t>(numSamples));
+            std::memset(lowDelayedR, 0, sizeof(float) * static_cast<size_t>(numSamples));
+            delayWrite_ = (delayWrite_ + numSamples) % maxDelay_;
+            lastOutputsExactZero_ = true;
+            return;
+        }
+
         const int d = std::clamp(stftDelaySamples, 0, maxDelay_ - 1);
+        bool allZeroLo = true;
+        bool allZeroOut = true;
         for (int i = 0; i < numSamples; ++i) {
             const double xL = static_cast<double>(inL[i]);
             const double xR = static_cast<double>(inR[i]);
@@ -75,6 +127,7 @@ public:
             const float loR = static_cast<float>(lp2_[1].tick(lp1_[1].tick(xR, lp_), lp_));
             highL[i] = static_cast<float>(hp2_[0].tick(hp1_[0].tick(xL, hp_), hp_));
             highR[i] = static_cast<float>(hp2_[1].tick(hp1_[1].tick(xR, hp_), hp_));
+            if (loL != 0.0f || loR != 0.0f) allZeroLo = false;
 
             delayBufL_[static_cast<size_t>(delayWrite_)] = loL;
             delayBufR_[static_cast<size_t>(delayWrite_)] = loR;
@@ -82,9 +135,18 @@ public:
             if (rIdx < 0) rIdx += maxDelay_;
             lowDelayedL[i] = delayBufL_[static_cast<size_t>(rIdx)];
             lowDelayedR[i] = delayBufR_[static_cast<size_t>(rIdx)];
+            if (highL[i] != 0.0f || highR[i] != 0.0f || lowDelayedL[i] != 0.0f || lowDelayedR[i] != 0.0f) {
+                allZeroOut = false;
+            }
 
             if (++delayWrite_ >= maxDelay_) delayWrite_ = 0;
         }
+        if (allZeroLo) {
+            silentDelaySamples_ = std::min(maxDelay_, silentDelaySamples_ + numSamples);
+        } else {
+            silentDelaySamples_ = 0;
+        }
+        lastOutputsExactZero_ = allZeroOut;
     }
 
 private:
@@ -92,6 +154,7 @@ private:
     struct State {
         double z1 = 0, z2 = 0;
         void reset() noexcept { z1 = z2 = 0; }
+        bool isZero() const noexcept { return (z1 == 0.0 && z2 == 0.0); }
         inline double tick(double x, const Coeffs& c) noexcept {
             const double y = c.b0 * x + z1;
             z1 = c.b1 * x - c.a1 * y + z2;
@@ -110,6 +173,8 @@ private:
     std::vector<float> delayBufR_;
     int maxDelay_ = 8192;
     int delayWrite_ = 0;
+    int silentDelaySamples_ = 0;
+    bool lastOutputsExactZero_ = true;
 };
 
 }  // namespace spatial

@@ -842,3 +842,189 @@ void testStep3ColdStartTablesLazyRamAndRoomAssets() {
               bCin.size, cinE, bCon.size, conE);
     }
 }
+
+void testV18PolishSilenceSleepAndFusedMac() {
+    std::printf("\n=== Test 36: v1.9 — Airtight Silence Auto-Sleep (0.000e+00 Parity + Tray-Idle CPU) & AVX2 Dual-Ear MAC ===\n");
+
+    std::array<float, 256> z{}, iL{}, iR{}, oL{}, oR{}, rL{}, rR{};
+
+    // 1. Cold-boot silence (eng sleeps) -> music wakeup MUST be literal 0.000e+00 vs fresh never-sleeping ref!
+    {
+        auto engP = std::make_unique<SpatialEngine>();
+        auto refP = std::make_unique<SpatialEngine>();
+        engP->prepare(48000);
+        refP->prepare(48000);
+
+        SpatialParams p{};
+        p.spatialEnabled = true;
+        p.engineMode = EngineMode::WideStage3OA;
+        p.roomProfile = RoomProfile::Ambient;
+        p.virtualRoom = VirtualRoom::ListeningRoom;
+        p.listeningDistanceM = 1.5f;
+        engP->publishParams(p);
+        refP->publishParams(p);
+
+        // Feed 200 silent blocks (~1.07s) -> must enter Silence Auto-Sleep cleanly
+        for (int b = 0; b < 200; ++b) {
+            engP->processStereoBlock(z.data(), z.data(), oL.data(), oR.data());
+        }
+        const bool enteredObrSleep = engP->isSilenceAutoSleepingRt();
+        const int sleepLat = engP->currentAlgoLatencySamples();
+
+        // Benchmark tray-idle CPU during OBR Ambient Silence Auto-Sleep (2000 blocks = 10.67 s audio)
+        double obrIdleCpuPct = 100.0;
+        {
+            ScopedForbidRtAlloc guard;
+            const auto t0 = std::chrono::steady_clock::now();
+            for (int b = 0; b < 2000; ++b) {
+                engP->processStereoBlock(z.data(), z.data(), oL.data(), oR.data());
+            }
+            const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            obrIdleCpuPct = 100.0 * sec / (2000.0 * 256.0 / 48000.0);
+        }
+        const int idleAllocs = g_rtAllocCount;
+        const bool stillSleeping = engP->isSilenceAutoSleepingRt();
+
+        // Wake up with real multi-tone stereo audio -> must match fresh ref 0.000e+00 bit-for-bit!
+        float maxWakeDiff = 0.0f;
+        bool wokeOnBlock0 = false;
+        for (int b = 0; b < 80; ++b) {
+            for (int i = 0; i < 256; ++i) {
+                const float t = static_cast<float>(b * 256 + i) / 48000.0f;
+                iL[static_cast<size_t>(i)] = 0.25f * std::sin(2.0f * kPi * 330.0f * t) + 0.10f * std::sin(2.0f * kPi * 1200.0f * t);
+                iR[static_cast<size_t>(i)] = 0.25f * std::sin(2.0f * kPi * 440.0f * t) - 0.10f * std::sin(2.0f * kPi * 2400.0f * t);
+            }
+            engP->processStereoBlock(iL.data(), iR.data(), oL.data(), oR.data());
+            refP->processStereoBlock(iL.data(), iR.data(), rL.data(), rR.data());
+            if (b == 0) wokeOnBlock0 = !engP->isSilenceAutoSleepingRt();
+            for (int i = 0; i < 256; ++i) {
+                maxWakeDiff = std::max(maxWakeDiff, std::max(std::abs(oL[static_cast<size_t>(i)] - rL[static_cast<size_t>(i)]),
+                                                             std::abs(oR[static_cast<size_t>(i)] - rR[static_cast<size_t>(i)])));
+            }
+        }
+        CHECK(enteredObrSleep && stillSleeping && wokeOnBlock0 && idleAllocs == 0 &&
+              obrIdleCpuPct < 0.5 && maxWakeDiff == 0.0f && sleepLat > 900,
+              "OBR Ambient Silence Auto-Sleep: slept=%d/%d woke0=%d idleCPU=%.3f%% (<0.5%%) allocs=%d lat=%d wakeDiff=%.3e (==0)",
+              enteredObrSleep ? 1 : 0, stillSleeping ? 1 : 0, wokeOnBlock0 ? 1 : 0,
+              obrIdleCpuPct, idleAllocs, sleepLat, maxWakeDiff);
+
+        // Now play music -> 3.0s silence -> wake via live param change & via NaN guard
+        for (int b = 0; b < 560; ++b) engP->processStereoBlock(z.data(), z.data(), oL.data(), oR.data());
+        const bool reSleptAfterMusic = engP->isSilenceAutoSleepingRt();
+
+        // Param change during sleep wakes immediately on that exact block!
+        p.stretchMaxDeg = 110.0f;
+        engP->publishParams(p);
+        engP->processStereoBlock(z.data(), z.data(), oL.data(), oR.data());
+        const bool wokeOnParam = !engP->isSilenceAutoSleepingRt();
+
+        // Re-sleep -> inject single NaN sample -> MUST wake immediately (NaN != 0.0f) & sanitize output!
+        for (int b = 0; b < 200; ++b) engP->processStereoBlock(z.data(), z.data(), oL.data(), oR.data());
+        const bool sleptBeforeNan = engP->isSilenceAutoSleepingRt();
+        iL.fill(0.0f); iR.fill(0.0f);
+        iL[17] = std::numeric_limits<float>::quiet_NaN();
+        engP->processStereoBlock(iL.data(), iR.data(), oL.data(), oR.data());
+        const bool wokeOnNan = !engP->isSilenceAutoSleepingRt();
+        bool nanSanitized = true;
+        for (int i = 0; i < 256; ++i) {
+            if (!std::isfinite(oL[static_cast<size_t>(i)]) || !std::isfinite(oR[static_cast<size_t>(i)])) nanSanitized = false;
+        }
+        CHECK(reSleptAfterMusic && wokeOnParam && sleptBeforeNan && wokeOnNan && nanSanitized,
+              "Post-music re-sleep=%d, param-change wake=%d, NaN-guard wake=%d (sanitized=%d)",
+              reSleptAfterMusic ? 1 : 0, wokeOnParam ? 1 : 0, wokeOnNan ? 1 : 0, nanSanitized ? 1 : 0);
+    }
+
+    // 2. Workshop MUST NEVER enter Silence Auto-Sleep (Lua scriptTimeSec & live 3D UI orbs need continuous ticks!)
+    {
+        auto engP = std::make_unique<SpatialEngine>();
+        engP->prepare(48000);
+        const std::string lua =
+            "-- @ssfx: 1.0\n-- @title: OrbitCheck\n"
+            "function update(t, dt, meter, out)\n"
+            "  out.add(\"L\",  45 + t * 10, 0, 0.8)\n"
+            "  out.add(\"R\", -45 - t * 10, 0, 0.8)\n"
+            "end\n";
+        auto cr = engP->compileAndPublishWorkshopScript(lua);
+        SpatialParams p{};
+        p.spatialEnabled = true;
+        p.workshopEnabled = true;
+        engP->publishParams(p);
+        for (int b = 0; b < 300; ++b) {
+            engP->processStereoBlock(z.data(), z.data(), oL.data(), oR.data());
+        }
+        CHECK(cr.ok && !engP->isSilenceAutoSleepingRt(),
+              "Workshop NEVER enters Silence Auto-Sleep during 1.6s silence (sleeping=%d)",
+              engP->isSilenceAutoSleepingRt() ? 1 : 0);
+    }
+
+    // 3. ConcertHall 6.0m (48 kHz & 96 kHz): AVX2 Fused Dual-Ear 2x-Unrolled MAC Active CPU + Silence Auto-Sleep Idle CPU!
+    //    Enable production RT audio-thread FTZ/DAZ (matches wasapi_bridge.cpp) for realistic CPU measurements.
+    SpatialEngine::enableAudioThreadFtzDaz();
+    for (int sr : { 48000, 96000 }) {
+        auto engP = std::make_unique<SpatialEngine>();
+        engP->prepare(sr);
+        SpatialParams p{};
+        p.spatialEnabled = true;
+        p.engineMode = EngineMode::WideStage3OA;
+        p.roomProfile = RoomProfile::Ambient;
+        p.virtualRoom = VirtualRoom::ConcertHall;
+        p.listeningDistanceM = 6.0f;
+        engP->publishParams(p);
+        engP->waitForAdjustableRoomIdle();
+
+        // Warmup 32 active blocks, then benchmark 800 active blocks
+        for (int b = 0; b < 32; ++b) {
+            for (int i = 0; i < 256; ++i) {
+                const float t = static_cast<float>(b * 256 + i) / static_cast<float>(sr);
+                iL[static_cast<size_t>(i)] = 0.2f * std::sin(2.0f * kPi * 440.0f * t);
+                iR[static_cast<size_t>(i)] = 0.2f * std::sin(2.0f * kPi * 660.0f * t);
+            }
+            engP->processStereoBlock(iL.data(), iR.data(), oL.data(), oR.data());
+        }
+        double activeCpuPct = 100.0;
+        bool activeFinite = true;
+        double activeE = 0.0;
+        {
+            ScopedForbidRtAlloc guard;
+            const auto t0 = std::chrono::steady_clock::now();
+            for (int b = 0; b < 800; ++b) {
+                engP->processStereoBlock(iL.data(), iR.data(), oL.data(), oR.data());
+                for (int i = 0; i < 256; ++i) {
+                    if (!std::isfinite(oL[static_cast<size_t>(i)]) || !std::isfinite(oR[static_cast<size_t>(i)])) activeFinite = false;
+                    activeE += double(oL[static_cast<size_t>(i)]) * oL[static_cast<size_t>(i)];
+                }
+            }
+            const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            activeCpuPct = 100.0 * sec / (800.0 * 256.0 / static_cast<double>(sr));
+        }
+        const int activeAllocs = g_rtAllocCount;
+
+        // Drain into ConcertHall Silence Auto-Sleep (~2.5s silence) and measure idle CPU
+        const int drainBlocks = static_cast<int>(std::ceil(3.0 * static_cast<double>(sr) / 256.0));
+        for (int b = 0; b < drainBlocks; ++b) {
+            engP->processStereoBlock(z.data(), z.data(), oL.data(), oR.data());
+        }
+        const bool hallSlept = engP->isSilenceAutoSleepingRt();
+        double hallIdleCpuPct = 100.0;
+        {
+            ScopedForbidRtAlloc guard;
+            const auto t0 = std::chrono::steady_clock::now();
+            for (int b = 0; b < 1000; ++b) {
+                engP->processStereoBlock(z.data(), z.data(), oL.data(), oR.data());
+            }
+            const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            hallIdleCpuPct = 100.0 * sec / (1000.0 * 256.0 / static_cast<double>(sr));
+        }
+        const int hallIdleAllocs = g_rtAllocCount;
+
+        // Wake back up and verify instant audio restoration
+        engP->processStereoBlock(iL.data(), iR.data(), oL.data(), oR.data());
+        const bool hallWoke = !engP->isSilenceAutoSleepingRt();
+        const double maxActiveBudget = (sr <= 48000) ? 8.0 : 20.0;
+        CHECK(activeFinite && activeE > 1.0 && activeAllocs == 0 && activeCpuPct < maxActiveBudget &&
+              hallSlept && hallWoke && hallIdleAllocs == 0 && hallIdleCpuPct < 0.8,
+              "ConcertHall 6.0m @ %d Hz AVX2 Dual-Ear MAC: activeCPU=%.2f%% (<%.1f%%) idleSleep=%d idleCPU=%.3f%% (<0.8%%) woke=%d allocs=%d/%d",
+              sr, activeCpuPct, maxActiveBudget, hallSlept ? 1 : 0, hallIdleCpuPct,
+              hallWoke ? 1 : 0, activeAllocs, hallIdleAllocs);
+    }
+}

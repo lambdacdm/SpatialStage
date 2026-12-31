@@ -44,7 +44,12 @@ public:
     void reset() noexcept;
 
     int latencySamples() const noexcept { return algoLatency_; }
+    int anaSize() const noexcept { return anaSize_; }
     LatencyMode latencyMode() const noexcept { return latencyMode_; }
+    bool isSettledRt() const noexcept { return tdWeightsInited_ && lastBlockSettled_; }
+    // O(1) lockstep ring & radar-decay ticker during tray-idle silence auto-sleep.
+    // NEVER resets cov*/gSm_/initedMask_ -> guarantees literal 0.000e+00 wakeup parity!
+    void advanceSilentBlockRt(int numSamples, float* radarOut = nullptr) noexcept;
 
     // Mode 1: Direct 3OA continuous sphere output (outAmbientSH[16] + outDirectSH[16]).
     // Set applyObrEq=false when feeding physical Home Theater 5.1/7.1 speakers (no KU100 HRIR).
@@ -208,6 +213,8 @@ private:
     // Time-domain smoothed spatial projection weights (clickless slider & room changes)
     int lastRenderMode_ = -1; // 0 = 3OA, 1 = 7.1
     bool tdWeightsInited_ = false;
+    bool lastFrameAmbSettled_ = false;
+    bool lastBlockSettled_ = false;
     float curSh_[kNumStreams][kNumSH] = {};
     float curSpk7_[kNumStreams][7] = {};
     float curVocDirMix_ = 0.0f;

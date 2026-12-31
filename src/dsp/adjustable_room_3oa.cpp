@@ -1937,7 +1937,6 @@ void AdjustableRoom3OADecoder::accumulateHeadFdl(const AlignedBuf* specL, const 
         std::memset(accL, 0, sizeof(float) * kFftSize);
         std::memset(accR, 0, sizeof(float) * kFftSize);
     }
-    constexpr float kInvFft = 1.0f / static_cast<float>(kFftSize);
     auto& fft = rt_->headFft;
     for (int q = 0; q < kNumSH; ++q) {
         const float* kLBase = specL[static_cast<size_t>(q)].data();
@@ -1945,14 +1944,29 @@ void AdjustableRoom3OADecoder::accumulateHeadFdl(const AlignedBuf* specL, const 
         const float* xBase = fdl[static_cast<size_t>(q)].data();
         if (!kLBase || !kRBase || !xBase) continue;
 
-        for (int p = 0; p < numParts; ++p) {
+        int p = 0;
+        for (; p + 1 < numParts; p += 2) {
+            int f0 = head - p;
+            if (f0 < 0) f0 += maxParts;
+            int f1 = f0 - 1;
+            if (f1 < 0) f1 += maxParts;
+            fft.convolveAccumulateDualEar2xUnorderedAligned(
+                xBase + static_cast<size_t>(f0) * kFftSize,
+                kLBase + static_cast<size_t>(p) * kFftSize,
+                kRBase + static_cast<size_t>(p) * kFftSize,
+                xBase + static_cast<size_t>(f1) * kFftSize,
+                kLBase + static_cast<size_t>(p + 1) * kFftSize,
+                kRBase + static_cast<size_t>(p + 1) * kFftSize,
+                accL, accR);
+        }
+        if (p < numParts) {
             int fIdx = head - p;
             if (fIdx < 0) fIdx += maxParts;
-            const float* X = xBase + static_cast<size_t>(fIdx) * kFftSize;
-            const float* KL = kLBase + static_cast<size_t>(p) * kFftSize;
-            const float* KR = kRBase + static_cast<size_t>(p) * kFftSize;
-            fft.convolveAccumulateUnorderedAligned(X, KL, accL, kInvFft);
-            fft.convolveAccumulateUnorderedAligned(X, KR, accR, kInvFft);
+            fft.convolveAccumulateDualEarUnorderedAligned(
+                xBase + static_cast<size_t>(fIdx) * kFftSize,
+                kLBase + static_cast<size_t>(p) * kFftSize,
+                kRBase + static_cast<size_t>(p) * kFftSize,
+                accL, accR);
         }
     }
 }
@@ -1986,17 +2000,31 @@ void AdjustableRoom3OADecoder::accumulateTailChannel(int bankSlot, int q, int fd
     const float* xBase = rt_->tailFdl[static_cast<size_t>(q)].data();
     if (!kLBase || !kRBase || !xBase) return;
 
-    constexpr float kInvTailFft = 1.0f / static_cast<float>(kTailFftSize);
     auto& fft = rt_->tailFft;
     const int maxParts = allocatedMaxTailParts_;
-    for (int p = 0; p < nParts; ++p) {
+    int p = 0;
+    for (; p + 1 < nParts; p += 2) {
+        int f0 = fdlHead - p;
+        if (f0 < 0) f0 += maxParts;
+        int f1 = f0 - 1;
+        if (f1 < 0) f1 += maxParts;
+        fft.convolveAccumulateDualEar2xUnorderedAligned(
+            xBase + static_cast<size_t>(f0) * kTailFftSize,
+            kLBase + static_cast<size_t>(p) * kTailFftSize,
+            kRBase + static_cast<size_t>(p) * kTailFftSize,
+            xBase + static_cast<size_t>(f1) * kTailFftSize,
+            kLBase + static_cast<size_t>(p + 1) * kTailFftSize,
+            kRBase + static_cast<size_t>(p + 1) * kTailFftSize,
+            accL, accR);
+    }
+    if (p < nParts) {
         int fIdx = fdlHead - p;
         if (fIdx < 0) fIdx += maxParts;
-        const float* X = xBase + static_cast<size_t>(fIdx) * kTailFftSize;
-        const float* KL = kLBase + static_cast<size_t>(p) * kTailFftSize;
-        const float* KR = kRBase + static_cast<size_t>(p) * kTailFftSize;
-        fft.convolveAccumulateUnorderedAligned(X, KL, accL, kInvTailFft);
-        fft.convolveAccumulateUnorderedAligned(X, KR, accR, kInvTailFft);
+        fft.convolveAccumulateDualEarUnorderedAligned(
+            xBase + static_cast<size_t>(fIdx) * kTailFftSize,
+            kLBase + static_cast<size_t>(p) * kTailFftSize,
+            kRBase + static_cast<size_t>(p) * kTailFftSize,
+            accL, accR);
     }
 }
 
@@ -2119,6 +2147,8 @@ void AdjustableRoom3OADecoder::processDual3OA(const float* const* shAmb,
                           r.dirFdlHead, cur->directNumParts, kMaxDirectParts,
                           r.headAccL.data(), r.headAccR.data(), /*clearAcc=*/false);
     }
+    constexpr float kInvHeadFft = 1.0f / static_cast<float>(kFftSize);
+    r.headFft.scaleUnorderedDualEarAligned(r.headAccL.data(), r.headAccR.data(), kInvHeadFft);
     r.headFft.inverseUnorderedAligned(r.headAccL.data(), r.headOutL.data());
     r.headFft.inverseUnorderedAligned(r.headAccR.data(), r.headOutR.data());
 
@@ -2142,6 +2172,7 @@ void AdjustableRoom3OADecoder::processDual3OA(const float* const* shAmb,
                               r.dirFdlHead, prev->directNumParts, kMaxDirectParts,
                               r.headPrevAccL.data(), r.headPrevAccR.data(), /*clearAcc=*/false);
         }
+        r.headFft.scaleUnorderedDualEarAligned(r.headPrevAccL.data(), r.headPrevAccR.data(), kInvHeadFft);
         r.headFft.inverseUnorderedAligned(r.headPrevAccL.data(), r.headPrevOutL.data());
         r.headFft.inverseUnorderedAligned(r.headPrevAccR.data(), r.headPrevOutR.data());
 
@@ -2173,7 +2204,9 @@ void AdjustableRoom3OADecoder::processDual3OA(const float* const* shAmb,
     }
 
     if (s == 7) {
+        constexpr float kInvTailFft = 1.0f / static_cast<float>(kTailFftSize);
         if (tailNumPartsForBank(r.rtTailBankSlot) > 0) {
+            r.tailFft.scaleUnorderedDualEarAligned(r.tailAccL.data(), r.tailAccR.data(), kInvTailFft);
             r.tailFft.inverseUnorderedAligned(r.tailAccL.data(), r.tailIfftOutL.data());
             r.tailFft.inverseUnorderedAligned(r.tailAccR.data(), r.tailIfftOutR.data());
             std::memcpy(r.tailEmitL.data(), r.tailIfftOutL.data() + kTailBlockSize, sizeof(float) * kTailBlockSize);
@@ -2185,6 +2218,7 @@ void AdjustableRoom3OADecoder::processDual3OA(const float* const* shAmb,
 
         if (warmingAlt) {
             if (tailNumPartsForBank(altBankSlot) > 0) {
+                r.tailFft.scaleUnorderedDualEarAligned(r.altTailAccL.data(), r.altTailAccR.data(), kInvTailFft);
                 r.tailFft.inverseUnorderedAligned(r.altTailAccL.data(), r.tailIfftOutL.data());
                 r.tailFft.inverseUnorderedAligned(r.altTailAccR.data(), r.tailIfftOutR.data());
                 std::memcpy(r.altTailEmitL.data(), r.tailIfftOutL.data() + kTailBlockSize, sizeof(float) * kTailBlockSize);

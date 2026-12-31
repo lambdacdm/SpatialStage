@@ -150,13 +150,9 @@ void SpatialEngine::reset() noexcept {
     personalHearing_.reset();
     hearingTestGen_.reset();
     discreteConvolver_.resetRtState();
-    if (customSofa3OA_.hasReadySlotRt()) {
-        customSofa3OA_.resetRtState();
-    }
     adjustableRoom_.resetRtState();
     radarAudition_.reset();
     lastUseDiscretePinna_ = false;
-    lastUseCustom3OA_ = false;
     lastUseAdjustableRoom_ = false;
     leveler_.reset();
     limiter_.reset();
@@ -196,10 +192,14 @@ void SpatialEngine::reset() noexcept {
     transitionFadeSamples_ = 0;
     directDrainBlocks_ = 0;
     nativeDirectDrainBlocks_ = 0;
+    spatialSilentBlocks_ = 0;
+    lastWetExactZero_ = true;
+    lastSpatialParamHash_ = 0;
+    spatialParamHashInited_ = false;
+    silenceAutoSleeping_.store(false, std::memory_order_relaxed);
     dirtyObrMask_ = 0;
     dirtyUpmixerMask_ = 0;
     dirtyAdjustableRoom_ = false;
-    dirtyCustom3OA_ = false;
     dirtyDiscrete_ = false;
     dirtyWorkshop_ = false;
     dirtyLr4_ = false;
@@ -482,12 +482,6 @@ void SpatialEngine::clearDirtySpatializersRt() noexcept {
         adjustableRoom_.resetRtState();
         dirtyAdjustableRoom_ = false;
     }
-    if (dirtyCustom3OA_) {
-        if (customSofa3OA_.hasReadySlotRt()) {
-            customSofa3OA_.resetRtState();
-        }
-        dirtyCustom3OA_ = false;
-    }
     if (dirtyDiscrete_) {
         discreteConvolver_.resetRtState();
         dirtyDiscrete_ = false;
@@ -535,6 +529,10 @@ void SpatialEngine::clearDirtySpatializersRt() noexcept {
     }
     directDrainBlocks_ = 0;
     nativeDirectDrainBlocks_ = 0;
+    spatialSilentBlocks_ = 0;
+    lastWetExactZero_ = true;
+    spatialParamHashInited_ = false;
+    silenceAutoSleeping_.store(false, std::memory_order_relaxed);
     bassGainInited_ = false;
     nativeGainsInited_ = false;
     lastUseAdjustableRoom_ = false;
@@ -1137,7 +1135,6 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
         !homeTheaterOut && (earId != 0) && pinna3OA && !workshopActive &&
         (detectedNativeSurround_ || p.engineMode != EngineMode::WideStage3OA) &&
         (p.roomProfile == RoomProfile::Direct && !p.pinnaEarlyRefEnabled);
-    const bool useCustom3OA = false; // Unified into AdjustableRoom3OADecoder for all built-in + 3D .sofa ears!
     const bool useDiscretePinna = !homeTheaterOut && !workshopActive &&
                                   ((earId != 0 && !pinna3OA) || nonDefaultDiscreteDirect);
     meters_.workshopActive.store(workshopActive ? 1 : 0, std::memory_order_relaxed);
@@ -1154,7 +1151,6 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
         lastNativeLfeDryBypass_ = p.nativeLfeDryBypass;
         lastWorkshopActive_ = workshopActive;
         lastUseDiscretePinna_ = useDiscretePinna;
-        lastUseCustom3OA_ = useCustom3OA;
         lastUseAdjustableRoom_ = adjActive;
     };
 
@@ -1191,6 +1187,8 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
         personalHearing_.reset();
         hearingTestGen_.stopImmediate();
         radarAudition_.cancel();
+        spatialSilentBlocks_ = 0;
+        silenceAutoSleeping_.store(false, std::memory_order_relaxed);
         if (detectedNativeSurround_ && nOut == 2 && nIn >= 6) {
             downmixSurroundBS775(workInPtrs_.data(), nIn, outCh[0], outCh[1], kBlockSize);
         } else {
@@ -1283,12 +1281,9 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
                     justWokeFromSleep = true;
                     spatialState_ = SpatialBypassState::WarmingToActive;
                     clearDirtySpatializersRt();
-                    // Adopt any pending pinna/.sofa slots built during sleep BEFORE reading activeMetricsRt()!
+                    // Adopt any pending pinna slots built during sleep BEFORE reading activeMetricsRt()!
                     if (useDiscretePinna) {
                         discreteConvolver_.resetRtState();
-                    }
-                    if (useCustom3OA) {
-                        customSofa3OA_.resetRtState();
                     }
                     syncLastTrackersSilently(false);
                     transitionFadeSamples_ = 0;
@@ -1354,7 +1349,9 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
     const bool isDirectSleep = (spatialState_ == SpatialBypassState::DirectSleep);
 
     AdjustableRoomMetrics adjMetrics{};
+    PinnaSlotMetrics discMetrics{};
     bool useAdjustableRoom = false;
+    bool anyTopologyChange = false;
     int obrPeak = 0;
     int activeLfDelay = 0;
     float activeLfGain = 0.60f;
@@ -1397,16 +1394,15 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
                                      (p.nativeLfeDryBypass != lastNativeLfeDryBypass_);
         const bool workshopToggle = (workshopActive != lastWorkshopActive_);
         const bool ws51Swap = workshopActive && detectedNativeSurround_ && (detectedIs51_ != lastDetectedIs51_);
-        const bool custom3OAToggle = (useCustom3OA != lastUseCustom3OA_);
         const bool discreteToggle = (useDiscretePinna != lastUseDiscretePinna_);
         const bool adjustableToggle = (useAdjustableRoom != lastUseAdjustableRoom_);
         const bool roomProfileTransition = (p.roomProfile != lastRoomProfile_) &&
                                            !(useAdjustableRoom && lastUseAdjustableRoom_);
-        const bool anyTopologyChange =
+        anyTopologyChange =
             (p.engineMode != lastEngineMode_ || p.latencyMode != lastLatencyMode_ ||
              roomProfileTransition || p.outputTarget != lastOutputTarget_ ||
              detectedNativeSurround_ != lastNativeSurround_ || nativeLfeToggle || workshopToggle ||
-             ws51Swap || discreteToggle || custom3OAToggle || adjustableToggle);
+             ws51Swap || discreteToggle || adjustableToggle);
 
         bool needComputeWarmup = justWokeFromSleep;
         if (justWokeFromSleep) {
@@ -1422,7 +1418,6 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
                 }
                 clearDirtySpatializersRt();
                 if (useDiscretePinna) discreteConvolver_.resetRtState();
-                if (useCustom3OA) customSofa3OA_.resetRtState();
                 useAdjustableRoom = adjustableRoom_.prepareBlockRt(
                     wantAdjustableRoom, adjKey, /*wasUsingAdjustable=*/false, adjMetrics);
                 if (useAdjustableRoom) dirtyAdjustableRoom_ = true;
@@ -1446,10 +1441,9 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
                 nativeDirectDrainBlocks_ = 0;
                 bassGainInited_ = false;
             }
-            if (discreteToggle || custom3OAToggle) {
+            if (discreteToggle) {
                 obrPool_.clearAllStates();
                 discreteConvolver_.resetRtState();
-                if (customSofa3OA_.hasReadySlotRt()) customSofa3OA_.resetRtState();
                 const int lm = std::clamp(static_cast<int>(p.latencyMode), 0, 2);
                 upmixers_[lm].reset();
                 lr4_.reset();
@@ -1498,22 +1492,18 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
             lastRoomProfile_ = p.roomProfile;
         }
 
-        // Compute exact active spatializer latency & bass alignment metrics (Custom3OA / Discrete71 / AdjustableRoom / OBR)
-        const CustomSofa3OAMetrics c3oaMetrics = useCustom3OA ? customSofa3OA_.activeMetricsRt() : CustomSofa3OAMetrics{};
-        const PinnaSlotMetrics discMetrics = useDiscretePinna ? discreteConvolver_.activeMetricsRt() : PinnaSlotMetrics{};
+        // Compute exact active spatializer latency & bass alignment metrics (Discrete71 / AdjustableRoom / OBR)
+        discMetrics = useDiscretePinna ? discreteConvolver_.activeMetricsRt() : PinnaSlotMetrics{};
         obrPeak = homeTheaterOut ? 0
-            : (useCustom3OA ? c3oaMetrics.peakDelaySamples
-                            : (useDiscretePinna ? discMetrics.peakDelaySamples
-                                                : (useAdjustableRoom ? adjMetrics.peakDelaySamples
-                                                                     : obrPool_.measuredDirectPeakDelay())));
-        activeLfDelay = useCustom3OA ? c3oaMetrics.lowFreqDelaySamples
-            : (useDiscretePinna ? discMetrics.lowFreqDelaySamples
-                                : (useAdjustableRoom ? adjMetrics.lowFreqDelaySamples
-                                                     : obrPool_.measuredLowFreqDelay()));
-        activeLfGain = useCustom3OA ? c3oaMetrics.frontalLowFreqGain
-            : (useDiscretePinna ? discMetrics.frontalLowFreqGain
-                                : (useAdjustableRoom ? adjMetrics.frontalLowFreqGain
-                                                     : obrPool_.roomCal(p.roomProfile).frontalLowFreqGain));
+            : (useDiscretePinna ? discMetrics.peakDelaySamples
+                                : (useAdjustableRoom ? adjMetrics.peakDelaySamples
+                                                     : obrPool_.measuredDirectPeakDelay()));
+        activeLfDelay = useDiscretePinna ? discMetrics.lowFreqDelaySamples
+            : (useAdjustableRoom ? adjMetrics.lowFreqDelaySamples
+                                 : obrPool_.measuredLowFreqDelay());
+        activeLfGain = useDiscretePinna ? discMetrics.frontalLowFreqGain
+            : (useAdjustableRoom ? adjMetrics.frontalLowFreqGain
+                                 : obrPool_.roomCal(p.roomProfile).frontalLowFreqGain);
 
         if (workshopActive) {
             upmixLatency = workshop_.currentLatencySamples(detectedNativeSurround_);
@@ -1578,6 +1568,8 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
 
     // 4A. Home Theater 5.1 / 7.1 Direct Speaker Output Backend (skips OBR binaural HRTF!)
     if (homeTheaterOut) {
+        spatialSilentBlocks_ = 0;
+        silenceAutoSleeping_.store(false, std::memory_order_relaxed);
         float radar16[kRadarSectors] = {};
         const float userGain = std::pow(10.0f, p.userTrimDb / 20.0f);
         const float mixStep = 1.0f / static_cast<float>(transitionFadeTotal_);
@@ -1900,6 +1892,149 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
     const float* levelerSideL = delayedDryL_.data();
     const float* levelerSideR = delayedDryR_.data();
 
+    // Tray-idle Silence Auto-Sleep gate (Headphones Active non-Workshop path only;
+    // skips heavy 3OA/FFT/convolution ONLY after exact-zero input + full FDL/OLA/LR4 drain,
+    // ticking O(1) lockstep phases & double filters for literal 0.000e+00 wakeup parity!)
+    auto mixHash64 = [](uint64_t& h, uint64_t v) noexcept {
+        h ^= v;
+        h *= 1099511628211ULL;
+    };
+    auto mixHashF = [&](uint64_t& h, float f) noexcept {
+        uint32_t bits = 0;
+        std::memcpy(&bits, &f, sizeof(bits));
+        if (bits == 0x80000000u) bits = 0u; // normalize -0.0f
+        mixHash64(h, static_cast<uint64_t>(bits));
+    };
+
+    const bool usesUpmixer = !isDirectSleep && !workshopActive && !detectedNativeSurround_ &&
+                             (p.engineMode == EngineMode::WideStage3OA ||
+                              p.engineMode == EngineMode::WideStage71OBR);
+    const bool usesLr4 = usesUpmixer && p.bassBypassEnabled;
+    const bool wantDirAdj = !isDirectSleep && !workshopActive &&
+        (detectedNativeSurround_
+             ? (p.roomProfile != RoomProfile::Direct && std::clamp(p.vocalDirectMix, 0.0f, 1.0f) > 1e-4f)
+             : (p.engineMode == EngineMode::WideStage3OA &&
+                (p.vocalDirectMix > 1e-4f || p.diffuseAmbientSend < 0.999f)));
+
+    bool spatialInputZero = false;
+    bool sleepEligible = false;
+    int requiredDrainBlocks = 0;
+    if (!isDirectSleep) {
+        uint64_t spHash = 14695981039346656037ULL;
+        mixHash64(spHash, static_cast<uint64_t>(p.engineMode));
+        mixHash64(spHash, static_cast<uint64_t>(p.roomProfile));
+        mixHash64(spHash, static_cast<uint64_t>(p.latencyMode));
+        mixHash64(spHash, static_cast<uint64_t>(p.virtualRoom));
+        mixHash64(spHash, static_cast<uint64_t>(p.pinnaProfileId));
+        mixHash64(spHash, static_cast<uint64_t>(p.outputTarget));
+        mixHash64(spHash, static_cast<uint64_t>(p.pinnaEarlyRefEnabled ? 1 : 0));
+        mixHash64(spHash, static_cast<uint64_t>(p.bassBypassEnabled ? 1 : 0));
+        mixHash64(spHash, static_cast<uint64_t>(p.nativeLfeDryBypass ? 1 : 0));
+        mixHash64(spHash, static_cast<uint64_t>(detectedNativeSurround_ ? 1 : 0));
+        mixHash64(spHash, static_cast<uint64_t>(detectedIs51_ ? 1 : 0));
+        mixHash64(spHash, static_cast<uint64_t>(useDiscretePinna ? 1 : 0));
+        mixHash64(spHash, static_cast<uint64_t>(useAdjustableRoom ? 1 : 0));
+        mixHash64(spHash, static_cast<uint64_t>(nIn));
+        mixHashF(spHash, p.listeningDistanceM);
+        mixHashF(spHash, p.pinnaDecayPct);
+        mixHashF(spHash, p.stretchMaxDeg);
+        mixHashF(spHash, p.stretchCurve);
+        mixHashF(spHash, p.ambienceAmount);
+        mixHashF(spHash, p.heightAmount);
+        mixHashF(spHash, p.leakCenter);
+        mixHashF(spHash, p.vocalDirectMix);
+        mixHashF(spHash, p.diffuseAmbientSend);
+        mixHashF(spHash, p.rearAirDb);
+        mixHashF(spHash, p.bassBypassHz);
+        mixHashF(spHash, p.nativeSurroundTrimDb);
+        mixHashF(spHash, p.nativeLfeGainDb);
+        mixHashF(spHash, p.userTrimDb);
+        mixHashF(spHash, p.binauralLoudnessOffsetDb);
+        if (useAdjustableRoom) {
+            mixHash64(spHash, static_cast<uint64_t>(adjMetrics.builtEarId));
+            mixHash64(spHash, static_cast<uint64_t>(adjMetrics.roomActiveTaps));
+            mixHash64(spHash, static_cast<uint64_t>(adjMetrics.peakDelaySamples));
+            mixHash64(spHash, static_cast<uint64_t>(adjMetrics.lowFreqDelaySamples));
+            mixHashF(spHash, adjMetrics.frontalLowFreqGain);
+            mixHashF(spHash, adjMetrics.directLowFreqGain);
+            mixHashF(spHash, adjMetrics.frontalVocalGain);
+            mixHashF(spHash, adjMetrics.directVocalGain);
+        } else if (useDiscretePinna) {
+            mixHash64(spHash, static_cast<uint64_t>(discMetrics.peakDelaySamples));
+            mixHash64(spHash, static_cast<uint64_t>(discMetrics.lowFreqDelaySamples));
+            mixHashF(spHash, discMetrics.frontalLowFreqGain);
+        }
+        if (!spatialParamHashInited_ || spHash != lastSpatialParamHash_) {
+            lastSpatialParamHash_ = spHash;
+            spatialParamHashInited_ = true;
+            spatialSilentBlocks_ = 0;
+        }
+
+        spatialInputZero = true;
+        const int checkCh = detectedNativeSurround_ ? nIn : 2;
+        for (int c = 0; c < checkCh && spatialInputZero; ++c) {
+            const float* src = workIn_[static_cast<size_t>(c)].data();
+            for (int i = 0; i < kBlockSize; ++i) {
+                if (src[i] != 0.0f) { spatialInputZero = false; break; } // Note: NaN != 0.0f -> wakes!
+            }
+        }
+
+        const bool obrDrainingDirect =
+            !useAdjustableRoom && !useDiscretePinna &&
+            ((!detectedNativeSurround_ && p.engineMode == EngineMode::WideStage3OA &&
+              p.roomProfile != RoomProfile::Direct && !wantDirAdj && directDrainBlocks_ > 0) ||
+             (detectedNativeSurround_ && !wantDirAdj && nativeDirectDrainBlocks_ > 0));
+        const bool backendBusy =
+            (useAdjustableRoom && adjustableRoom_.hasActiveTransitionOrPendingRt(wantDirAdj)) ||
+            (useDiscretePinna && discreteConvolver_.hasPendingOrFadeRt()) ||
+            obrDrainingDirect;
+        const bool upmSettled = !usesUpmixer ||
+            upmixers_[std::clamp(static_cast<int>(p.latencyMode), 0, 2)].isSettledRt();
+
+        sleepEligible =
+            (spatialState_ == SpatialBypassState::Active) &&
+            !workshopActive &&
+            (transitionFadeSamples_ == 0) &&
+            !anyTopologyChange &&
+            (audCh < 0) &&
+            (p.engineMode != EngineMode::EaryRef) &&
+            !backendBusy &&
+            upmSettled;
+
+        int upmDrainBlocks = 0;
+        if (usesUpmixer) {
+            const int lm = std::clamp(static_cast<int>(p.latencyMode), 0, 2);
+            upmDrainBlocks = (2 * upmixers_[lm].anaSize()) / kBlockSize + 2;
+        }
+        int renDrainBlocks = 0;
+        if (useDiscretePinna) {
+            renDrainBlocks = Discrete71Convolver::kMaxParts + 4;
+        } else if (useAdjustableRoom) {
+            renDrainBlocks = 8 * std::max(1, adjustableRoom_.allocatedMaxTailParts()) + 40;
+        } else {
+            int pMax = obrPool_.profilePartitions(p.roomProfile);
+            if (p.roomProfile != RoomProfile::Direct) {
+                pMax = std::max(pMax, obrPool_.profilePartitions(RoomProfile::Direct));
+            }
+            renDrainBlocks = pMax + 4;
+        }
+        const int dryDrainBlocks = (spatialTotalDelay / kBlockSize) + 2;
+        const int lfeDrainBlocks = (detectedNativeSurround_ && p.nativeLfeDryBypass)
+            ? ((std::clamp(activeLfDelay - lfeLpfGdSamples_, 0, kLfeDelayMax - 1) / kBlockSize) + 2)
+            : 0;
+        requiredDrainBlocks = std::max(upmDrainBlocks + renDrainBlocks, std::max(dryDrainBlocks, lfeDrainBlocks));
+
+        if (!sleepEligible || !spatialInputZero) {
+            spatialSilentBlocks_ = 0;
+        }
+    } else {
+        spatialSilentBlocks_ = 0;
+    }
+
+    const bool enterSilenceSleep = !isDirectSleep && sleepEligible && spatialInputZero &&
+                                   lastWetExactZero_ && (spatialSilentBlocks_ >= requiredDrainBlocks);
+    silenceAutoSleeping_.store(enterSilenceSleep, std::memory_order_relaxed);
+
     if (isDirectSleep) {
         const float userDryGain = std::pow(10.0f, p.userTrimDb / 20.0f);
         for (int i = 0; i < kBlockSize; ++i) {
@@ -1913,20 +2048,60 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
         }
         levelerSideL = preObrDryL_.data();
         levelerSideR = preObrDryR_.data();
+    } else if (enterSilenceSleep) {
+        // O(1) exact lockstep tickers keep every ring phase & double biquad state bit-exact across sleep!
+        if (usesLr4) {
+            lr4_.advanceSilentZeroIn(kBlockSize);
+        }
+        if (detectedNativeSurround_ && p.nativeLfeDryBypass) {
+            if (!lfeLpf_.isZero()) {
+                for (int i = 0; i < kBlockSize; ++i) {
+                    (void)lfeLpf_.tick(0.0f);
+                    lfeDelayRing_[static_cast<size_t>(lfeDelayWrite_)] = 0.0f;
+                    if (++lfeDelayWrite_ >= kLfeDelayMax) lfeDelayWrite_ = 0;
+                }
+            } else {
+                lfeDelayWrite_ = (lfeDelayWrite_ + kBlockSize) % kLfeDelayMax;
+            }
+        }
+        if (usesUpmixer) {
+            const int lm = std::clamp(static_cast<int>(p.latencyMode), 0, 2);
+            upmixers_[lm].advanceSilentBlockRt(kBlockSize, radar16);
+            if (!useDiscretePinna) {
+                const int effRIdx = useAdjustableRoom ? static_cast<int>(RoomProfile::Ambient) : rIdx;
+                const int trimMode = (p.engineMode == EngineMode::WideStage71OBR)
+                    ? static_cast<int>(EngineMode::WideStage71OBR)
+                    : static_cast<int>(EngineMode::WideStage3OA);
+                const float rTrimG = std::pow(10.0f, modeTrimDb_[trimMode][effRIdx] / 20.0f);
+                for (int s = 0; s < kRadarSectors; ++s) radar16[s] *= rTrimG;
+            }
+        }
+        if (useAdjustableRoom) {
+            adjustableRoom_.advanceSilentBlockRt();
+        } else if (useDiscretePinna) {
+            discreteConvolver_.advanceSilentBlockRt();
+        }
+        for (int c = 0; c < nOut; ++c) {
+            std::memset(outCh[c], 0, sizeof(float) * kBlockSize);
+        }
+        levelerSideL = delayedDryL_.data();
+        levelerSideR = delayedDryR_.data();
     } else {
+    const float prevBassMidG = smoothBassMidG_;
+    const float prevBassSideG = smoothBassSideG_;
+    const float prevSurG = smoothSurroundGain_;
+    const float prevLfeG = smoothLfeGain_;
+    const float prevVocG = smoothNativeVocalBoost_;
+    const bool prevBassInited = bassGainInited_;
+    const bool prevNatInited = nativeGainsInited_;
     bool audConsumed = false;
-    const CustomSofa3OAMetrics c3oaMetrics = useCustom3OA ? customSofa3OA_.activeMetricsRt() : CustomSofa3OAMetrics{};
     if (workshopActive) {
         // Independent Spatial Workshop 3D Programmable Stage (2.0 Play-A + 5.1/7.1 Play-A/B; strictly bypassed when OFF!)
         WorkshopEngine::BlockOutputInfo wsInfo{};
-        const float wsDirMatchOverride = useCustom3OA
-            ? std::clamp(c3oaMetrics.frontalVocalGain / std::max(c3oaMetrics.directVocalGain, 1e-4f), 0.5f, 2.0f)
-            : (useAdjustableRoom
-                   ? std::clamp(adjMetrics.frontalVocalGain / std::max(adjMetrics.directVocalGain, 1e-4f), 0.5f, 2.0f)
-                   : -1.0f);
-        const int wsBassDelayOverride = useCustom3OA
-            ? c3oaMetrics.lowFreqDelaySamples
-            : (useAdjustableRoom ? adjMetrics.lowFreqDelaySamples : -1);
+        const float wsDirMatchOverride = useAdjustableRoom
+            ? std::clamp(adjMetrics.frontalVocalGain / std::max(adjMetrics.directVocalGain, 1e-4f), 0.5f, 2.0f)
+            : -1.0f;
+        const int wsBassDelayOverride = useAdjustableRoom ? adjMetrics.lowFreqDelaySamples : -1;
         workshop_.processBlock(preObrDryL_.data(), preObrDryR_.data(),
                                p.workshopParams, p.roomProfile,
                                shAmbPtrs_.data(), shDirPtrs_.data(),
@@ -1964,33 +2139,7 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
             }
         }
 
-        if (useCustom3OA) {
-            const bool forceDir = (wsInfo.activeRoom == RoomProfile::Direct);
-            bool wsHasDir = wsInfo.hasDirectSignal;
-            if (audCh >= 0 && audCh < 8 && audCh != 3) {
-                injectRadarAudition3OA(audCh, shDirPtrs_.data(), /*clearBeforeAdd=*/!wsHasDir, radar16);
-                wsHasDir = true;
-                audConsumed = true;
-            }
-            customSofa3OA_.processDual3OA(shAmbPtrs_.data(), shDirPtrs_.data(), wsHasDir,
-                                          wetL_.data(), wetR_.data(), forceDir);
-            dirtyCustom3OA_ = true;
-            if (audCh == 3) {
-                addRadarAuditionLfe(wetL_.data(), wetR_.data(), radar16);
-                audConsumed = true;
-            }
-            if (wsInfo.useBassBypass) {
-                const float gRoom = forceDir ? c3oaMetrics.directLowFreqGain : c3oaMetrics.frontalLowFreqGain;
-                mixBlockConstantStereoLowBass(gRoom, wetL_.data(), wetR_.data());
-            }
-            // Match Workshop room trim strictly to the actual active Custom3OA slot room (Red Team DSP-F8!)
-            static constexpr float kWsRoomTrim[3] = { 0.00f, 0.02f, -2.08f };
-            const RoomProfile effRoom = forceDir ? RoomProfile::Direct : c3oaMetrics.builtRoom;
-            const float effTrimDb = kWsRoomTrim[std::clamp(static_cast<int>(effRoom), 0, 2)];
-            const float wsTrimG = std::pow(10.0f, effTrimDb / 20.0f);
-            for (int s = 0; s < kRadarSectors; ++s) radar16[s] *= wsTrimG;
-            trimDb += effTrimDb;
-        } else if (useAdjustableRoom && (adjMetrics.builtEarId != 0 || wsInfo.activeRoom != RoomProfile::Direct)) {
+        if (useAdjustableRoom && (adjMetrics.builtEarId != 0 || wsInfo.activeRoom != RoomProfile::Direct)) {
             // Workshop using unified two-stage 3OA decoder (KU100 Cinema/Concert OR non-KU100 3OA ear across ALL rooms!)
             if (audCh >= 0 && audCh < 8 && audCh != 3) {
                 injectRadarAudition3OA(audCh, shAmbPtrs_.data(), /*clearBeforeAdd=*/false, radar16);
@@ -2467,14 +2616,10 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
             feedR = hiR_.data();
         }
 
-        const float gRoom = useCustom3OA ? c3oaMetrics.frontalLowFreqGain
-            : (useAdjustableRoom ? adjMetrics.frontalLowFreqGain : obrPool_.roomCal(p.roomProfile).frontalLowFreqGain);
-        const float gDir  = useCustom3OA ? c3oaMetrics.directLowFreqGain
-            : (useAdjustableRoom ? adjMetrics.directLowFreqGain  : obrPool_.roomCal(RoomProfile::Direct).frontalLowFreqGain);
-        const float vRoom = useCustom3OA ? c3oaMetrics.frontalVocalGain
-            : (useAdjustableRoom ? adjMetrics.frontalVocalGain   : obrPool_.roomCal(p.roomProfile).frontalVocalGain);
-        const float vDir  = useCustom3OA ? c3oaMetrics.directVocalGain
-            : (useAdjustableRoom ? adjMetrics.directVocalGain    : obrPool_.roomCal(RoomProfile::Direct).frontalVocalGain);
+        const float gRoom = useAdjustableRoom ? adjMetrics.frontalLowFreqGain : obrPool_.roomCal(p.roomProfile).frontalLowFreqGain;
+        const float gDir  = useAdjustableRoom ? adjMetrics.directLowFreqGain  : obrPool_.roomCal(RoomProfile::Direct).frontalLowFreqGain;
+        const float vRoom = useAdjustableRoom ? adjMetrics.frontalVocalGain   : obrPool_.roomCal(p.roomProfile).frontalVocalGain;
+        const float vDir  = useAdjustableRoom ? adjMetrics.directVocalGain    : obrPool_.roomCal(RoomProfile::Direct).frontalVocalGain;
         const bool splitRoom = (p.roomProfile != RoomProfile::Direct) ||
                                (useAdjustableRoom && adjMetrics.builtEarId != 0 && p.pinnaEarlyRefEnabled);
         const float dirLowCal = splitRoom
@@ -2488,22 +2633,7 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
                     kBlockSize, p, radar16, /*applyObrEq=*/true, dirLowCal, dirVocalExtra);
         dirtyUpmixerMask_ |= static_cast<uint8_t>(1u << lm);
 
-        if (useCustom3OA) {
-            bool wantDir = (p.roomProfile == RoomProfile::Direct) ||
-                           (p.vocalDirectMix > 1e-4f) || (p.diffuseAmbientSend < 0.999f);
-            if (audCh >= 0 && audCh < 8 && audCh != 3) {
-                injectRadarAudition3OA(audCh, shDirPtrs_.data(), /*clearBeforeAdd=*/!wantDir, radar16);
-                wantDir = true;
-                audConsumed = true;
-            }
-            customSofa3OA_.processDual3OA(shAmbPtrs_.data(), shDirPtrs_.data(), wantDir,
-                                          wetL_.data(), wetR_.data(), /*forceDirectRoom=*/false);
-            dirtyCustom3OA_ = true;
-            if (audCh == 3) {
-                addRadarAuditionLfe(wetL_.data(), wetR_.data(), radar16);
-                audConsumed = true;
-            }
-        } else if (useAdjustableRoom) {
+        if (useAdjustableRoom) {
             const bool wantDir = (p.vocalDirectMix > 1e-4f || p.diffuseAmbientSend < 0.999f);
             if (audCh >= 0 && audCh < 8 && audCh != 3) {
                 injectRadarAudition3OA(audCh, shAmbPtrs_.data(), /*clearBeforeAdd=*/false, radar16);
@@ -2711,6 +2841,46 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
     }
     for (int c = 2; c < nOut; ++c) {
         std::memset(outCh[c], 0, sizeof(float) * kBlockSize);
+    }
+
+    // Advance Silence Auto-Sleep drain counter whenever spatializer INPUTS & smoothers are silent/settled
+    // (reverb tail decays concurrently during requiredDrainBlocks; lastWetExactZero_ guards final entry!).
+    if (sleepEligible && spatialInputZero && spatialState_ == SpatialBypassState::Active && transitionFadeSamples_ == 0) {
+        bool wetExactZero = true;
+        for (int i = 0; i < kBlockSize; ++i) {
+            if (wetL_[i] != 0.0f || wetR_[i] != 0.0f) { wetExactZero = false; break; }
+        }
+        lastWetExactZero_ = wetExactZero;
+        const bool engineSmoothersSettled =
+            (smoothBassMidG_ == prevBassMidG) &&
+            (smoothBassSideG_ == prevBassSideG) &&
+            (smoothSurroundGain_ == prevSurG) &&
+            (smoothLfeGain_ == prevLfeG) &&
+            (smoothNativeVocalBoost_ == prevVocG) &&
+            (bassGainInited_ == prevBassInited) &&
+            (nativeGainsInited_ == prevNatInited);
+        const bool lr4Clear = !usesLr4 || lr4_.lastOutputsExactZero();
+        const bool upmSettledNow = !usesUpmixer ||
+            upmixers_[std::clamp(static_cast<int>(p.latencyMode), 0, 2)].isSettledRt();
+        const bool obrDrainingNow =
+            !useAdjustableRoom && !useDiscretePinna &&
+            ((!detectedNativeSurround_ && p.engineMode == EngineMode::WideStage3OA &&
+              p.roomProfile != RoomProfile::Direct && !wantDirAdj && directDrainBlocks_ > 0) ||
+             (detectedNativeSurround_ && !wantDirAdj && nativeDirectDrainBlocks_ > 0));
+        const bool backendBusyNow =
+            (useAdjustableRoom && adjustableRoom_.hasActiveTransitionOrPendingRt(wantDirAdj)) ||
+            (useDiscretePinna && discreteConvolver_.hasPendingOrFadeRt()) ||
+            obrDrainingNow;
+        if (engineSmoothersSettled && lr4Clear && upmSettledNow && !backendBusyNow) {
+            if (spatialSilentBlocks_ < requiredDrainBlocks) {
+                ++spatialSilentBlocks_;
+            }
+        } else {
+            spatialSilentBlocks_ = 0;
+        }
+    } else {
+        spatialSilentBlocks_ = 0;
+        lastWetExactZero_ = false;
     }
     } // end if (!isDirectSleep)
 
