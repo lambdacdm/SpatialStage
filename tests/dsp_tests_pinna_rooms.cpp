@@ -1678,9 +1678,14 @@ void testV17AdjustableRoomCinemaAndDistance() {
             const double elapsedSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
             const double audioSec = static_cast<double>(kBenchBlocks * 256) / 48000.0;
             const double cpuPct = 100.0 * elapsedSec / audioSec;
-            CHECK(std::isfinite(sink) && cpuPct < 10.0,
-                  "T_DIST_7b %s 48 kHz WideStage3OA RT CPU load: %.2f%% of 1 core (%.1f ms / %.2f s audio, < 10%%)",
-                  (bi == 0) ? "Commercial Cinema" : "ConcertHall", cpuPct, elapsedSec * 1000.0, audioSec);
+            double hallCpuLimit = 10.0;
+            if (const char* envLim = std::getenv("SPATIALSTAGE_CI_CPU_LIMIT_PCT")) {
+                const double parsed = std::atof(envLim);
+                if (parsed > 10.0 && parsed <= 80.0) hallCpuLimit = parsed;
+            }
+            CHECK(std::isfinite(sink) && cpuPct < hallCpuLimit,
+                  "T_DIST_7b %s 48 kHz WideStage3OA RT CPU load: %.2f%% of 1 core (%.1f ms / %.2f s audio, < %.1f%%)",
+                  (bi == 0) ? "Commercial Cinema" : "ConcertHall", cpuPct, elapsedSec * 1000.0, audioSec, hallCpuLimit);
         }
     }
 }

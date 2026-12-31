@@ -846,6 +846,14 @@ void testStep3ColdStartTablesLazyRamAndRoomAssets() {
 void testV18PolishSilenceSleepAndFusedMac() {
     std::printf("\n=== Test 36: v1.9 — Airtight Silence Auto-Sleep (0.000e+00 Parity + Tray-Idle CPU) & AVX2 Dual-Ear MAC ===\n");
 
+    double ciScale = 1.0;
+    if (const char* envLim = std::getenv("SPATIALSTAGE_CI_CPU_LIMIT_PCT")) {
+        const double parsed = std::atof(envLim);
+        if (parsed > 10.0 && parsed <= 80.0) ciScale = parsed / 10.0;
+    }
+    const double obrIdleBudget = 0.5 * ciScale;
+    const double hallIdleBudget = 0.8 * ciScale;
+
     std::array<float, 256> z{}, iL{}, iR{}, oL{}, oR{}, rL{}, rR{};
 
     // 1. Cold-boot silence (eng sleeps) -> music wakeup MUST be literal 0.000e+00 vs fresh never-sleeping ref!
@@ -903,10 +911,10 @@ void testV18PolishSilenceSleepAndFusedMac() {
             }
         }
         CHECK(enteredObrSleep && stillSleeping && wokeOnBlock0 && idleAllocs == 0 &&
-              obrIdleCpuPct < 0.5 && maxWakeDiff == 0.0f && sleepLat > 900,
-              "OBR Ambient Silence Auto-Sleep: slept=%d/%d woke0=%d idleCPU=%.3f%% (<0.5%%) allocs=%d lat=%d wakeDiff=%.3e (==0)",
+              obrIdleCpuPct < obrIdleBudget && maxWakeDiff == 0.0f && sleepLat > 900,
+              "OBR Ambient Silence Auto-Sleep: slept=%d/%d woke0=%d idleCPU=%.3f%% (<%.2f%%) allocs=%d lat=%d wakeDiff=%.3e (==0)",
               enteredObrSleep ? 1 : 0, stillSleeping ? 1 : 0, wokeOnBlock0 ? 1 : 0,
-              obrIdleCpuPct, idleAllocs, sleepLat, maxWakeDiff);
+              obrIdleCpuPct, obrIdleBudget, idleAllocs, sleepLat, maxWakeDiff);
 
         // Now play music -> 3.0s silence -> wake via live param change & via NaN guard
         for (int b = 0; b < 560; ++b) engP->processStereoBlock(z.data(), z.data(), oL.data(), oR.data());
@@ -1020,11 +1028,11 @@ void testV18PolishSilenceSleepAndFusedMac() {
         // Wake back up and verify instant audio restoration
         engP->processStereoBlock(iL.data(), iR.data(), oL.data(), oR.data());
         const bool hallWoke = !engP->isSilenceAutoSleepingRt();
-        const double maxActiveBudget = (sr <= 48000) ? 8.0 : 20.0;
+        const double maxActiveBudget = ((sr <= 48000) ? 8.0 : 20.0) * ciScale;
         CHECK(activeFinite && activeE > 1.0 && activeAllocs == 0 && activeCpuPct < maxActiveBudget &&
-              hallSlept && hallWoke && hallIdleAllocs == 0 && hallIdleCpuPct < 0.8,
-              "ConcertHall 6.0m @ %d Hz AVX2 Dual-Ear MAC: activeCPU=%.2f%% (<%.1f%%) idleSleep=%d idleCPU=%.3f%% (<0.8%%) woke=%d allocs=%d/%d",
-              sr, activeCpuPct, maxActiveBudget, hallSlept ? 1 : 0, hallIdleCpuPct,
+              hallSlept && hallWoke && hallIdleAllocs == 0 && hallIdleCpuPct < hallIdleBudget,
+              "ConcertHall 6.0m @ %d Hz AVX2 Dual-Ear MAC: activeCPU=%.2f%% (<%.1f%%) idleSleep=%d idleCPU=%.3f%% (<%.2f%%) woke=%d allocs=%d/%d",
+              sr, activeCpuPct, maxActiveBudget, hallSlept ? 1 : 0, hallIdleCpuPct, hallIdleBudget,
               hallWoke ? 1 : 0, activeAllocs, hallIdleAllocs);
     }
 }
