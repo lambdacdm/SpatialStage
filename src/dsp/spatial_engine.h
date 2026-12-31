@@ -148,6 +148,13 @@ private:
         FadingToActive = 4   // spatialEnabled==true, 10 ms crossfade zero-latency dry -> warm wet
     };
 
+    enum class RoomHandoffMode : int {
+        None = 0,
+        ObrToAdj = 1, // Outgoing: obrPool_ (handoffObrProfile_), Incoming: adjustableRoom_
+        AdjToObr = 2, // Outgoing: adjustableRoom_, Incoming: obrPool_ (p.roomProfile)
+        ObrToObr = 3  // Outgoing: obrPool_ (handoffObrProfile_), Incoming: obrPool_ (p.roomProfile)
+    };
+
     void updateInputDetector(const float* const* inCh, int numInCh, const SpatialParams& p) noexcept;
     void writeDryDelay(const float* inL, const float* inR,
                        float* delL, float* delR, int delaySamples) noexcept;
@@ -174,6 +181,9 @@ private:
                                    int upmixLatency, int obrPeak, int activeLfDelay,
                                    bool workshopScriptChanged) const noexcept;
     void clearDirtySpatializersRt() noexcept;
+    void cancelRoomHandoffRt(bool useAdjustableRoomNow) noexcept;
+    void decodeOutgoingRoomHandoffRt(bool hasDir) noexcept;
+    void blendRoomHandoffRt(float curRoomTrimDb) noexcept;
     void resetPostChainForTargetSwitch() noexcept;
     static void downmixSurroundBS775(const float* const* ch, int numCh,
                                      float* outL, float* outR, int numSamples) noexcept;
@@ -266,8 +276,28 @@ private:
     int assumedWorkshopStft_ = 0;
     bool workshopWakeupPendingReconcile_ = false;
     bool nativeGainsInited_ = true;    // true on cold Active startup (0.000e+00 parity), false on wakeup from DirectSleep
-    int transitionFadeSamples_ = 0;    // Clean 10 ms fade-in after mode/latency switch
+    int transitionFadeSamples_ = 0;    // Clean 10 ms bloom after topology reset
     int transitionFadeTotal_ = 480;
+    int topoDecayTotal_ = 240;         // 5 ms C1 raised-cosine release from last output (eliminates 1-sample cliff!)
+    int topoDecayRem_ = 0;
+    int topoWarmupRem_ = 0;            // Cold spatializer warmup hold before fade-in starts (eliminates post-hole step!)
+    bool topoUseCosineFade_ = false;   // true on live switches (C1 cosine), false on cold Block-0 startup (legacy 0-ULP parity!)
+    bool hasProcessedActiveBlock_ = false;
+    float topoDecayL_ = 0.0f;
+    float topoDecayR_ = 0.0f;
+    float lastHpOutL_ = 0.0f;
+    float lastHpOutR_ = 0.0f;
+    std::array<float, kMaxCh> topoDecayHt_{};
+    std::array<float, kMaxCh> lastHtOut_{};
+
+    // Tier-1 seamless dual-renderer handoff (OBR <-> AdjustableRoom & OBR A <-> OBR B: 0 pop, 0 gap!)
+    RoomHandoffMode roomHandoffMode_ = RoomHandoffMode::None;
+    RoomProfile handoffObrProfile_ = RoomProfile::Ambient;
+    int handoffWarmupBlocks_ = 0;
+    int handoffFadePos_ = 0;
+    int handoffFadeTotal_ = 480;
+    float handoffOldTrimGain_ = 1.0f;
+    bool handoffHadDirect_ = false;
 
     // Tray-idle Silence Auto-Sleep state (0.000e+00 bit-exact wakeup parity, zero RT allocs)
     int spatialSilentBlocks_ = 0;
@@ -359,6 +389,8 @@ private:
     std::array<float, kBlockSize> loDelR_{};
     std::array<float, kBlockSize> wetL_{};
     std::array<float, kBlockSize> wetR_{};
+    std::array<float, kBlockSize> altWetL_{};
+    std::array<float, kBlockSize> altWetR_{};
     std::array<float, kBlockSize> wsNearL_{};
     std::array<float, kBlockSize> wsNearR_{};
     std::array<float, kBlockSize> lvlSideL_{};
@@ -370,8 +402,10 @@ private:
 
     std::array<std::array<float, kBlockSize>, 16> shAmb_{};
     std::array<std::array<float, kBlockSize>, 16> shDir_{};
+    std::array<std::array<float, kBlockSize>, 16> handoffSh_{};
     std::array<float*, 16> shAmbPtrs_{};
     std::array<float*, 16> shDirPtrs_{};
+    std::array<float*, 16> handoffShPtrs_{};
     std::array<std::array<float, kBlockSize>, 8> earyWin8_{};
     std::array<float*, 8> earyWin8Ptrs_{};
 

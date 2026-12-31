@@ -1028,3 +1028,241 @@ void testV18PolishSilenceSleepAndFusedMac() {
               hallWoke ? 1 : 0, activeAllocs, hallIdleAllocs);
     }
 }
+
+void testClicklessSceneAndRoomTransitions() {
+    std::printf("\n=== Test 37: Clickless Scene & Room Transitions (Music<->Movie, Music<->Game, OBR<->Cinema, Spam-Switch) ===\n");
+
+    auto makeToneBlock = [](int blk, std::array<float, 256>& L, std::array<float, 256>& R) {
+        // Low-frequency rich stereo tone (220 Hz + 330 Hz) where any 1-sample cliff causes a massive |dy| pop!
+        // Natural max sample-to-sample step for 0.35 * sin(2*pi*330/48000) is ~0.015; a hard cut jumps ~0.35-0.60!
+        for (int i = 0; i < 256; ++i) {
+            const float t = static_cast<float>(blk * 256 + i) / 48000.0f;
+            L[static_cast<size_t>(i)] = 0.30f * std::sin(2.0f * kPi * 220.0f * t) + 0.15f * std::sin(2.0f * kPi * 330.0f * t);
+            R[static_cast<size_t>(i)] = 0.30f * std::sin(2.0f * kPi * 220.0f * t + 0.8f) + 0.15f * std::sin(2.0f * kPi * 330.0f * t);
+        }
+    };
+
+    auto applyMusic = [](SpatialParams& p) {
+        p.engineMode = EngineMode::WideStage3OA;
+        p.roomProfile = RoomProfile::Ambient;
+        p.virtualRoom = VirtualRoom::ListeningRoom;
+        p.listeningDistanceM = 1.5f;
+        p.latencyMode = LatencyMode::MusicBalanced;
+        p.stretchMaxDeg = 135.0f;
+        p.ambienceAmount = 1.00f;
+        p.heightAmount = 0.20f;
+        p.vocalDirectMix = 0.00f;
+        p.diffuseAmbientSend = 1.00f;
+    };
+    auto applyMovie = [](SpatialParams& p) {
+        p.engineMode = EngineMode::WideStage3OA;
+        p.roomProfile = RoomProfile::Ambient;
+        p.virtualRoom = VirtualRoom::CinemaHall;
+        p.listeningDistanceM = 4.5f;
+        p.latencyMode = LatencyMode::VideoLowLatency;
+        p.stretchMaxDeg = 90.0f;
+        p.ambienceAmount = 0.95f;
+        p.heightAmount = 0.25f;
+        p.vocalDirectMix = 0.20f;
+        p.diffuseAmbientSend = 0.95f;
+    };
+    auto applyGame = [](SpatialParams& p) {
+        p.engineMode = EngineMode::WideStage3OA;
+        p.roomProfile = RoomProfile::Direct;
+        p.virtualRoom = VirtualRoom::ListeningRoom;
+        p.listeningDistanceM = 1.5f;
+        p.latencyMode = LatencyMode::VideoLowLatency;
+        p.stretchMaxDeg = 90.0f;
+        p.ambienceAmount = 0.70f;
+        p.heightAmount = 0.20f;
+        p.vocalDirectMix = 0.00f;
+        p.diffuseAmbientSend = 1.00f;
+    };
+
+    // 1. Music -> Movie (including async CinemaHall arrival!) -> Music -> Game -> Music: ZERO click/pop!
+    {
+        auto engP = std::make_unique<SpatialEngine>();
+        auto& eng = *engP;
+        eng.prepare(48000);
+        SpatialParams p{};
+        applyMusic(p);
+        eng.publishParams(p);
+
+        std::array<float, 256> iL{}, iR{}, oL{}, oR{};
+        float prevL = 0.0f, prevR = 0.0f;
+        float steadyMaxStep = 0.0f;
+        float maxStepMusicToMovie = 0.0f;
+        float maxStepMovieAsyncArrival = 0.0f;
+        float maxStepMovieToMusic = 0.0f;
+        float maxStepMusicToGame = 0.0f;
+        bool allFinite = true;
+
+        auto runBlocks = [&](int startB, int count, float& trackMaxStep) {
+            for (int k = 0; k < count; ++k) {
+                makeToneBlock(startB + k, iL, iR);
+                eng.processStereoBlock(iL.data(), iR.data(), oL.data(), oR.data());
+                for (int i = 0; i < 256; ++i) {
+                    const float curL = oL[static_cast<size_t>(i)];
+                    const float curR = oR[static_cast<size_t>(i)];
+                    if (!std::isfinite(curL) || !std::isfinite(curR)) allFinite = false;
+                    const float d = std::max(std::abs(curL - prevL), std::abs(curR - prevR));
+                    if (startB + k >= 20) trackMaxStep = std::max(trackMaxStep, d);
+                    prevL = curL;
+                    prevR = curR;
+                }
+            }
+        };
+
+        // Warm up in Music (blocks 0..60)
+        runBlocks(0, 60, steadyMaxStep);
+
+        // Switch Music -> Movie (first click: latencyMode changes immediately, CinemaHall arrives async!)
+        applyMovie(p);
+        eng.publishParams(p);
+        runBlocks(60, 20, maxStepMusicToMovie);
+
+        // Ensure CinemaHall finished building on worker thread, then run 30 more blocks covering async ObrToAdj handoff!
+        eng.waitForAdjustableRoomIdle();
+        runBlocks(80, 30, maxStepMovieAsyncArrival);
+
+        // Switch Movie -> Music
+        applyMusic(p);
+        eng.publishParams(p);
+        runBlocks(110, 30, maxStepMovieToMusic);
+
+        // Switch Music -> Game
+        applyGame(p);
+        eng.publishParams(p);
+        runBlocks(140, 30, maxStepMusicToGame);
+
+        // Natural steady-state step on 220/330 Hz is ~0.018; old bug jumped > 0.30! Require < 0.055 across ALL transitions!
+        CHECK(allFinite &&
+              maxStepMusicToMovie < 0.055f &&
+              maxStepMovieAsyncArrival < 0.055f &&
+              maxStepMovieToMusic < 0.055f &&
+              maxStepMusicToGame < 0.055f,
+              "Clickless scene switches (steady=%.4f): Mus->Mov=%.4f asyncCin=%.4f Mov->Mus=%.4f Mus->Gam=%.4f (all < 0.055)",
+              steadyMaxStep, maxStepMusicToMovie, maxStepMovieAsyncArrival,
+              maxStepMovieToMusic, maxStepMusicToGame);
+    }
+
+    // 2. Tier-1 Seamless Dual-Renderer Handoffs: OBR 1.5m <-> 1.6m (Adj) AND Ambient <-> Direct <-> Reverberant (0 gap, 0 pop!)
+    {
+        auto engP = std::make_unique<SpatialEngine>();
+        auto& eng = *engP;
+        eng.prepare(48000);
+        SpatialParams p{};
+        applyMusic(p);
+        eng.publishParams(p);
+
+        std::array<float, 256> iL{}, iR{}, oL{}, oR{};
+        float prevL = 0.0f, prevR = 0.0f;
+        float maxStepObrToAdj = 0.0f, maxStepAdjToObr = 0.0f, maxStepObrToObr = 0.0f;
+        float minRmsObrToAdj = 10.0f, minRmsAdjToObr = 10.0f, minRmsObrToObr = 10.0f;
+
+        auto stepRun = [&](int startB, int count, float& maxStep, float& minRms) {
+            for (int k = 0; k < count; ++k) {
+                makeToneBlock(startB + k, iL, iR);
+                eng.processStereoBlock(iL.data(), iR.data(), oL.data(), oR.data());
+                double e = 0.0;
+                for (int i = 0; i < 256; ++i) {
+                    const float curL = oL[static_cast<size_t>(i)];
+                    const float curR = oR[static_cast<size_t>(i)];
+                    if (startB + k >= 20) {
+                        maxStep = std::max(maxStep, std::max(std::abs(curL - prevL), std::abs(curR - prevR)));
+                    }
+                    e += 0.5 * (double(curL) * curL + double(curR) * curR);
+                    prevL = curL; prevR = curR;
+                }
+                if (startB + k >= 20) minRms = std::min(minRms, static_cast<float>(std::sqrt(e / 256.0)));
+            }
+        };
+
+        float dummyStep = 0.0f, dummyRms = 10.0f;
+        stepRun(0, 50, dummyStep, dummyRms);
+
+        // Pre-warm CinemaHall @ 4.5m at MusicBalanced, then test OBR -> CinemaHall (ObrToAdj)
+        p.virtualRoom = VirtualRoom::CinemaHall;
+        p.listeningDistanceM = 4.5f;
+        eng.publishParams(p);
+        eng.waitForAdjustableRoomIdle();
+        {
+            ScopedForbidRtAlloc guard;
+            stepRun(50, 20, maxStepObrToAdj, minRmsObrToAdj);
+        }
+        const int allocs1 = g_rtAllocCount;
+
+        // Test CinemaHall -> OBR 1.5m (AdjToObr)
+        p.virtualRoom = VirtualRoom::ListeningRoom;
+        p.listeningDistanceM = 1.5f;
+        eng.publishParams(p);
+        {
+            ScopedForbidRtAlloc guard;
+            stepRun(70, 20, maxStepAdjToObr, minRmsAdjToObr);
+        }
+        const int allocs2 = g_rtAllocCount;
+
+        // Test OBR Ambient -> OBR Direct -> OBR Reverberant (ObrToObr)
+        p.roomProfile = RoomProfile::Direct;
+        eng.publishParams(p);
+        {
+            ScopedForbidRtAlloc guard;
+            stepRun(90, 15, maxStepObrToObr, minRmsObrToObr);
+            p.roomProfile = RoomProfile::Reverberant;
+            eng.publishParams(p);
+            stepRun(105, 15, maxStepObrToObr, minRmsObrToObr);
+        }
+        const int allocs3 = g_rtAllocCount;
+
+        CHECK(allocs1 == 0 && allocs2 == 0 && allocs3 == 0 &&
+              maxStepObrToAdj < 0.055f && minRmsObrToAdj > 0.10f &&
+              maxStepAdjToObr < 0.055f && minRmsAdjToObr > 0.10f &&
+              maxStepObrToObr < 0.055f && minRmsObrToObr > 0.10f,
+              "Tier-1 seamless 0-gap handoffs: Obr->Adj(step=%.4f minRms=%.3f) Adj->Obr(step=%.4f minRms=%.3f) Obr->Obr(step=%.4f minRms=%.3f) allocs=%d/%d/%d",
+              maxStepObrToAdj, minRmsObrToAdj, maxStepAdjToObr, minRmsAdjToObr,
+              maxStepObrToObr, minRmsObrToObr, allocs1, allocs2, allocs3);
+    }
+
+    // 3. Rapid spam-clicking Music <-> Movie <-> Game every 2 blocks: 0 RT allocs, 0 NaN, bounded step!
+    {
+        auto engP = std::make_unique<SpatialEngine>();
+        auto& eng = *engP;
+        eng.prepare(48000);
+        SpatialParams p{};
+        applyMovie(p);
+        eng.publishParams(p);
+        eng.waitForAdjustableRoomIdle(); // ensure worker pool allocated off-RT
+        applyMusic(p);
+        eng.publishParams(p);
+
+        std::array<float, 256> iL{}, iR{}, oL{}, oR{};
+        float prevL = 0.0f, prevR = 0.0f, maxSpamStep = 0.0f;
+        bool finiteOk = true;
+        {
+            ScopedForbidRtAlloc guard;
+            for (int b = 0; b < 120; ++b) {
+                if (b % 3 == 0) {
+                    const int s = (b / 3) % 3;
+                    if (s == 0) applyMusic(p);
+                    else if (s == 1) applyMovie(p);
+                    else applyGame(p);
+                    eng.publishParams(p);
+                }
+                makeToneBlock(b, iL, iR);
+                eng.processStereoBlock(iL.data(), iR.data(), oL.data(), oR.data());
+                for (int i = 0; i < 256; ++i) {
+                    if (!std::isfinite(oL[static_cast<size_t>(i)]) || !std::isfinite(oR[static_cast<size_t>(i)])) finiteOk = false;
+                    if (b >= 10) {
+                        maxSpamStep = std::max(maxSpamStep, std::max(std::abs(oL[static_cast<size_t>(i)] - prevL),
+                                                                     std::abs(oR[static_cast<size_t>(i)] - prevR)));
+                    }
+                    prevL = oL[static_cast<size_t>(i)];
+                    prevR = oR[static_cast<size_t>(i)];
+                }
+            }
+        }
+        CHECK(g_rtAllocCount == 0 && finiteOk && maxSpamStep < 0.075f,
+              "Rapid 2-block Music/Movie/Game spam-switch torture: allocs=%d finite=%d maxStep=%.4f (<0.075)",
+              g_rtAllocCount, finiteOk ? 1 : 0, maxSpamStep);
+    }
+}

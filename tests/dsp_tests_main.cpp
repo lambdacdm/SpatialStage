@@ -1851,6 +1851,7 @@ int main(int argc, char** argv) {
         { "testV18MultiSampleRateEngineAndDirectSleep", testV18MultiSampleRateEngineAndDirectSleep },
         { "testStep3ColdStartTablesLazyRamAndRoomAssets", testStep3ColdStartTablesLazyRamAndRoomAssets },
         { "testV18PolishSilenceSleepAndFusedMac", testV18PolishSilenceSleepAndFusedMac },
+        { "testClicklessSceneAndRoomTransitions", testClicklessSceneAndRoomTransitions },
     };
 
     int ran = 0;

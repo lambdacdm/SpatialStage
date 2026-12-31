@@ -1871,9 +1871,10 @@ void AdjustableRoom3OADecoder::adoptPendingSlotRt(bool forceImmediate) noexcept 
 
 bool AdjustableRoom3OADecoder::prepareBlockRt(bool wantAdjustable, const AdjustableRoomSpecKey& reqKey,
                                               bool wasUsingAdjustable,
-                                              AdjustableRoomMetrics& outMetrics) noexcept {
+                                              AdjustableRoomMetrics& outMetrics,
+                                              bool deferResetOnExit) noexcept {
     if (!wantAdjustable) {
-        if (wasUsingAdjustable) {
+        if (wasUsingAdjustable && !deferResetOnExit) {
             resetRtState();
         }
         return false;

@@ -143,7 +143,8 @@ public:
     }
     bool prepareBlockRt(bool wantAdjustable, const AdjustableRoomSpecKey& reqKey,
                         bool wasUsingAdjustable,
-                        AdjustableRoomMetrics& outMetrics) noexcept;
+                        AdjustableRoomMetrics& outMetrics,
+                        bool deferResetOnExit = false) noexcept;
     // Backward-compatible KU100 overload (used by direct unit tests).
     bool prepareBlockRt(bool wantAdjustable, VirtualRoom room, RoomProfile profile,
                         int wantDistCm, bool wasUsingAdjustable,
