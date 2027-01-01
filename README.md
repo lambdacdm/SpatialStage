@@ -121,7 +121,7 @@ cmake --build build -j
 
 ### 3. 运行自动化验证与离线盲听导出
 ```powershell
-.\build\dsp_tests.exe             # 35 项全量 DSP 门禁（FP12、0 RT 堆分配、多耳模/SOFA、物理大厅、44.1-192k、工坊、AutoEq、5态直通、0-ULP 标定表）
+.\build\dsp_tests.exe             # 38 项全量 DSP 门禁（FP12、0 RT 堆分配、多耳模/SOFA、物理大厅、44.1-192k、工坊、AutoEq、5态直通、0-ULP 标定表、统一双耳层）
 .\build\dsp_tests.exe --filter testStep3   # 支持按关键字局部运行单测
 .\build\audio_bridge_tests.exe    # 多采样率漂移重采样、低延迟水位与自适应退避、家庭影院 7.1、AutoEq LZ4、配置迁移与注册表清理
 .\build\calibrate_modes.exe       # 3 房间等响度标定与明暗中性检查
@@ -144,7 +144,7 @@ SpatialStage/
 │   └── app/         # DirectX 11 + Dear ImGui 界面、Pro-Q 画布、3D 工坊穹顶、OSD、热键与原子配置存储
 ├── assets/          # AutoEq LZ4 耳机库、无损差分+zlib 物理大厅资产（.zbin）与单 RC 资源清单
 ├── tools/           # 看门狗 spatial_watchdog、等响度标定 calibrate_modes、离线试听 render_wav_bench、离线资产烘焙工具
-├── tests/           # 5 分片确定性 DSP 测试集（35 项）与 Audio Bridge 自动化测试
+├── tests/           # 5 分片确定性 DSP 测试集（38 项）与 Audio Bridge 自动化测试
 ├── paper/           # 10 页英文技术论文 LaTeX 源码、PDF、实测数据表与采集脚本
 ├── patches/         # AOMedia OAR/OBR MSVC C++20 与 3OA-only 精简补丁
 ├── scripts/         # 依赖拉取 setup_deps.ps1 与离线资产打包脚本

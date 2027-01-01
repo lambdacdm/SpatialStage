@@ -39,7 +39,7 @@ std::string SpatialStageApp::appVersionString() {
 #ifdef SPATIALSTAGE_VERSION_STR
     return std::string("v") + SPATIALSTAGE_VERSION_STR;
 #else
-    return "v1.9.0";
+    return "v1.9.1";
 #endif
 }
 
