@@ -221,7 +221,8 @@ void SpatialStageApp::renderPageAppsGlobal(float width, float height) {
                 const float rowTopLocal = ImGui::GetCursorPosY();
                 const float rcy = rp0.y + rowH * 0.5f;
 
-                if (ImGui::IsMouseHoveringRect(rp0, ImVec2(rp0.x + rw, rp0.y + rowH))) {
+                if (ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
+                    ImGui::IsMouseHoveringRect(rp0, ImVec2(rp0.x + rw, rp0.y + rowH))) {
                     sdl->AddRectFilled(rp0, ImVec2(rp0.x + rw, rp0.y + rowH), IM_COL32(255, 255, 255, 8), dp(6));
                 }
                 sdl->AddLine(ImVec2(rp0.x, rp0.y + rowH - 1.0f), ImVec2(rp0.x + rw, rp0.y + rowH - 1.0f), kColHairline, 1.0f);
@@ -320,7 +321,8 @@ void SpatialStageApp::renderPageAppsGlobal(float width, float height) {
                 const float gmTogW = CalcDolbyToggleWidth(gOnTxt, gOffTxt, dpiScale_);
                 const float modeSegW = compactRow ? dp(164.0f) : dp(208.0f);
                 const float rowTopLocal = ImGui::GetCursorPosY();
-                if (ImGui::IsMouseHoveringRect(rp0, ImVec2(rp0.x + rw, rp0.y + rowH))) {
+                if (ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
+                    ImGui::IsMouseHoveringRect(rp0, ImVec2(rp0.x + rw, rp0.y + rowH))) {
                     sdl->AddRectFilled(rp0, ImVec2(rp0.x + rw, rp0.y + rowH), IM_COL32(255, 255, 255, 8), dp(6));
                 }
                 sdl->AddLine(ImVec2(rp0.x, rp0.y + rowH - 1.0f), ImVec2(rp0.x + rw, rp0.y + rowH - 1.0f), kColHairline, 1.0f);

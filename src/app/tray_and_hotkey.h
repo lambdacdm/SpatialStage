@@ -8,6 +8,7 @@ namespace spatial {
 
 static constexpr UINT WM_SPATIAL_TRAY = WM_APP + 101;
 static constexpr int kGlobalHotkeyId = 0x5350; // "SP" (Spatial Surround toggle)
+static constexpr int kDevAbHotkeyId  = 0x444E; // "DN" (Developer Mode global A/B toggle: Win+Alt+N)
 
 enum TrayMenuCmd : UINT {
     kTrayCmdShowWindow = 1001,
@@ -37,6 +38,11 @@ public:
     void unregisterHotkey(HWND hwnd);
     bool isHotkeyRegistered() const noexcept { return hotkeyOk_; }
 
+    // Developer-Mode-only global A/B toggle (Win+Alt+N). Only registered while developerModeEnabled == true.
+    bool registerDevAbHotkey(HWND hwnd);
+    void unregisterDevAbHotkey(HWND hwnd);
+    bool isDevAbHotkeyRegistered() const noexcept { return devAbHotkeyOk_; }
+
     static std::string formatHotkeyLabel(uint32_t modifiers, uint32_t vk);
     static HICON createAppIcon(bool activeAccent);
 
@@ -46,6 +52,7 @@ private:
     HICON iconMuted_ = nullptr;
     bool trayAdded_ = false;
     bool hotkeyOk_ = false;
+    bool devAbHotkeyOk_ = false;
 };
 
 }  // namespace spatial

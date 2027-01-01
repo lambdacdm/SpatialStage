@@ -36,7 +36,17 @@ void SpatialStageApp::renderTopHeader() {
     dl->AddText(ImVec2(winP0.x + dp(56), cy - brandTs.y * 0.5f), kColTextPrimary, "SpatialStage");
     ImGui::PopFont();
 
-    const float rightClusterW = dp(20.0f);
+    const bool devOpen = config_.developerModeEnabled;
+    const bool devActiveProto = config_.devActiveIsProto;
+    const bool devBaseEdited = !config_.devBaseSlot.isExactFactoryBaseline();
+    const bool devProto = devActiveProto || devBaseEdited;
+    const char* devPillLbl = devActiveProto ? "DEV · 实验"
+                           : (devBaseEdited ? "DEV · 基线*" : (devOpen ? "DEV · 基线" : "DEV"));
+    ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, typo::kCaptionTight);
+    const float devBtnW = std::max(dp(56.0f), ImGui::CalcTextSize(devPillLbl).x + dp(20.0f));
+    const float devBtnH = dp(28.0f);
+    ImGui::PopFont();
+    const float rightClusterW = dp(20.0f) + devBtnW + dp(12.0f);
     static constexpr int kTabCount = static_cast<int>(AppPage::Count);
     const char* tabLabels[kTabCount] = { "空间声场", "均衡", "听觉", "应用", "设置" };
     ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, typo::kNavPrimary);
@@ -73,6 +83,33 @@ void SpatialStageApp::renderTopHeader() {
         if (i < kTabCount - 1) ImGui::SameLine(0, tabGap);
     }
     ImGui::PopFont();
+
+    // Right-edge Developer Mode pill (shows amber "DEV · 实验" whenever prototype is active even if collapsed!)
+    {
+        const float devX = winW - dp(20.0f) - devBtnW;
+        const float devY = (h - devBtnH) * 0.5f;
+        ImGui::SetCursorPos(ImVec2(devX, devY));
+        ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, typo::kCaptionTight);
+        const bool highlighted = devOpen || devProto;
+        const ImU32 accent = devProto ? kColAmber : kColCyan;
+        if (!highlighted) ImGui::PushStyleVar(ImGuiStyleVar_Alpha, 0.58f);
+        char devBtnId[64];
+        std::snprintf(devBtnId, sizeof(devBtnId), "%s##hdr_dev_pill", devPillLbl);
+        if (DolbyOutlineButton(devBtnId, ImVec2(devBtnW, devBtnH), dpiScale_, highlighted, accent)) {
+            toggleDeveloperMode(false);
+        }
+        if (!highlighted) ImGui::PopStyleVar();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+            if (devProto && !devOpen) {
+                DolbyTooltip("开发者实验原型生效中（14ch 高清直达 / 实验参数）\n点击展开开发者面板 (Ctrl+Shift+D)", dpiScale_);
+            } else if (devOpen) {
+                DolbyTooltip("开发者模式已展开 · 点击收起 (Ctrl+Shift+D)\n窗口聚焦时可按 F9 快速对比 现版基线 / 实验原型", dpiScale_);
+            } else {
+                DolbyTooltip("开启开发者实验模式 (Ctrl+Shift+D)\n实时明牌对比 现版基线 (OBR) 与 14ch 实验原型", dpiScale_);
+            }
+        }
+        ImGui::PopFont();
+    }
 
     ImGui::EndChild();
 }

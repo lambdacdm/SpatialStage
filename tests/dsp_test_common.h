@@ -97,3 +97,4 @@ void testV18MultiSampleRateEngineAndDirectSleep();
 void testStep3ColdStartTablesLazyRamAndRoomAssets();
 void testV18PolishSilenceSleepAndFusedMac();
 void testClicklessSceneAndRoomTransitions();
+void testDevDirLiftZeroAndSoftGs();

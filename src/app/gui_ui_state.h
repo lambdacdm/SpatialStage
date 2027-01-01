@@ -154,6 +154,11 @@ struct UiFrameFingerprint {
     uint32_t personalHearingEpoch = 0;
     bool workshopPostEditSync = false;
     bool workshopScriptCompiled = false;
+    bool developerModeEnabled = false;
+    bool devProtoEnabled = false;
+    bool devLabWindowOpen = false;
+    uint64_t devLabParamsHash = 0;
+    int devLabEffectState = 0;
 
     bool operator==(const UiFrameFingerprint&) const noexcept = default;
 };

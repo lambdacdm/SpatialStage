@@ -1,5 +1,7 @@
 #include "dsp/upmixer_widestage_3oa.h"
 
+#include "dsp/binaural_seam.h"
+
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -431,6 +433,7 @@ void WideStage3OAUpmixer::prepare(double sampleRate, LatencyMode mode, int maxBl
     initedMask_.allocate(nSoa);
     for (int s = 0; s < 13; ++s) gSm_[s].allocate(nSoa);
     rearAirSoa_.allocate(nSoa);
+    rearBrightSoa_.allocate(nSoa);
     vocalBoostSoa_.allocate(nSoa);
 
     roomAutoSideDeg_[0] = 58.0f;
@@ -464,6 +467,9 @@ void WideStage3OAUpmixer::prepare(double sampleRate, LatencyMode mode, int maxBl
     };
     buildShapeSoa(rearAirSoa_, [](double f) {
         return smoothstep01((static_cast<float>(f) - 3500.0f) / 3500.0f);
+    });
+    buildShapeSoa(rearBrightSoa_, [](double f) {
+        return static_cast<float>(evalNormalizedRearBellShape48k(f));
     });
     buildShapeSoa(vocalBoostSoa_, [](double f) {
         return smoothstep01((static_cast<float>(f) - 120.0f) / 120.0f);
@@ -539,11 +545,31 @@ void WideStage3OAUpmixer::reset() noexcept {
     std::fill(std::begin(radarSmooth_), std::end(radarSmooth_), 0.0f);
 }
 
-void WideStage3OAUpmixer::updateArcGeometry(const SpatialParams& params, bool applyObrEq, bool is71Mode) noexcept {
-    const float st = std::clamp(params.stretchMaxDeg, 30.0f, 135.0f);
-    const float ht = std::clamp(params.heightAmount, 0.0f, 1.0f);
-    const float lk = std::clamp(params.leakCenter, 0.0f, 1.5f);
+void WideStage3OAUpmixer::updateArcGeometry(const SpatialParams& params, bool applyObrEq,
+                                            bool is71Mode, float autoSideOverrideDeg,
+                                            const float* streamShGain7) noexcept {
+    const float st = std::isfinite(params.stretchMaxDeg) ? std::clamp(params.stretchMaxDeg, 30.0f, 135.0f) : 135.0f;
+    const float rawHt = (applyObrEq && params.devProtoEnabled && autoSideOverrideDeg <= 0.0f &&
+                         std::isfinite(params.devHeightAmount))
+        ? params.devHeightAmount
+        : params.heightAmount;
+    const float ht = std::isfinite(rawHt) ? std::clamp(rawHt, 0.0f, 1.0f) : 0.00f;
+    const float lk = std::isfinite(params.leakCenter)    ? std::clamp(params.leakCenter, 0.0f, 1.5f)      : 0.0f;
     const int rIdx = std::clamp(static_cast<int>(params.roomProfile), 0, 2);
+    const float sideOv = (std::isfinite(autoSideOverrideDeg) && autoSideOverrideDeg > 0.0f)
+                             ? std::clamp(autoSideOverrideDeg, 45.0f, 85.0f)
+                             : 0.0f;
+    float shG[kNumStreams] = { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
+    if (streamShGain7) {
+        for (int s = 0; s < kNumStreams; ++s) {
+            shG[s] = std::isfinite(streamShGain7[s]) ? std::clamp(streamShGain7[s], 0.25f, 2.0f) : 1.0f;
+        }
+    }
+
+    bool gainSame = true;
+    for (int s = 0; s < kNumStreams; ++s) {
+        if (std::abs(arcGeom_.keyStreamShGain[s] - shG[s]) > 1e-4f) { gainSame = false; break; }
+    }
 
     if (arcGeom_.valid &&
         arcGeom_.keyStretch == st &&
@@ -551,7 +577,9 @@ void WideStage3OAUpmixer::updateArcGeometry(const SpatialParams& params, bool ap
         arcGeom_.keyLeak == lk &&
         arcGeom_.keyRoom == rIdx &&
         arcGeom_.keyApplyObrEq == applyObrEq &&
-        arcGeom_.keyIs71Mode == is71Mode) {
+        arcGeom_.keyIs71Mode == is71Mode &&
+        arcGeom_.keyAutoSideOverride == sideOv &&
+        gainSame) {
         return;
     }
 
@@ -562,11 +590,13 @@ void WideStage3OAUpmixer::updateArcGeometry(const SpatialParams& params, bool ap
     arcGeom_.keyRoom = rIdx;
     arcGeom_.keyApplyObrEq = applyObrEq;
     arcGeom_.keyIs71Mode = is71Mode;
+    arcGeom_.keyAutoSideOverride = sideOv;
+    for (int s = 0; s < kNumStreams; ++s) arcGeom_.keyStreamShGain[s] = shG[s];
 
     // Continuous 3-anchor geometry (zero magic constants, zero 90-deg collapse):
-    //   Headphones   (applyObrEq=true) : 30 -> (30,30,30), 90 -> (30,58,58), 135 -> (58,90,135) [bit-exact Best23-Max!]
+    //   Headphones   (applyObrEq=true) : 30 -> (30,30,30), 90 -> (30,autoSide,autoSide), 135 -> (autoSide,90,135)
     //   Home Theater (applyObrEq=false): 30 -> (30,30,30), 90 -> (30,90,90), 135 -> (30,90,135) [true ITU 5.1/7.1!]
-    const float autoSide = roomAutoSideDeg_[rIdx];
+    const float autoSide = (sideOv > 0.0f) ? sideOv : roomAutoSideDeg_[rIdx];
     const float tFront = std::clamp((st - 30.0f) / 60.0f, 0.0f, 1.0f);
     const float tRear  = std::clamp((st - 90.0f) / 45.0f, 0.0f, 1.0f);
     arcGeom_.tFront = tFront;
@@ -586,7 +616,7 @@ void WideStage3OAUpmixer::updateArcGeometry(const SpatialParams& params, bool ap
     computeCenterBloomWeights(lk, cG, sG, arcGeom_.sh[0]);
 
     if (!is71Mode) {
-        const float elRad  = applyObrEq ? (12.0f * ht * kDeg2Rad) : 0.0f;
+        const float elRad  = (applyObrEq && sideOv <= 0.0f) ? (12.0f * ht * kDeg2Rad) : 0.0f;
         const float mRad   = arcGeom_.midSideDeg * kDeg2Rad;
         const float sRad   = arcGeom_.sideDeg * kDeg2Rad;
         const float rRad   = arcGeom_.rearDeg * kDeg2Rad;
@@ -643,9 +673,23 @@ void WideStage3OAUpmixer::updateArcGeometry(const SpatialParams& params, bool ap
     g19.Gdx1 = gm[1][2] + gm[1][4];
     g19.Gdx3 = gm[3][2] + gm[3][4];
     g19.Gdx5 = gm[5][2] + gm[5][4];
+
+    // Physical Direct-to-Reverb invariance: scale 3OA SH & discrete 7.1 speaker rows identically to angleGain!
+    if (streamShGain7) {
+        for (int s = 0; s < kNumStreams; ++s) {
+            if (shG[s] != 1.0f) {
+                for (int q = 0; q < kNumSH; ++q) arcGeom_.sh[s][q] *= shG[s];
+                if (is71Mode) {
+                    for (int c = 0; c < 7; ++c) arcGeom_.spk7[s][c] *= shG[s];
+                }
+            }
+        }
+    }
 }
 
-void WideStage3OAUpmixer::processFrame(const SpatialParams& params, bool applyObrEq, float dirVocalExtra) noexcept {
+void WideStage3OAUpmixer::processFrame(const SpatialParams& params, bool applyObrEq,
+                                       float dirVocalExtra, const Sn3dGramSym19* customGram19,
+                                       float rearBrightDb) noexcept {
     const int nA = anaSize_;
     const int nF = fftSize_;
     const int halfN = nF / 2;
@@ -696,12 +740,19 @@ void WideStage3OAUpmixer::processFrame(const SpatialParams& params, bool applyOb
     const float ambRaw = ambActive
         ? ((amb <= 1.0f) ? (0.50f + 0.50f * amb) : (1.0f + 0.51785f * (amb - 1.0f)))
         : 1.0f;
-    const float peelExp = 1.0f + 2.0f * std::clamp(params.stretchCurve, 0.40f, 1.50f);
+    const float effGamma = (applyObrEq && params.devProtoEnabled)
+        ? (std::isfinite(params.devGamma) ? std::clamp(params.devGamma, 0.0f, 1.50f) : 0.50f)
+        : (std::isfinite(params.stretchCurve) ? std::clamp(params.stretchCurve, 0.40f, 1.50f) : 0.50f);
+    const float peelExp = 1.0f + 2.0f * effGamma;
     const bool defaultQuadPeel = (std::abs(peelExp - 2.0f) < 1e-4f);
 
     const float rearAirDb = std::clamp(params.rearAirDb, 0.0f, 1.5f);
     const bool hasRearAir = rearAirDb > 1e-3f;
     const float rearAirScale = hasRearAir ? (std::pow(10.0f, rearAirDb * 0.05f) - 1.0f) : 0.0f;
+
+    const float rearBrClamped = std::isfinite(rearBrightDb) ? std::clamp(rearBrightDb, 0.0f, 3.0f) : 0.0f;
+    const bool hasRearBright = rearBrClamped > 1e-3f;
+    const float rearBrightScale = hasRearBright ? (std::pow(10.0f, rearBrClamped * 0.05f) - 1.0f) : 0.0f;
 
     const float vocMix = std::clamp(params.vocalDirectMix, 0.0f, 1.0f);
     const bool hasVocBoost = (vocMix > 1e-4f);
@@ -713,9 +764,23 @@ void WideStage3OAUpmixer::processFrame(const SpatialParams& params, bool applyOb
 
     const float aCov  = covAlpha_;
     const float aGain = gainAlpha_;
-    const float dirLiftSpan = applyObrEq ? (tFront * (kDirLiftGain - 1.0f)) : 0.0f;
+    // First-principles production default: SoftGS ON everywhere (can be toggled OFF in Dev Lab for legacy A/B!)
+    const bool useSoftGs = (applyObrEq && params.devProtoEnabled) ? params.devSoftGs : true;
+    // First-principles production default: 0.0 dB peripheral directional lift (can dial back 0..+2.0 dB in Dev Lab!)
+    float dirLiftSpan = 0.0f;
+    if (applyObrEq && params.devProtoEnabled) {
+        const float liftDb = std::isfinite(params.devDirLiftDb)
+            ? std::clamp(params.devDirLiftDb, 0.0f, 2.0f) : 0.0f;
+        if (liftDb <= 1e-5f) {
+            dirLiftSpan = 0.0f;
+        } else if (std::abs(liftDb - 2.0f) < 1e-5f) {
+            dirLiftSpan = tFront * (kDirLiftGain - 1.0f);
+        } else {
+            dirLiftSpan = tFront * (std::pow(10.0f, liftDb * 0.05f) - 1.0f);
+        }
+    }
     const float dAmbFrame = ambRaw - 1.0f;
-    const Sn3dGramSym19& g19 = G.gram19;
+    const Sn3dGramSym19& g19 = customGram19 ? *customGram19 : G.gram19;
 
     float frameRefE  = 0.0f;
     float frameFgE   = 0.0f;
@@ -813,9 +878,20 @@ void WideStage3OAUpmixer::processFrame(const SpatialParams& params, bool applyOb
             const float invMMin = isL ? invMR : invML;
             const float betaM   = isL ? betaL : betaR;
 
-            const float mPerp = fastMag(majRe - betaM * minRe, majIm - betaM * minIm);
-            const float bM    = (mPerp > 0.05f * mMaj) ? betaM : 0.0f;
-            const float invP  = (bM > 0.0f) ? (1.0f / mPerp) : invMMaj;
+            const float mPerpRaw = fastMag(majRe - betaM * minRe, majIm - betaM * minIm);
+            float bM = 0.0f;
+            float invP = invMMaj;
+            if (useSoftGs) {
+                const float wGs = smoothstep01((mPerpRaw - 0.05f * mMaj) * (10.0f * invMMaj));
+                bM = betaM * wGs;
+                if (wGs > 0.0f) {
+                    const float mPerpEff = fastMag(majRe - bM * minRe, majIm - bM * minIm);
+                    invP = (mPerpEff > 1e-12f) ? (1.0f / mPerpEff) : invMMaj;
+                }
+            } else {
+                bM   = (mPerpRaw > 0.05f * mMaj) ? betaM : 0.0f;
+                invP = (bM > 0.0f) ? (1.0f / mPerpRaw) : invMMaj;
+            }
 
             const float k1 = (strip + d1) * invP;
             const float k3 = d3 * invP;
@@ -850,7 +926,10 @@ void WideStage3OAUpmixer::processFrame(const SpatialParams& params, bool applyOb
             const float ambMul  = 1.0f + wSide * dAmbFrame;
             const float cAmb    = 1.0f + fBg * dAmbFrame;
             const float sideSc  = gN * dirLift * ambMul;
-            const float rearSc  = hasRearAir ? (sideSc * (1.0f + rearAirScale * rearAirSoa_[slot])) : sideSc;
+            float rearSc        = hasRearAir ? (sideSc * (1.0f + rearAirScale * rearAirSoa_[slot])) : sideSc;
+            if (hasRearBright) {
+                rearSc *= (1.0f + rearBrightScale * rearBrightSoa_[slot]);
+            }
 
             const float pC0   = std::min(pIn, (g0 * mSum * gN) * (g0 * mSum * gN));
             const float pS0   = (pIn - pC0) * (dirLift * dirLift);
@@ -937,6 +1016,7 @@ void WideStage3OAUpmixer::processFrame(const SpatialParams& params, bool applyOb
             kArgs.initedMask = initedMask_.data();
             for (int s = 0; s < 13; ++s) kArgs.gSm[s] = gSm_[s].data();
             kArgs.rearAirSoa = rearAirSoa_.data();
+            kArgs.rearBrightSoa = rearBrightSoa_.data();
             kArgs.vocalBoostSoa = vocalBoostSoa_.data();
             kArgs.nHalf = halfN;
             kArgs.tRear = tRear;
@@ -945,13 +1025,16 @@ void WideStage3OAUpmixer::processFrame(const SpatialParams& params, bool applyOb
             kArgs.ambRaw = ambRaw;
             kArgs.peelExp = peelExp;
             kArgs.rearAirScale = rearAirScale;
+            kArgs.rearBrightScale = rearBrightScale;
             kArgs.dirLiftSpan = dirLiftSpan;
             kArgs.vocBoostSpan = vocBoostSpan;
             kArgs.useRear = useRear;
             kArgs.hasFrontSplit = hasFrontSplit;
             kArgs.defaultQuadPeel = defaultQuadPeel;
             kArgs.hasRearAir = hasRearAir;
+            kArgs.hasRearBright = hasRearBright;
             kArgs.hasVocBoost = hasVocBoost;
+            kArgs.useSoftGs = useSoftGs;
             kArgs.gram = g19;
             kArgs.outRefE  = &frameRefE;
             kArgs.outFgE   = &frameFgE;
@@ -1092,8 +1175,11 @@ void WideStage3OAUpmixer::processFrame(const SpatialParams& params, bool applyOb
 
 void WideStage3OAUpmixer::runStftHops(const float* inL, const float* inR, int numSamples,
                                       const SpatialParams& params, bool applyObrEq, bool is71Mode,
-                                      float dirVocalExtra) noexcept {
-    updateArcGeometry(params, applyObrEq, is71Mode);
+                                      float dirVocalExtra, const Sn3dGramSym19* customGram19,
+                                      float autoSideOverrideDeg,
+                                      const float* streamShGain7,
+                                      float rearBrightDb) noexcept {
+    updateArcGeometry(params, applyObrEq, is71Mode, autoSideOverrideDeg, streamShGain7);
     int inPos = 0;
     while (inPos < numSamples) {
         const int toCopy = std::min(numSamples - inPos, hopSize_ - inFill_);
@@ -1116,7 +1202,7 @@ void WideStage3OAUpmixer::runStftHops(const float* inL, const float* inR, int nu
         inPos += toCopy;
 
         if (inFill_ >= hopSize_) {
-            processFrame(params, applyObrEq, dirVocalExtra);
+            processFrame(params, applyObrEq, dirVocalExtra, customGram19, rearBrightDb);
             inFill_ = 0;
         }
     }
@@ -1125,16 +1211,34 @@ void WideStage3OAUpmixer::runStftHops(const float* inL, const float* inR, int nu
 void WideStage3OAUpmixer::processChunk3OA(const float* inL, const float* inR,
                                           float* const* outAmbientSH, float* const* outDirectSH,
                                           int numSamples, const SpatialParams& params,
-                                          bool applyObrEq, float dirLowCal, float dirVocalExtra) noexcept {
-    runStftHops(inL, inR, numSamples, params, applyObrEq, /*is71Mode=*/false, dirVocalExtra);
+                                          bool applyObrEq, float dirLowCal, float dirVocalExtra,
+                                          float* const* outStreams7,
+                                          const Sn3dGramSym19* customGram19,
+                                          float autoSideOverrideDeg,
+                                          const float* streamShGain7,
+                                          float rearBrightDb) noexcept {
+    runStftHops(inL, inR, numSamples, params, applyObrEq, /*is71Mode=*/false, dirVocalExtra,
+                customGram19, autoSideOverrideDeg, streamShGain7, rearBrightDb);
 
     for (int q = 0; q < kNumSH; ++q) {
         std::memset(outAmbientSH[q], 0, sizeof(float) * static_cast<size_t>(numSamples));
         std::memset(outDirectSH[q],  0, sizeof(float) * static_cast<size_t>(numSamples));
     }
+    if (outStreams7) {
+        for (int s = 0; s < kNumStreams; ++s) {
+            if (outStreams7[s]) std::memset(outStreams7[s], 0, sizeof(float) * static_cast<size_t>(numSamples));
+        }
+    }
 
     const int emit = std::min(numSamples, outAvail_);
     if (emit > 0) {
+        if (outStreams7) {
+            for (int s = 0; s < kNumStreams; ++s) {
+                if (outStreams7[s]) {
+                    std::memcpy(outStreams7[s], fifo_[s].data(), sizeof(float) * static_cast<size_t>(emit));
+                }
+            }
+        }
         const auto& tgtSh = arcGeom_.sh;
         const float tgtVocDir = std::clamp(params.vocalDirectMix, 0.0f, 1.0f);
         const float tgtDirLowCal = std::clamp(dirLowCal, 0.5f, 2.0f);
@@ -1212,8 +1316,11 @@ void WideStage3OAUpmixer::processChunk3OA(const float* inL, const float* inR,
                 const bool trackLast = (i == emit - 1);
                 const float pV = curVocDirMix_, pD = curDirLowCal_, pA = curDiffAmbSend_;
                 curVocDirMix_   += a * (tgtVocDir    - curVocDirMix_);
+                if (std::abs(tgtVocDir - curVocDirMix_) < 1e-6f) curVocDirMix_ = tgtVocDir;
                 curDirLowCal_   += a * (tgtDirLowCal - curDirLowCal_);
+                if (std::abs(tgtDirLowCal - curDirLowCal_) < 1e-6f) curDirLowCal_ = tgtDirLowCal;
                 curDiffAmbSend_ += a * (tgtDiffAmb   - curDiffAmbSend_);
+                if (std::abs(tgtDiffAmb - curDiffAmbSend_) < 1e-6f) curDiffAmbSend_ = tgtDiffAmb;
                 if (trackLast && (curVocDirMix_ != pV || curDirLowCal_ != pD || curDiffAmbSend_ != pA)) {
                     movedOnLastSample = true;
                 }
@@ -1228,6 +1335,7 @@ void WideStage3OAUpmixer::processChunk3OA(const float* inL, const float* inR,
                     for (int s = 0; s < kNumStreams; ++s) {
                         const float pS = curSh_[s][q];
                         curSh_[s][q] += a * (tgtSh[s][q] - curSh_[s][q]);
+                        if (std::abs(tgtSh[s][q] - curSh_[s][q]) < 1e-6f) curSh_[s][q] = tgtSh[s][q];
                         if (trackLast && curSh_[s][q] != pS) movedOnLastSample = true;
                     }
                     const float vc = curSh_[0][q] * x0;
@@ -1265,8 +1373,11 @@ void WideStage3OAUpmixer::processChunk3OA(const float* inL, const float* inR,
 void WideStage3OAUpmixer::processChunk71(const float* inL, const float* inR,
                                          float* const* outWin8, int numSamples,
                                          const SpatialParams& params,
-                                         bool applyObrEq) noexcept {
-    runStftHops(inL, inR, numSamples, params, applyObrEq, /*is71Mode=*/true, 1.0f);
+                                         bool applyObrEq,
+                                         const float* streamShGain7,
+                                         float rearBrightDb) noexcept {
+    runStftHops(inL, inR, numSamples, params, applyObrEq, /*is71Mode=*/true, 1.0f,
+                nullptr, 0.0f, streamShGain7, rearBrightDb);
 
     for (int c = 0; c < 8; ++c) {
         std::memset(outWin8[c], 0, sizeof(float) * static_cast<size_t>(numSamples));
@@ -1313,6 +1424,7 @@ void WideStage3OAUpmixer::processChunk71(const float* inL, const float* inR,
                     for (int s = 0; s < kNumStreams; ++s) {
                         const float pS = curSpk7_[s][c];
                         curSpk7_[s][c] += a * (tgtSpk7[s][c] - curSpk7_[s][c]);
+                        if (std::abs(tgtSpk7[s][c] - curSpk7_[s][c]) < 1e-6f) curSpk7_[s][c] = tgtSpk7[s][c];
                         if (trackLast && curSpk7_[s][c] != pS) movedOnLastSample = true;
                     }
                     outWin8[kDstSlot[c]][i] = curSpk7_[0][c] * x0 + curSpk7_[1][c] * x1 + curSpk7_[2][c] * x2
@@ -1355,7 +1467,12 @@ void WideStage3OAUpmixer::process(const float* inL, const float* inR,
                                   float* radarOut,
                                   bool applyObrEq,
                                   float dirLowCal,
-                                  float dirVocalExtra) noexcept {
+                                  float dirVocalExtra,
+                                  float* const* outStreams7,
+                                  const Sn3dGramSym19* customGram19,
+                                  float autoSideOverrideDeg,
+                                  const float* streamShGain7,
+                                  float rearBrightDb) noexcept {
     if (lastRenderMode_ == 1) reset();
     lastRenderMode_ = 0;
 
@@ -1367,7 +1484,15 @@ void WideStage3OAUpmixer::process(const float* inL, const float* inR,
             ambPtrs[q] = outAmbientSH[q] + off;
             dirPtrs[q] = outDirectSH[q] + off;
         }
-        processChunk3OA(inL + off, inR + off, ambPtrs, dirPtrs, nChunk, params, applyObrEq, dirLowCal, dirVocalExtra);
+        float* st7Ptrs[kNumStreams] = {};
+        if (outStreams7) {
+            for (int s = 0; s < kNumStreams; ++s) {
+                st7Ptrs[s] = outStreams7[s] ? (outStreams7[s] + off) : nullptr;
+            }
+        }
+        processChunk3OA(inL + off, inR + off, ambPtrs, dirPtrs, nChunk, params, applyObrEq,
+                        dirLowCal, dirVocalExtra, outStreams7 ? st7Ptrs : nullptr,
+                        customGram19, autoSideOverrideDeg, streamShGain7, rearBrightDb);
     }
 
     if (radarOut) {
@@ -1379,7 +1504,9 @@ void WideStage3OAUpmixer::processToWin71(const float* inL, const float* inR,
                                          float* const* outWin8, int numSamples,
                                          const SpatialParams& params,
                                          float* radarOut,
-                                         bool applyObrEq) noexcept {
+                                         bool applyObrEq,
+                                         const float* streamShGain7,
+                                         float rearBrightDb) noexcept {
     if (lastRenderMode_ == 0) reset();
     lastRenderMode_ = 1;
 
@@ -1387,7 +1514,8 @@ void WideStage3OAUpmixer::processToWin71(const float* inL, const float* inR,
         const int nChunk = std::min(maxBlockSize_, numSamples - off);
         float* winPtrs[8];
         for (int c = 0; c < 8; ++c) winPtrs[c] = outWin8[c] + off;
-        processChunk71(inL + off, inR + off, winPtrs, nChunk, params, applyObrEq);
+        processChunk71(inL + off, inR + off, winPtrs, nChunk, params, applyObrEq,
+                       streamShGain7, rearBrightDb);
     }
 
     if (radarOut) {

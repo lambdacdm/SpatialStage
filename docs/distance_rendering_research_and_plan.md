@@ -30,7 +30,8 @@ $$H_{\text{BRIR}}(t) = \underbrace{H_{\text{Direct}}(t)}_{\text{第一项：直�
 - 本地解析 `binaural_filters_3_oa_{direct,ambient,reverberant}_{l,r}.cc`（48 kHz，16ch ACN/SN3D）实证确认：
   1. **`OBR Direct / Ambient / Reverberant` 三档背后的屋子完全相同**（早反射延迟均为 `2.96 ms`、分频段 `RT60` 完全一致、晚尾波形相关性 `0.981–0.984`）；
   2. **Sabine 临界距离破案**：以标准监听音箱中频指向性 $Q \approx 4$（$DI = +6\text{ dB}$）代入公式，该屋子在 $r_0 = 1.5\text{ m}$ 的理论真实物理反射/直达比 $R/D = -4.43\text{ dB}$，而实测 **`OBR Reverberant` 中频 $R/D = -4.17\text{ dB}$**！可见 **`Reverberant` 就是 100% 原汁原味的真实物理房间（$g_{\text{amb}} = 0\text{ dB}$）**；
-  3. **`OBR Ambient` 实测中频 $R/D = -8.92\text{ dB}$**（比物理原味低 **`-4.75 dB`**，即声压 `0.58×`），这是针对无头动追踪静态耳机测出的心理声学舒适甜点；同时 Google 还在 `Ambient` 中对正前方 `0°` 额外经验性压低了 `7.2 dB`。
+  3. **`OBR Ambient` 实测中频 $R/D = -8.92\text{ dB}$**（比物理原味低 **`-4.75 dB`**，即声压 `0.58×`），这是针对无头动追踪静态耳机测出的心理声学舒适甜点；同时 Google 还在 `Ambient` 中对正前方 `0°` 额外经验性压低了 `7.2 dB`；
+  4. **OBR v2 官方高频提亮实证**（详见独立技术档案 [obr_v2_brightening_reference.md](obr_v2_brightening_reference.md) 与官方论文 [arXiv:2612.06005](https://arxiv.org/abs/2612.06005) Table 1）：`Direct` 与 `Ambient` 直达段均施加了最小相位二阶 RBJ 高架提亮（`5.5 kHz, +1.5 dB, Q = 0.8`，本地二进制复数频响实测误差 `≤ 0.02 dB` / `≤ 0.06°`），`Ambient` 漫射尾音另叠加 `7.6 kHz, +1.8 dB, Q = 1.8` Peak 提亮，而 `Reverberant` 档未施加上述两条高频提亮。
 
 ---
 

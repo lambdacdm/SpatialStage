@@ -46,7 +46,9 @@ set(SPATIAL_DSP_SOURCES
     src/dsp/personal_hearing.cpp
     src/dsp/sofa_loader.cpp
     src/dsp/builtin_pinna_assets.cpp
+    src/dsp/ku100_d1_direct_asset.cpp
     src/dsp/discrete_pinna.cpp
+    src/dsp/dev_direct14_renderer.cpp
     src/dsp/custom_sofa_3oa.cpp
     src/dsp/workshop_sandbox.cpp
     src/dsp/workshop_engine.cpp

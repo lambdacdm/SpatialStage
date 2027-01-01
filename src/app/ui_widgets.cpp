@@ -1038,9 +1038,10 @@ bool DolbyPreampBox(const char* id, float* val, float vMin, float vMax,
     const ImGuiID inputId = ImGui::GetID("##pre_in");
     const bool wasActive = !dis && preampActiveTracker.wasActivePrevFrame(inputId, curFrame, resetEpoch);
 
-    const bool capHov = !dis && ImGui::IsMouseHoveringRect(p0, p1);
-    const bool boxHov = !dis && ImGui::IsMouseHoveringRect(boxP0, boxP1);
-    const bool lblHov = showLabel && !dis && ImGui::IsMouseHoveringRect(lblP0, lblP1);
+    const bool winHov = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
+    const bool capHov = !dis && winHov && ImGui::IsMouseHoveringRect(p0, p1);
+    const bool boxHov = !dis && winHov && ImGui::IsMouseHoveringRect(boxP0, boxP1);
+    const bool lblHov = showLabel && !dis && winHov && ImGui::IsMouseHoveringRect(lblP0, lblP1);
     const bool nonZero = (std::abs(*val) >= 0.05f);
 
     ImDrawList* dl = ImGui::GetWindowDrawList();

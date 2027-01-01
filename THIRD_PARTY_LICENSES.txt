@@ -247,7 +247,7 @@ SpatialStage embeds a diffuse-field-equalized 3OA MagLS and 14-channel discrete
 HRIR snapshot compiled from this dataset (src/dsp/builtin_pinna_assets.cpp).
 
 --------------------------------------------------------------------------------
-11. University of York SADIE II Database (Human Subject H20 & KEMAR D2)
+11. University of York SADIE II Database (Human Subject H20, KEMAR D2 & KU100 D1)
     https://www.york.ac.uk/sadie-project/database.html
     License: Apache License 2.0
 --------------------------------------------------------------------------------
@@ -274,4 +274,6 @@ Citation:
 
 SpatialStage embeds diffuse-field-equalized 3OA MagLS and 14-channel discrete
 HRIR snapshots compiled from SADIE II subjects H20 (human listener) and D2
-(KEMAR head-and-torso) in src/dsp/builtin_pinna_assets.cpp.
+(KEMAR head-and-torso) in src/dsp/builtin_pinna_assets.cpp, as well as a
+diffuse-field-equalized horizontal direct HRIR half-ring compiled from SADIE II
+subject D1 (Neumann KU100) in src/dsp/ku100_d1_direct_asset.cpp.

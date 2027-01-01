@@ -207,6 +207,7 @@ void ws3oaProcessBinsAvx2(const UpmixerFrameKernelArgs& args) noexcept {
     const __m256 vInvSqrt2 = _mm256_set1_ps(0.70710678118654752440f);
     const __m256 vHalfPi   = _mm256_set1_ps(1.57079632679489661923f);
     const __m256 vPt05     = _mm256_set1_ps(0.05f);
+    const __m256 vTen      = _mm256_set1_ps(10.0f);
     const __m256 vGnMin    = _mm256_set1_ps(0.35f);
     const __m256 vGnMax    = _mm256_set1_ps(2.0f);
 
@@ -215,9 +216,10 @@ void ws3oaProcessBinsAvx2(const UpmixerFrameKernelArgs& args) noexcept {
     const __m256 vACov        = _mm256_set1_ps(args.aCov);
     const __m256 vAGain       = _mm256_set1_ps(args.aGain);
     const __m256 vDAmb        = _mm256_set1_ps(args.ambRaw - 1.0f);
-    const __m256 vPeelExp     = _mm256_set1_ps(args.peelExp);
-    const __m256 vRearAirSc   = _mm256_set1_ps(args.rearAirScale);
-    const __m256 vDirSpan     = _mm256_set1_ps(args.dirLiftSpan);
+    const __m256 vPeelExp      = _mm256_set1_ps(args.peelExp);
+    const __m256 vRearAirSc    = _mm256_set1_ps(args.rearAirScale);
+    const __m256 vRearBrightSc = _mm256_set1_ps(args.rearBrightScale);
+    const __m256 vDirSpan      = _mm256_set1_ps(args.dirLiftSpan);
     const __m256 vVocSpan     = _mm256_set1_ps(args.vocBoostSpan);
     const __m256 kMaskLanes17 = _mm256_castsi256_ps(_mm256_setr_epi32(0, -1, -1, -1, -1, -1, -1, -1));
 
@@ -233,7 +235,9 @@ void ws3oaProcessBinsAvx2(const UpmixerFrameKernelArgs& args) noexcept {
     const bool hasFrontSplit   = args.hasFrontSplit;
     const bool defaultQuadPeel = args.defaultQuadPeel;
     const bool hasRearAir      = args.hasRearAir;
+    const bool hasRearBright   = args.hasRearBright;
     const bool hasVocBoost     = args.hasVocBoost;
+    const bool useSoftGs       = args.useSoftGs;
 
     __m256 accRefE  = vZero;
     __m256 accFgE   = vZero;
@@ -368,14 +372,30 @@ void ws3oaProcessBinsAvx2(const UpmixerFrameKernelArgs& args) noexcept {
             const __m256 invMMin = _mm256_blendv_ps(invML, invMR, maskL);
             const __m256 betaM   = _mm256_blendv_ps(betaR, betaL, maskL);
 
-            const __m256 pRe    = _mm256_fnmadd_ps(betaM, minRe, majRe);
-            const __m256 pIm    = _mm256_fnmadd_ps(betaM, minIm, majIm);
-            const __m256 mPerp  = _mm256_sqrt_ps(_mm256_fmadd_ps(pRe, pRe, _mm256_mul_ps(pIm, pIm)));
-            const __m256 perpOk = _mm256_cmp_ps(mPerp, _mm256_mul_ps(vPt05, mMaj), _CMP_GT_OQ);
-            const __m256 bM     = _mm256_and_ps(perpOk, betaM);
-            const __m256 invP   = _mm256_blendv_ps(invMMaj,
-                                                   _mm256_div_ps(vOne, _mm256_max_ps(mPerp, vEps30)),
-                                                   _mm256_cmp_ps(bM, vZero, _CMP_GT_OQ));
+            const __m256 pRe      = _mm256_fnmadd_ps(betaM, minRe, majRe);
+            const __m256 pIm      = _mm256_fnmadd_ps(betaM, minIm, majIm);
+            const __m256 mPerpRaw = _mm256_sqrt_ps(_mm256_fmadd_ps(pRe, pRe, _mm256_mul_ps(pIm, pIm)));
+            __m256 bM, invP;
+            if (useSoftGs) {
+                const __m256 wGs = avxSmoothstep01(_mm256_mul_ps(
+                    _mm256_fnmadd_ps(vPt05, mMaj, mPerpRaw),
+                    _mm256_mul_ps(vTen, invMMaj)));
+                bM = _mm256_mul_ps(betaM, wGs);
+                const __m256 eRe = _mm256_fnmadd_ps(bM, minRe, majRe);
+                const __m256 eIm = _mm256_fnmadd_ps(bM, minIm, majIm);
+                const __m256 mPerpEff = _mm256_sqrt_ps(_mm256_fmadd_ps(eRe, eRe, _mm256_mul_ps(eIm, eIm)));
+                const __m256 effOk = _mm256_and_ps(_mm256_cmp_ps(wGs, vZero, _CMP_GT_OQ),
+                                                   _mm256_cmp_ps(mPerpEff, vEps12, _CMP_GT_OQ));
+                invP = _mm256_blendv_ps(invMMaj,
+                                        _mm256_div_ps(vOne, _mm256_max_ps(mPerpEff, vEps12)),
+                                        effOk);
+            } else {
+                const __m256 perpOk = _mm256_cmp_ps(mPerpRaw, _mm256_mul_ps(vPt05, mMaj), _CMP_GT_OQ);
+                bM   = _mm256_and_ps(perpOk, betaM);
+                invP = _mm256_blendv_ps(invMMaj,
+                                        _mm256_div_ps(vOne, _mm256_max_ps(mPerpRaw, vEps30)),
+                                        _mm256_cmp_ps(bM, vZero, _CMP_GT_OQ));
+            }
 
             const __m256 k1 = _mm256_mul_ps(_mm256_add_ps(strip, d1), invP);
             const __m256 k3 = _mm256_mul_ps(d3, invP);
@@ -422,9 +442,12 @@ void ws3oaProcessBinsAvx2(const UpmixerFrameKernelArgs& args) noexcept {
             const __m256 ambMul  = _mm256_fmadd_ps(wSide, vDAmb, vOne);
             const __m256 cAmb    = _mm256_fmadd_ps(fBg,   vDAmb, vOne);
             const __m256 sideSc  = _mm256_mul_ps(_mm256_mul_ps(gN, dirLift), ambMul);
-            const __m256 rearSc  = hasRearAir
+            __m256 rearSc        = hasRearAir
                 ? _mm256_mul_ps(sideSc, _mm256_fmadd_ps(vRearAirSc, _mm256_load_ps(args.rearAirSoa + bi), vOne))
                 : sideSc;
+            if (hasRearBright) {
+                rearSc = _mm256_mul_ps(rearSc, _mm256_fmadd_ps(vRearBrightSc, _mm256_load_ps(args.rearBrightSoa + bi), vOne));
+            }
 
             const __m256 cAmp = _mm256_mul_ps(_mm256_mul_ps(g0, mSum), gN);
             const __m256 pC0  = _mm256_min_ps(pIn, _mm256_mul_ps(cAmp, cAmp));

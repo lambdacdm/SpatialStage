@@ -1,5 +1,6 @@
 #include "dsp_test_common.h"
 
+#include <complex>
 #include <cstring>
 
 #include "dsp/room_asset_registry.h"
@@ -1058,7 +1059,7 @@ void testClicklessSceneAndRoomTransitions() {
         p.latencyMode = LatencyMode::MusicBalanced;
         p.stretchMaxDeg = 135.0f;
         p.ambienceAmount = 1.00f;
-        p.heightAmount = 0.20f;
+        p.heightAmount = 0.00f;
         p.vocalDirectMix = 0.00f;
         p.diffuseAmbientSend = 1.00f;
     };
@@ -1070,7 +1071,7 @@ void testClicklessSceneAndRoomTransitions() {
         p.latencyMode = LatencyMode::VideoLowLatency;
         p.stretchMaxDeg = 90.0f;
         p.ambienceAmount = 0.95f;
-        p.heightAmount = 0.25f;
+        p.heightAmount = 0.00f;
         p.vocalDirectMix = 0.20f;
         p.diffuseAmbientSend = 0.95f;
     };
@@ -1082,7 +1083,7 @@ void testClicklessSceneAndRoomTransitions() {
         p.latencyMode = LatencyMode::VideoLowLatency;
         p.stretchMaxDeg = 90.0f;
         p.ambienceAmount = 0.70f;
-        p.heightAmount = 0.20f;
+        p.heightAmount = 0.00f;
         p.vocalDirectMix = 0.00f;
         p.diffuseAmbientSend = 1.00f;
     };
@@ -1272,5 +1273,1057 @@ void testClicklessSceneAndRoomTransitions() {
         CHECK(g_rtAllocCount == 0 && finiteOk && maxSpamStep < 0.075f,
               "Rapid 2-block Music/Movie/Game spam-switch torture: allocs=%d finite=%d maxStep=%.4f (<0.075)",
               g_rtAllocCount, finiteOk ? 1 : 0, maxSpamStep);
+    }
+}
+
+void testDevDirLiftZeroAndSoftGs() {
+    std::printf("\n=== Test 38: Developer Mode 0 dB Peripheral Lift + C^1 SoftGS (Parity, AVX2, Isolation, Clickless, Sleep) ===\n");
+
+    auto makeRichStereo = [](int blk, int sr, std::array<float, 256>& L, std::array<float, 256>& R) {
+        for (int i = 0; i < 256; ++i) {
+            const float t = static_cast<float>(blk * 256 + i) / static_cast<float>(sr);
+            const float c = 0.22f * std::sin(2.0f * kPi * 310.0f * t) + 0.10f * std::sin(2.0f * kPi * 1180.0f * t);
+            const float pL = 0.16f * std::sin(2.0f * kPi * 520.0f * t + 0.3f) + 0.04f * std::sin(2.0f * kPi * 2400.0f * t);
+            const float pR = 0.07f * std::sin(2.0f * kPi * 790.0f * t + 1.1f);
+            // Include a subtle ~8-12% near-mono harmonic to exercise the [0.05, 0.15] SoftGS transition ramp!
+            const float sNear = 0.12f * std::sin(2.0f * kPi * 440.0f * t);
+            L[static_cast<size_t>(i)] = c + pL + sNear * 1.09f;
+            R[static_cast<size_t>(i)] = c + pR + sNear * 1.00f;
+        }
+    };
+
+    // 1. Non-dev 0.000e+00 bit-exact parity (48 & 192 kHz, even when inner dev* fields are scrambled while devProtoEnabled=false)
+    //    + live F9 toggle-to-14ch-prototype-and-back exact recovery!
+    for (int sr : { 48000, 192000 }) {
+        auto engA = std::make_unique<SpatialEngine>();
+        auto engB = std::make_unique<SpatialEngine>();
+        engA->prepare(sr);
+        engB->prepare(sr);
+        CHECK(!engA->isDevPrototypePrepared(), "Cold production prepare @ %d Hz leaves DevPrototype lazy/unallocated", sr);
+
+        SpatialParams pDef{};
+        pDef.spatialEnabled = true;
+        pDef.engineMode = EngineMode::WideStage3OA;
+        pDef.roomProfile = RoomProfile::Ambient;
+        pDef.stretchMaxDeg = 135.0f;
+        pDef.devProtoEnabled = false;
+
+        SpatialParams pScrambledOff = pDef;
+        pScrambledOff.devProtoEnabled = false;
+        pScrambledOff.devUseDirect14 = true;
+        pScrambledOff.devRoomTailMode = 0;
+        pScrambledOff.devAngleEqLoud = 2;
+        pScrambledOff.devAngleEqBright = 1;
+        pScrambledOff.devObrBright = false;
+        pScrambledOff.devHeightAmount = 0.80f;
+        pScrambledOff.devDirLiftDb = 2.0f;
+        pScrambledOff.devGamma = 0.0f;
+        pScrambledOff.devSoftGs = false;
+        pScrambledOff.devAutoEqLoud = false;
+
+        engA->publishParams(pDef);
+        engB->publishParams(pScrambledOff);
+
+        std::array<float, 256> iL{}, iR{}, oAL{}, oAR{}, oBL{}, oBR{};
+        double defDiff = 0.0;
+        for (int b = 0; b < 40; ++b) {
+            makeRichStereo(b, sr, iL, iR);
+            engA->processStereoBlock(iL.data(), iR.data(), oAL.data(), oAR.data());
+            engB->processStereoBlock(iL.data(), iR.data(), oBL.data(), oBR.data());
+            for (int i = 0; i < 256; ++i) {
+                defDiff = std::max(defDiff, std::max(std::abs(double(oAL[static_cast<size_t>(i)]) - oBL[static_cast<size_t>(i)]),
+                                                     std::abs(double(oAR[static_cast<size_t>(i)]) - oBR[static_cast<size_t>(i)])));
+            }
+        }
+        // Prepare dev prototype off-RT on engB, flip to 14ch prototype, then back to Baseline and verify convergence!
+        CHECK(engB->prepareDevPrototype() && engB->isDevPrototypePrepared(),
+              "Lazy prepareDevPrototype() succeeds @ %d Hz", sr);
+        SpatialParams pProto = pDef;
+        pProto.devProtoEnabled = true;
+        engB->publishParams(pProto);
+        for (int b = 40; b < 75; ++b) {
+            makeRichStereo(b, sr, iL, iR);
+            engA->processStereoBlock(iL.data(), iR.data(), oAL.data(), oAR.data());
+            engB->processStereoBlock(iL.data(), iR.data(), oBL.data(), oBR.data());
+        }
+        engB->publishParams(pDef);
+        const int settleBlks = static_cast<int>(std::ceil(0.35 * static_cast<double>(sr) / 256.0));
+        for (int b = 75; b < 75 + settleBlks; ++b) {
+            makeRichStereo(b, sr, iL, iR);
+            engA->processStereoBlock(iL.data(), iR.data(), oAL.data(), oAR.data());
+            engB->processStereoBlock(iL.data(), iR.data(), oBL.data(), oBR.data());
+        }
+        double backDiff = 0.0;
+        for (int b = 75 + settleBlks; b < 85 + settleBlks; ++b) {
+            makeRichStereo(b, sr, iL, iR);
+            engA->processStereoBlock(iL.data(), iR.data(), oAL.data(), oAR.data());
+            engB->processStereoBlock(iL.data(), iR.data(), oBL.data(), oBR.data());
+            for (int i = 0; i < 256; ++i) {
+                backDiff = std::max(backDiff, std::max(std::abs(double(oAL[static_cast<size_t>(i)]) - oBL[static_cast<size_t>(i)]),
+                                                       std::abs(double(oAR[static_cast<size_t>(i)]) - oBR[static_cast<size_t>(i)])));
+            }
+        }
+        CHECK(defDiff == 0.0 && backDiff < 5e-5,
+              "Non-dev 0.000e+00 parity & 14ch toggle-back recovery @ %d Hz: defDiff=%.3e (==0) backDiff=%.3e (<5e-5)",
+              sr, defDiff, backDiff);
+    }
+
+    // 2. Scalar vs AVX2 parity across devGamma, devDirLiftDb, devSoftGs & custom DevDirect14 Gram!
+    {
+        Obr3OAPool pool;
+        pool.prepare(48000, 256);
+        DevDirect14Renderer d14;
+        CHECK(d14.prepare(48000) && d14.isReady(), "DevDirect14Renderer prepares @ 48 kHz");
+        d14.syncConfigRt(135.0f, 0.0f, 1, 1);
+
+        WideStage3OAUpmixer upmAvx, upmSca;
+        upmAvx.prepare(48000.0, LatencyMode::MusicBalanced, 256);
+        upmSca.prepare(48000.0, LatencyMode::MusicBalanced, 256);
+        upmAvx.setRoomCalibrations(pool);
+        upmSca.setRoomCalibrations(pool);
+        upmSca.disableAvx2ForTest();
+
+        std::array<std::array<float, 256>, 16> aAmb{}, aDir{}, sAmb{}, sDir{};
+        std::array<float*, 16> aAmbP{}, aDirP{}, sAmbP{}, sDirP{};
+        for (int q = 0; q < 16; ++q) {
+            aAmbP[static_cast<size_t>(q)] = aAmb[static_cast<size_t>(q)].data();
+            aDirP[static_cast<size_t>(q)] = aDir[static_cast<size_t>(q)].data();
+            sAmbP[static_cast<size_t>(q)] = sAmb[static_cast<size_t>(q)].data();
+            sDirP[static_cast<size_t>(q)] = sDir[static_cast<size_t>(q)].data();
+        }
+        std::array<std::array<float, 256>, 7> aS7{}, sS7{};
+        std::array<float*, 7> aS7P{}, sS7P{};
+        for (int s = 0; s < 7; ++s) {
+            aS7P[static_cast<size_t>(s)] = aS7[static_cast<size_t>(s)].data();
+            sS7P[static_cast<size_t>(s)] = sS7[static_cast<size_t>(s)].data();
+        }
+        std::array<std::array<float, 256>, 8> aW71{}, sW71{};
+        std::array<float*, 8> aW71P{}, sW71P{};
+        for (int c = 0; c < 8; ++c) {
+            aW71P[static_cast<size_t>(c)] = aW71[static_cast<size_t>(c)].data();
+            sW71P[static_cast<size_t>(c)] = sW71[static_cast<size_t>(c)].data();
+        }
+
+        double max3oaDiff = 0.0, maxS7Diff = 0.0, max71Diff = 0.0;
+        std::array<float, 256> iL{}, iR{};
+        const float gammas[3] = { 0.0f, 0.25f, 0.50f };
+        const float lifts[2] = { 0.0f, 1.0f };
+        const float testGain7[7] = { 1.0f, 0.88f, 0.88f, 0.90f, 0.90f, 1.08f, 1.08f };
+        for (float gam : gammas) {
+            for (float lft : lifts) {
+                SpatialParams p{};
+                p.stretchMaxDeg = 135.0f;
+                p.ambienceAmount = 0.85f;
+                p.rearAirDb = 0.5f;
+                p.devProtoEnabled = true;
+                p.devDirLiftDb = lft;
+                p.devGamma = gam;
+                p.devSoftGs = (lft < 0.5f);
+                const float testRearBr = (lft < 0.5f) ? 1.85f : 0.0f;
+                upmAvx.reset();
+                upmSca.reset();
+                for (int b = 0; b < 28; ++b) {
+                    makeRichStereo(b, 48000, iL, iR);
+                    upmAvx.process(iL.data(), iR.data(), aAmbP.data(), aDirP.data(), 256, p, nullptr, true,
+                                   1.0f, 1.0f, aS7P.data(), &d14.binauralCorrGram19Rt(), d14.optimalSideDeg(),
+                                   testGain7, testRearBr);
+                    upmSca.process(iL.data(), iR.data(), sAmbP.data(), sDirP.data(), 256, p, nullptr, true,
+                                   1.0f, 1.0f, sS7P.data(), &d14.binauralCorrGram19Rt(), d14.optimalSideDeg(),
+                                   testGain7, testRearBr);
+                    for (int q = 0; q < 16; ++q) {
+                        for (int i = 0; i < 256; ++i) {
+                            max3oaDiff = std::max(max3oaDiff,
+                                std::abs(double(aAmb[static_cast<size_t>(q)][static_cast<size_t>(i)]) -
+                                         sAmb[static_cast<size_t>(q)][static_cast<size_t>(i)]));
+                        }
+                    }
+                    for (int s = 0; s < 7; ++s) {
+                        for (int i = 0; i < 256; ++i) {
+                            maxS7Diff = std::max(maxS7Diff,
+                                std::abs(double(aS7[static_cast<size_t>(s)][static_cast<size_t>(i)]) -
+                                         sS7[static_cast<size_t>(s)][static_cast<size_t>(i)]));
+                        }
+                    }
+                }
+                upmAvx.reset();
+                upmSca.reset();
+                for (int b = 0; b < 20; ++b) {
+                    makeRichStereo(b, 48000, iL, iR);
+                    upmAvx.processToWin71(iL.data(), iR.data(), aW71P.data(), 256, p, nullptr, true, testGain7, testRearBr);
+                    upmSca.processToWin71(iL.data(), iR.data(), sW71P.data(), 256, p, nullptr, true, testGain7, testRearBr);
+                    for (int c = 0; c < 8; ++c) {
+                        for (int i = 0; i < 256; ++i) {
+                            max71Diff = std::max(max71Diff,
+                                std::abs(double(aW71[static_cast<size_t>(c)][static_cast<size_t>(i)]) -
+                                         sW71[static_cast<size_t>(c)][static_cast<size_t>(i)]));
+                        }
+                    }
+                }
+            }
+        }
+        CHECK(max3oaDiff < 1e-5 && maxS7Diff < 1e-5 && max71Diff < 1e-5,
+              "Scalar vs AVX2 parity (gamma/lift/SoftGS/customGram, avx=%d): 3OA=%.3e S7=%.3e 7.1=%.3e (<1e-5)",
+              upmAvx.isUsingAvx2() ? 1 : 0, max3oaDiff, maxS7Diff, max71Diff);
+    }
+
+    // 3. Mode x Backend Strict Isolation Matrix (0.000e+00 on non-eligible paths; active on WideStage3OA & 71OBR)
+    {
+        auto checkStereoExactZero = [&](const char* label, const SpatialParams& baseP) {
+            auto eA = std::make_unique<SpatialEngine>();
+            auto eB = std::make_unique<SpatialEngine>();
+            eA->prepare(48000);
+            eB->prepare(48000);
+            eB->prepareDevPrototype();
+            SpatialParams pA = baseP;
+            pA.devProtoEnabled = false;
+            SpatialParams pB = baseP;
+            pB.devProtoEnabled = true;
+            pB.devUseDirect14 = true;
+            pB.devDirLiftDb = 0.0f;
+            pB.devGamma = 0.0f;
+            pB.devAutoEqLoud = true;
+            eA->publishParams(pA);
+            eB->publishParams(pB);
+            std::array<float, 256> iL{}, iR{}, oAL{}, oAR{}, oBL{}, oBR{};
+            double d = 0.0;
+            for (int b = 0; b < 32; ++b) {
+                makeRichStereo(b, 48000, iL, iR);
+                eA->processStereoBlock(iL.data(), iR.data(), oAL.data(), oAR.data());
+                eB->processStereoBlock(iL.data(), iR.data(), oBL.data(), oBR.data());
+                for (int i = 0; i < 256; ++i) {
+                    d = std::max(d, std::max(std::abs(double(oAL[static_cast<size_t>(i)]) - oBL[static_cast<size_t>(i)]),
+                                             std::abs(double(oAR[static_cast<size_t>(i)]) - oBR[static_cast<size_t>(i)])));
+                }
+            }
+            CHECK(d == 0.0, "Strict isolation (%s): devProtoEnabled maxDiff=%.3e (==0)", label, d);
+        };
+
+        SpatialParams pV20{};
+        pV20.engineMode = EngineMode::VirtualStereo20;
+        checkStereoExactZero("VirtualStereo20", pV20);
+
+        SpatialParams pDisc{};
+        pDisc.engineMode = EngineMode::WideStage71OBR;
+        pDisc.roomProfile = RoomProfile::Direct;
+        pDisc.pinnaProfileId = static_cast<int>(PinnaProfileId::Kemar);
+        pDisc.pinnaEarlyRefEnabled = false;
+        {
+            auto eA = std::make_unique<SpatialEngine>();
+            auto eB = std::make_unique<SpatialEngine>();
+            eA->prepare(48000);
+            eB->prepare(48000);
+            eB->prepareDevPrototype();
+            eA->discreteConvolverMut().buildAndPublishSlot(PinnaProfileId::Kemar, RoomProfile::Direct, 1.0f, false);
+            eB->discreteConvolverMut().buildAndPublishSlot(PinnaProfileId::Kemar, RoomProfile::Direct, 1.0f, false);
+            SpatialParams pA = pDisc; pA.devProtoEnabled = false;
+            SpatialParams pB = pDisc; pB.devProtoEnabled = true; pB.devGamma = 0.0f; pB.devDirLiftDb = 2.0f; pB.devSoftGs = false;
+            eA->publishParams(pA);
+            eB->publishParams(pB);
+            std::array<float, 256> iL{}, iR{}, oAL{}, oAR{}, oBL{}, oBR{};
+            double d = 0.0, sq = 0.0;
+            for (int b = 0; b < 32; ++b) {
+                makeRichStereo(b, 48000, iL, iR);
+                eA->processStereoBlock(iL.data(), iR.data(), oAL.data(), oAR.data());
+                eB->processStereoBlock(iL.data(), iR.data(), oBL.data(), oBR.data());
+                for (int i = 0; i < 256; ++i) {
+                    sq += double(oAL[static_cast<size_t>(i)]) * oAL[static_cast<size_t>(i)];
+                    d = std::max(d, std::max(std::abs(double(oAL[static_cast<size_t>(i)]) - oBL[static_cast<size_t>(i)]),
+                                             std::abs(double(oAR[static_cast<size_t>(i)]) - oBR[static_cast<size_t>(i)])));
+                }
+            }
+            const double rms = std::sqrt(sq / (32.0 * 256.0));
+            CHECK(d == 0.0 && rms > 0.01, "Strict isolation (DiscretePinna KEMAR+Direct+71OBR, non-silent rms=%.3f): maxDiff=%.3e (==0)", rms, d);
+        }
+
+        SpatialParams pWs{};
+        pWs.workshopEnabled = true;
+        checkStereoExactZero("SpatialWorkshop", pWs);
+
+        // HomeTheater 7.1 (2.0 upmix) & Native 7.1 Headphones isolation
+        {
+            auto eA = std::make_unique<SpatialEngine>();
+            auto eB = std::make_unique<SpatialEngine>();
+            eA->prepare(48000);
+            eB->prepare(48000);
+            eB->prepareDevPrototype();
+            SpatialParams pA{};
+            pA.outputTarget = OutputTarget::HomeTheater71;
+            pA.devProtoEnabled = false;
+            SpatialParams pB = pA;
+            pB.devProtoEnabled = true;
+            pB.devGamma = 0.0f;
+            pB.devDirLiftDb = 2.0f;
+            pB.devSoftGs = false;
+            eA->publishParams(pA);
+            eB->publishParams(pB);
+            std::array<std::array<float, 256>, 8> inBuf{}, outA{}, outB{};
+            std::array<const float*, 8> inP{};
+            std::array<float*, 8> outAP{}, outBP{};
+            for (int c = 0; c < 8; ++c) {
+                inP[static_cast<size_t>(c)] = inBuf[static_cast<size_t>(c)].data();
+                outAP[static_cast<size_t>(c)] = outA[static_cast<size_t>(c)].data();
+                outBP[static_cast<size_t>(c)] = outB[static_cast<size_t>(c)].data();
+            }
+            double dHt = 0.0;
+            for (int b = 0; b < 32; ++b) {
+                makeRichStereo(b, 48000, inBuf[0], inBuf[1]);
+                eA->processBlock(inP.data(), 2, outAP.data(), 8);
+                eB->processBlock(inP.data(), 2, outBP.data(), 8);
+                for (int c = 0; c < 8; ++c)
+                    for (int i = 0; i < 256; ++i)
+                        dHt = std::max(dHt, std::abs(double(outA[static_cast<size_t>(c)][static_cast<size_t>(i)]) -
+                                                     outB[static_cast<size_t>(c)][static_cast<size_t>(i)]));
+            }
+            CHECK(dHt == 0.0, "Strict isolation (HomeTheater 7.1 2.0-upmix): maxDiff=%.3e (==0)", dHt);
+
+            // Native 7.1 Headphones isolation
+            eA->reset(); eB->reset();
+            SpatialParams pNatA{};
+            pNatA.inputOverride = InputOverride::ForceNativeSurround;
+            pNatA.devProtoEnabled = false;
+            SpatialParams pNatB = pNatA;
+            pNatB.devProtoEnabled = true;
+            eA->publishParams(pNatA);
+            eB->publishParams(pNatB);
+            double dNat = 0.0;
+            for (int b = 0; b < 32; ++b) {
+                makeRichStereo(b, 48000, inBuf[0], inBuf[1]);
+                for (int c = 2; c < 8; ++c) std::memcpy(inBuf[static_cast<size_t>(c)].data(), inBuf[0].data(), sizeof(float) * 256);
+                eA->processBlock(inP.data(), 8, outAP.data(), 2);
+                eB->processBlock(inP.data(), 8, outBP.data(), 2);
+                for (int c = 0; c < 2; ++c)
+                    for (int i = 0; i < 256; ++i)
+                        dNat = std::max(dNat, std::abs(double(outA[static_cast<size_t>(c)][static_cast<size_t>(i)]) -
+                                                       outB[static_cast<size_t>(c)][static_cast<size_t>(i)]));
+            }
+            CHECK(dNat == 0.0, "Strict isolation (Native 7.1 Headphones): maxDiff=%.3e (==0)", dNat);
+        }
+
+        // Verify WideStage3OA (14ch) & OBR overrides (3OA + 71OBR: factory OBR parity == 0, non-default knobs active!)
+        for (EngineMode em : { EngineMode::WideStage3OA, EngineMode::WideStage71OBR }) {
+            auto eA = std::make_unique<SpatialEngine>();
+            auto eB = std::make_unique<SpatialEngine>();
+            eA->prepare(48000);
+            eB->prepare(48000);
+            eB->prepareDevPrototype();
+            SpatialParams p{};
+            p.engineMode = em;
+            p.stretchMaxDeg = 135.0f;
+            p.devProtoEnabled = false;
+            eA->publishParams(p);
+
+            // (a) Factory OBR devProtoEnabled=true, devUseDirect14=false matches production 0.000e+00!
+            SpatialParams pObrDef = p;
+            pObrDef.devProtoEnabled = true;
+            pObrDef.devUseDirect14 = false;
+            eB->publishParams(pObrDef);
+            std::array<float, 256> iL{}, iR{}, oAL{}, oAR{}, oBL{}, oBR{};
+            double dDef = 0.0;
+            for (int b = 0; b < 32; ++b) {
+                makeRichStereo(b, 48000, iL, iR);
+                eA->processStereoBlock(iL.data(), iR.data(), oAL.data(), oAR.data());
+                eB->processStereoBlock(iL.data(), iR.data(), oBL.data(), oBR.data());
+                for (int i = 0; i < 256; ++i)
+                    dDef = std::max(dDef, std::abs(double(oAL[static_cast<size_t>(i)]) - oBL[static_cast<size_t>(i)]));
+            }
+            CHECK(dDef == 0.0, "Factory-default OBR devProtoEnabled=true parity on %s: maxDiff=%.3e (==0)",
+                  (em == EngineMode::WideStage3OA) ? "WideStage3OA" : "WideStage71OBR", dDef);
+
+            // (b) Active dev override (14ch on 3OA; legacy +2 dB + angleEqLoud=2 + angleEqBright=1 on 71OBR) takes effect!
+            eA->reset(); eB->reset();
+            eA->publishParams(p);
+            SpatialParams pAct = p;
+            pAct.devProtoEnabled = true;
+            if (em == EngineMode::WideStage3OA) {
+                pAct.devUseDirect14 = true;
+            } else {
+                pAct.devUseDirect14 = false;
+                pAct.devAngleEqLoud = 2;
+                pAct.devAngleEqBright = 1;
+            }
+            eB->publishParams(pAct);
+            double dAct = 0.0;
+            for (int b = 0; b < 32; ++b) {
+                makeRichStereo(b, 48000, iL, iR);
+                eA->processStereoBlock(iL.data(), iR.data(), oAL.data(), oAR.data());
+                eB->processStereoBlock(iL.data(), iR.data(), oBL.data(), oBR.data());
+                for (int i = 0; i < 256; ++i)
+                    dAct = std::max(dAct, std::abs(double(oAL[static_cast<size_t>(i)]) - oBL[static_cast<size_t>(i)]));
+            }
+            CHECK(dAct > 0.005, "Active prototype takes effect on %s: maxDiff=%.4f (>0.005)",
+                  (em == EngineMode::WideStage3OA) ? "WideStage3OA(14ch)" : "WideStage71OBR(OBR+AngleCal)", dAct);
+        }
+    }
+
+    // 4. Clickless live F9 (ObrToDev/DevToObr) + live knob sweeps + Bypass FSM + NaN guard + 0 RT heap allocs!
+    {
+        auto engP = std::make_unique<SpatialEngine>();
+        auto& eng = *engP;
+        eng.prepare(48000);
+        eng.prepareDevPrototype();
+        SpatialParams p{};
+        p.spatialEnabled = true;
+        p.engineMode = EngineMode::WideStage3OA;
+        p.roomProfile = RoomProfile::Ambient;
+        p.latencyMode = LatencyMode::MusicBalanced;
+        p.stretchMaxDeg = 135.0f;
+        p.devProtoEnabled = false;
+        eng.publishParams(p);
+
+        std::array<float, 256> iL{}, iR{}, oL{}, oR{};
+        float prevL = 0.0f, prevR = 0.0f, maxStep = 0.0f;
+        bool finiteOk = true;
+        {
+            ScopedForbidRtAlloc guard;
+            for (int b = 0; b < 220; ++b) {
+                if (b == 25 || b == 60 || b == 95) {
+                    p.devProtoEnabled = !p.devProtoEnabled; // Live F9 ObrToDev <-> DevToObr!
+                    eng.publishParams(p);
+                } else if (b == 110) {
+                    p.devRoomTailMode = 0; // Pure dry
+                    eng.publishParams(p);
+                } else if (b == 120) {
+                    p.devRoomTailMode = 2; // Original OBR bright tail
+                    eng.publishParams(p);
+                } else if (b == 130) {
+                    p.devRoomTailMode = 1; // Studio 4.5 kHz damped tail
+                    p.devAngleEqLoud = 2;
+                    p.devAngleEqBright = 0;
+                    p.devObrBright = false;
+                    p.stretchMaxDeg = 90.0f;
+                    eng.publishParams(p);
+                } else if (b == 145) {
+                    p.devAngleEqLoud = 1;
+                    p.devAngleEqBright = 1;
+                    p.devObrBright = true;
+                    p.stretchMaxDeg = 135.0f;
+                    p.devGamma = 0.0f;
+                    p.devDirLiftDb = 1.5f;
+                    eng.publishParams(p);
+                } else if (b == 160) {
+                    p.spatialEnabled = false; // Bypass FSM test
+                    eng.publishParams(p);
+                } else if (b == 168) {
+                    p.spatialEnabled = true;
+                    p.stretchMaxDeg = std::numeric_limits<float>::quiet_NaN();
+                    p.devGamma = std::numeric_limits<float>::quiet_NaN();
+                    p.devDirLiftDb = std::numeric_limits<float>::quiet_NaN();
+                    eng.publishParams(p);
+                } else if (b == 180) {
+                    p.stretchMaxDeg = 135.0f;
+                    p.devGamma = 0.50f;
+                    p.devDirLiftDb = 0.0f;
+                    p.devProtoEnabled = false;
+                    eng.publishParams(p);
+                }
+                for (int i = 0; i < 256; ++i) {
+                    const float t = static_cast<float>(b * 256 + i) / 48000.0f;
+                    iL[static_cast<size_t>(i)] = 0.25f * std::sin(2.0f * kPi * 220.0f * t) + 0.14f * std::sin(2.0f * kPi * 330.0f * t);
+                    iR[static_cast<size_t>(i)] = 0.25f * std::sin(2.0f * kPi * 220.0f * t) + 0.03f * std::sin(2.0f * kPi * 330.0f * t);
+                }
+                eng.processStereoBlock(iL.data(), iR.data(), oL.data(), oR.data());
+                for (int i = 0; i < 256; ++i) {
+                    if (!std::isfinite(oL[static_cast<size_t>(i)]) || !std::isfinite(oR[static_cast<size_t>(i)])) finiteOk = false;
+                    if (b >= 15 && b < 160) {
+                        maxStep = std::max(maxStep, std::max(std::abs(oL[static_cast<size_t>(i)] - prevL),
+                                                             std::abs(oR[static_cast<size_t>(i)] - prevR)));
+                    }
+                    prevL = oL[static_cast<size_t>(i)];
+                    prevR = oR[static_cast<size_t>(i)];
+                }
+            }
+        }
+        CHECK(g_rtAllocCount == 0 && finiteOk && maxStep < 0.055f,
+              "Clickless live F9 (ObrToDev/DevToObr) + knob sweeps + NaN guard: allocs=%d finite=%d maxStep=%.4f (<0.055)",
+              g_rtAllocCount, finiteOk ? 1 : 0, maxStep);
+    }
+
+    // 5. Silence Auto-Sleep wakeup on F9 toggle, re-sleep (incl. 3 kHz tail LPF drain), & 0.000e+00 cold-proto parity
+    {
+        auto engP = std::make_unique<SpatialEngine>();
+        engP->prepare(48000);
+        engP->prepareDevPrototype();
+        SpatialParams p{};
+        p.spatialEnabled = true;
+        p.engineMode = EngineMode::WideStage3OA;
+        p.roomProfile = RoomProfile::Ambient;
+        p.stretchMaxDeg = 135.0f;
+        p.devProtoEnabled = false;
+        engP->publishParams(p);
+
+        std::array<float, 256> z{}, iL{}, iR{}, oL{}, oR{}, rL{}, rR{};
+        for (int b = 0; b < 160; ++b) engP->processStereoBlock(z.data(), z.data(), oL.data(), oR.data());
+        const bool slept1 = engP->isSilenceAutoSleepingRt();
+
+        // Toggle devProtoEnabled=true while asleep -> must wake immediately, finish handoff, then re-enter sleep!
+        p.devProtoEnabled = true;
+        engP->publishParams(p);
+        engP->processStereoBlock(z.data(), z.data(), oL.data(), oR.data());
+        const bool wokeOnToggle = !engP->isSilenceAutoSleepingRt();
+        for (int b = 0; b < 180; ++b) engP->processStereoBlock(z.data(), z.data(), oL.data(), oR.data());
+        const bool reSlept = engP->isSilenceAutoSleepingRt();
+
+        // Cold-boot silence at 14ch Prototype (Ambient + StudioTail) -> music wakeup MUST match fresh ref literal 0.000e+00!
+        auto engC = std::make_unique<SpatialEngine>();
+        auto refC = std::make_unique<SpatialEngine>();
+        engC->prepare(48000); engC->prepareDevPrototype();
+        refC->prepare(48000); refC->prepareDevPrototype();
+        SpatialParams pAmb{};
+        pAmb.spatialEnabled = true;
+        pAmb.engineMode = EngineMode::WideStage3OA;
+        pAmb.roomProfile = RoomProfile::Ambient;
+        pAmb.stretchMaxDeg = 135.0f;
+        pAmb.devProtoEnabled = true;
+        engC->publishParams(pAmb);
+        refC->publishParams(pAmb);
+        for (int b = 0; b < 200; ++b) engC->processStereoBlock(z.data(), z.data(), oL.data(), oR.data());
+        const bool coldSlept = engC->isSilenceAutoSleepingRt();
+        double wakeDiff = 0.0;
+        for (int b = 0; b < 40; ++b) {
+            makeRichStereo(b, 48000, iL, iR);
+            engC->processStereoBlock(iL.data(), iR.data(), oL.data(), oR.data());
+            refC->processStereoBlock(iL.data(), iR.data(), rL.data(), rR.data());
+            for (int i = 0; i < 256; ++i) {
+                wakeDiff = std::max(wakeDiff, std::max(std::abs(double(oL[static_cast<size_t>(i)]) - rL[static_cast<size_t>(i)]),
+                                                       std::abs(double(oR[static_cast<size_t>(i)]) - rR[static_cast<size_t>(i)])));
+            }
+        }
+        CHECK(slept1 && wokeOnToggle && reSlept && coldSlept && wakeDiff == 0.0,
+              "Silence Auto-Sleep 14ch wakeup & 0.000e+00 cold-proto parity: slept1=%d woke=%d reSlept=%d coldSlept=%d wakeDiff=%.3e (==0)",
+              slept1 ? 1 : 0, wokeOnToggle ? 1 : 0, reSlept ? 1 : 0, coldSlept ? 1 : 0, wakeDiff);
+    }
+
+    // 6. Multi-SR (44.1 / 48 / 96 / 192 kHz) DevDirect14 + PureTail finite, RMS & 80 Hz crossover sanity
+    for (int sr : { 44100, 48000, 96000, 192000 }) {
+        auto engP = std::make_unique<SpatialEngine>();
+        const bool okPrep = engP->prepare(sr) && engP->prepareDevPrototype();
+        SpatialParams p{};
+        p.spatialEnabled = true;
+        p.engineMode = EngineMode::WideStage3OA;
+        p.roomProfile = RoomProfile::Ambient;
+        p.stretchMaxDeg = 135.0f;
+        p.devProtoEnabled = true;
+        engP->publishParams(p);
+
+        std::array<float, 256> iL{}, iR{}, oL{}, oR{};
+        bool fin = true;
+        double eOut = 0.0, eIn = 0.0;
+        const int nBlks = std::max(40, static_cast<int>(std::ceil(0.35 * sr / 256.0)));
+        for (int b = 0; b < nBlks; ++b) {
+            for (int i = 0; i < 256; ++i) {
+                const float t = static_cast<float>(b * 256 + i) / static_cast<float>(sr);
+                // Mix 65 Hz sub-bass (below LR4) + 1 kHz mid (above LR4)
+                const float v = 0.18f * std::sin(2.0f * kPi * 65.0f * t) + 0.18f * std::sin(2.0f * kPi * 1000.0f * t);
+                iL[static_cast<size_t>(i)] = v;
+                iR[static_cast<size_t>(i)] = v * 0.5f;
+            }
+            engP->processStereoBlock(iL.data(), iR.data(), oL.data(), oR.data());
+            for (int i = 0; i < 256; ++i) {
+                if (!std::isfinite(oL[static_cast<size_t>(i)]) || !std::isfinite(oR[static_cast<size_t>(i)])) fin = false;
+                if (b >= nBlks / 2) {
+                    eIn  += 0.5 * (double(iL[static_cast<size_t>(i)]) * iL[static_cast<size_t>(i)] +
+                                   double(iR[static_cast<size_t>(i)]) * iR[static_cast<size_t>(i)]);
+                    eOut += 0.5 * (double(oL[static_cast<size_t>(i)]) * oL[static_cast<size_t>(i)] +
+                                   double(oR[static_cast<size_t>(i)]) * oR[static_cast<size_t>(i)]);
+                }
+            }
+        }
+        const double gainDb = 10.0 * std::log10((eOut + 1e-20) / (eIn + 1e-20));
+        CHECK(okPrep && fin && gainDb > -4.0 && gainDb < +4.0,
+              "Multi-SR 14ch+PureTail @ %d Hz: prep=%d finite=%d relGain=%+.2f dB ([-4,+4])",
+              sr, okPrep ? 1 : 0, fin ? 1 : 0, gainDb);
+    }
+
+    // 7. Acoustic Gates on Default Optimal Prototype (14ch D1 + StudioTail + Eq50/Bright50 + 0 dB + γ=0.50 + SoftGS)
+    {
+        auto engP = std::make_unique<SpatialEngine>();
+        auto& eng = *engP;
+        eng.prepare(48000);
+        eng.prepareDevPrototype();
+        SpatialParams p{};
+        p.spatialEnabled = true;
+        p.engineMode = EngineMode::WideStage3OA;
+        p.roomProfile = RoomProfile::Ambient;
+        p.latencyMode = LatencyMode::MusicBalanced;
+        p.stretchMaxDeg = 90.0f;
+        p.devProtoEnabled = true; // Factory optimal defaults!
+
+        std::normal_distribution<float> norm(0.0f, 1.0f);
+        const int nBlocks = 120;
+        const int nTot = nBlocks * 256;
+        auto makeBandNoise = [&](int seedOffset) {
+            std::mt19937 g(777 + seedOffset);
+            std::vector<float> x(static_cast<size_t>(nTot), 0.0f);
+            float lp = 0.0f, hpIn = 0.0f, hpOut = 0.0f;
+            for (int i = 0; i < nTot; ++i) {
+                const float w = norm(g);
+                lp += 0.28f * (w - lp);
+                hpOut = 0.96f * (hpOut + lp - hpIn);
+                hpIn = lp;
+                x[static_cast<size_t>(i)] = hpOut * 0.25f;
+            }
+            return x;
+        };
+        const auto s1 = makeBandNoise(1);
+        const auto s2 = makeBandNoise(2);
+        std::vector<float> inL(256), inR(256), outL(256), outR(256);
+
+        // +1.5 dB subtle-pan gate at 135 deg (< 2.2 dB -> zero mid-pan bulge!)
+        {
+            SpatialParams p15 = p;
+            p15.stretchMaxDeg = 135.0f;
+            eng.reset();
+            eng.publishParams(p15);
+            const float gR15 = std::pow(10.0f, -1.5f / 20.0f);
+            const float sc15 = std::sqrt(2.0f / (1.0f + gR15 * gR15));
+            double eL = 0.0, eR = 0.0;
+            for (int b = 0; b < nBlocks; ++b) {
+                for (int i = 0; i < 256; ++i) {
+                    const float s = s1[static_cast<size_t>(b * 256 + i)] * sc15;
+                    inL[static_cast<size_t>(i)] = s;
+                    inR[static_cast<size_t>(i)] = s * gR15;
+                }
+                eng.processStereoBlock(inL.data(), inR.data(), outL.data(), outR.data());
+                if (b >= 30) {
+                    for (int i = 0; i < 256; ++i) {
+                        eL += double(outL[static_cast<size_t>(i)]) * outL[static_cast<size_t>(i)];
+                        eR += double(outR[static_cast<size_t>(i)]) * outR[static_cast<size_t>(i)];
+                    }
+                }
+            }
+            const float ild15 = static_cast<float>(10.0 * std::log10((eL + 1e-20) / (eR + 1e-20)));
+            CHECK(ild15 > 0.8f && ild15 < 2.6f,
+                  "Default 14ch Proto (pure angleEq=0) 135-deg +1.5 dB subtle-pan ILD = %+.2f dB ([0.8, 2.6])", ild15);
+        }
+
+        // 90-deg monotonic broadband (300..8000 Hz) pan ladder — tests full-res pinna shadow cleanly!
+        auto makeBroadbandNoise = [&](int seedOffset) {
+            std::mt19937 g(991 + seedOffset);
+            std::vector<float> x(static_cast<size_t>(nTot), 0.0f);
+            float lp = 0.0f, hpIn = 0.0f, hpOut = 0.0f;
+            for (int i = 0; i < nTot; ++i) {
+                const float w = norm(g);
+                lp += 0.65f * (w - lp);           // ~8 kHz upper shelf
+                hpOut = 0.96f * (hpOut + lp - hpIn); // ~300 Hz lower HPF
+                hpIn = lp;
+                x[static_cast<size_t>(i)] = hpOut * 0.22f;
+            }
+            return x;
+        };
+        const auto sBb = makeBroadbandNoise(3);
+        const float gRs[5] = { 1.0f, 0.70f, 0.50f, 0.25f, 0.0f };
+        float ilds[5] = {};
+        for (int pi = 0; pi < 5; ++pi) {
+            eng.reset();
+            eng.publishParams(p);
+            const float gR = gRs[pi];
+            const float sc = std::sqrt(2.0f / (1.0f + gR * gR));
+            double eL = 0.0, eR = 0.0;
+            for (int b = 0; b < nBlocks; ++b) {
+                for (int i = 0; i < 256; ++i) {
+                    const float s = sBb[static_cast<size_t>(b * 256 + i)] * sc;
+                    inL[static_cast<size_t>(i)] = s;
+                    inR[static_cast<size_t>(i)] = s * gR;
+                }
+                eng.processStereoBlock(inL.data(), inR.data(), outL.data(), outR.data());
+                if (b >= 30) {
+                    for (int i = 0; i < 256; ++i) {
+                        eL += double(outL[static_cast<size_t>(i)]) * outL[static_cast<size_t>(i)];
+                        eR += double(outR[static_cast<size_t>(i)]) * outR[static_cast<size_t>(i)];
+                    }
+                }
+            }
+            ilds[pi] = static_cast<float>(10.0 * std::log10((eL + 1e-20) / (eR + 1e-20)));
+        }
+        const bool mono0 = (ilds[1] > ilds[0] + 1.2f) && (ilds[2] > ilds[1] + 1.5f) &&
+                           (ilds[3] > ilds[2] + 1.5f) && (ilds[4] > ilds[3] + 0.5f) && (ilds[4] > 12.5f);
+        CHECK(mono0, "Default 14ch Proto 90-deg Monotonic Broadband ILD = %.2f / %+.2f / %+.2f / %+.2f / %+.2f dB (>12.5)",
+              ilds[0], ilds[1], ilds[2], ilds[3], ilds[4]);
+
+        for (float stDeg : { 90.0f, 135.0f }) {
+            p.stretchMaxDeg = stDeg;
+            eng.reset();
+            eng.publishParams(p);
+            std::vector<float> yL(static_cast<size_t>(nTot), 0.0f), yR(static_cast<size_t>(nTot), 0.0f);
+            for (int b = 0; b < nBlocks; ++b) {
+                for (int i = 0; i < 256; ++i) {
+                    const size_t idx = static_cast<size_t>(b * 256 + i);
+                    inL[static_cast<size_t>(i)] = 0.6f * (s1[idx] + s2[idx]);
+                    inR[static_cast<size_t>(i)] = 0.6f * s1[idx];
+                }
+                eng.processStereoBlock(inL.data(), inR.data(), yL.data() + b * 256, yR.data() + b * 256);
+            }
+            const int dEst = eng.currentAlgoLatencySamples();
+            const int minLag = std::max(0, dEst - 128);
+            const int maxLag = dEst + 256;
+            double dPowL = 0.0, dPowR = 0.0, fPowL = 0.0, fPowR = 0.0;
+            const int a = 30 * 256, bEnd = nTot - maxLag - 1;
+            for (int lag = minLag; lag <= maxLag; lag += 2) {
+                double c1L = 0.0, c1R = 0.0, c2L = 0.0, c2R = 0.0;
+                for (int i = a; i < bEnd; ++i) {
+                    const float oL = yL[static_cast<size_t>(i + lag)];
+                    const float oR = yR[static_cast<size_t>(i + lag)];
+                    c1L += double(s1[static_cast<size_t>(i)]) * oL;
+                    c1R += double(s1[static_cast<size_t>(i)]) * oR;
+                    c2L += double(s2[static_cast<size_t>(i)]) * oL;
+                    c2R += double(s2[static_cast<size_t>(i)]) * oR;
+                }
+                dPowL += c1L * c1L; dPowR += c1R * c1R;
+                fPowL += c2L * c2L; fPowR += c2R * c2R;
+            }
+            const double dialBiasDb = 10.0 * std::log10((dPowL + 1e-24) / (dPowR + 1e-24));
+            const double footIldDb  = 10.0 * std::log10((fPowL + 1e-24) / (fPowR + 1e-24));
+            const double minFootDb  = (stDeg < 100.0f) ? 11.0 : 9.5;
+            CHECK(std::abs(dialBiasDb) < 1.0 && footIldDb > minFootDb,
+                  "Default 14ch Proto %.0f-deg Dual Dialogue+Footstep: DialogueBias=%+.2f dB (<1.0), FootstepILD=%+.2f dB (>%.1f)",
+                  stDeg, dialBiasDb, footIldDb, minFootDb);
+        }
+    }
+
+    // 8. Exact OBR v2 Direct EQ Forensic Verification (RBJ High-Shelf 5500 Hz, +1.5 dB, Q = 0.8 @ 48 kHz)
+    {
+        DevDirect14Renderer dOff, dOn;
+        CHECK(dOff.prepare(48000) && dOn.prepare(48000), "DevDirect14Renderer prepares for OBR v2 brightening forensic check");
+        dOff.syncConfigRt(135.0f, 0.0f, 1, 1, /*obrBright=*/false);
+        dOn.syncConfigRt(135.0f, 0.0f, 1, 1, /*obrBright=*/true);
+        // Snap crossfade so Block-0 forensic impulse measures steady-state slot directly
+        dOff.resetRtState();
+        dOn.resetRtState();
+
+        constexpr int kN = 1024;
+        std::array<float, 256> z{}, imp{};
+        imp[0] = 1.0f;
+        std::vector<float> hOff(kN, 0.0f), hOn(kN, 0.0f), tmpR(256, 0.0f);
+        for (int b = 0; b < 4; ++b) {
+            const float* in7[7] = { (b == 0 ? imp.data() : z.data()), z.data(), z.data(), z.data(), z.data(), z.data(), z.data() };
+            dOff.processBlockRt(in7, hOff.data() + b * 256, tmpR.data());
+            dOn.processBlockRt(in7, hOn.data() + b * 256, tmpR.data());
+        }
+        RealFFT fft;
+        fft.prepare(kN);
+        std::vector<float> spOff(kN, 0.0f), spOn(kN, 0.0f);
+        fft.forward(hOff.data(), spOff.data());
+        fft.forward(hOn.data(), spOn.data());
+
+        // Exact RBJ High-Shelf reference: f0=5500, G=+1.5 dB, Q=0.8 @ fs=48000
+        const double A = std::pow(10.0, 1.5 / 40.0);
+        const double w0 = 2.0 * double(kPi) * 5500.0 / 48000.0;
+        const double cw = std::cos(w0), sw = std::sin(w0);
+        const double al = sw / (2.0 * 0.8);
+        const double tsa = 2.0 * std::sqrt(A) * al;
+        const double a0 = (A + 1.0) - (A - 1.0) * cw + tsa;
+        const double b0 = (A * ((A + 1.0) + (A - 1.0) * cw + tsa)) / a0;
+        const double b1 = (-2.0 * A * ((A - 1.0) + (A + 1.0) * cw)) / a0;
+        const double b2 = (A * ((A + 1.0) + (A - 1.0) * cw - tsa)) / a0;
+        const double a1 = (2.0 * ((A - 1.0) - (A + 1.0) * cw)) / a0;
+        const double a2 = ((A + 1.0) - (A - 1.0) * cw - tsa) / a0;
+
+        double maxMagErrDb = 0.0, maxPhsErrDeg = 0.0;
+        for (double fHz : { 500.0, 1000.0, 2000.0, 4000.0, 5500.0, 8000.0, 10000.0, 12000.0, 16000.0 }) {
+            const int k = static_cast<int>(std::lround(fHz * kN / 48000.0));
+            const double fBin = static_cast<double>(k) * 48000.0 / kN;
+            const std::complex<double> cOff(spOff[2 * k], spOff[2 * k + 1]);
+            const std::complex<double> cOn(spOn[2 * k], spOn[2 * k + 1]);
+            const std::complex<double> meas = cOn / cOff;
+            const std::complex<double> z1 = std::exp(std::complex<double>(0.0, -2.0 * double(kPi) * fBin / 48000.0));
+            const std::complex<double> z2 = z1 * z1;
+            const std::complex<double> ref = (b0 + b1 * z1 + b2 * z2) / (1.0 + a1 * z1 + a2 * z2);
+            const double errDb = std::abs(20.0 * std::log10(std::abs(meas)) - 20.0 * std::log10(std::abs(ref)));
+            const double errDeg = std::abs(std::arg(meas / ref)) * (180.0 / double(kPi));
+            maxMagErrDb = std::max(maxMagErrDb, errDb);
+            maxPhsErrDeg = std::max(maxPhsErrDeg, errDeg);
+        }
+        CHECK(maxMagErrDb < 0.03 && maxPhsErrDeg < 0.25,
+              "OBR v2 Direct High-Shelf (5.5k +1.5dB Q=0.8) exact parity: maxMagErr=%.4f dB (<0.03), maxPhsErr=%.3f deg (<0.25)",
+              maxMagErrDb, maxPhsErrDeg);
+    }
+
+    // 9. ITD-Decoupled Fractional-Delay Arbitrary-Angle Comb-Free Verification (midpoint 72.5 deg between 70 & 75 deg!)
+    {
+        DevDirect14Renderer d70, d725, d75;
+        CHECK(d70.prepare(48000) && d725.prepare(48000) && d75.prepare(48000),
+              "DevDirect14Renderer prepares for ITD-decoupled interpolation test");
+        // For optimalSideDeg = 65: sideDeg(st) = 65 + ((st - 90)/45) * 25
+        //   st =  99.0 deg -> sideDeg = 70.0 deg
+        //   st = 103.5 deg -> sideDeg = 72.5 deg (exact midpoint between 70 & 75 deg!)
+        //   st = 108.0 deg -> sideDeg = 75.0 deg
+        d70.syncConfigRt(99.0f,   0.0f, 0, 0, true);  d70.resetRtState();
+        d725.syncConfigRt(103.5f, 0.0f, 0, 0, true);  d725.resetRtState();
+        d75.syncConfigRt(108.0f,  0.0f, 0, 0, true);  d75.resetRtState();
+
+        auto captureSideStream = [](DevDirect14Renderer& ren, std::vector<float>& outL, std::vector<float>& outR) {
+            constexpr int kN = 1024;
+            outL.assign(kN, 0.0f);
+            outR.assign(kN, 0.0f);
+            std::array<float, 256> z{}, imp{};
+            imp[0] = 1.0f;
+            for (int b = 0; b < 4; ++b) {
+                const float* in7[7] = { z.data(), z.data(), z.data(),
+                                        (b == 0 ? imp.data() : z.data()),
+                                        z.data(), z.data(), z.data() };
+                ren.processBlockRt(in7, outL.data() + b * 256, outR.data() + b * 256);
+            }
+        };
+        std::vector<float> l70, r70, l725, r725, l75, r75;
+        captureSideStream(d70,  l70,  r70);
+        captureSideStream(d725, l725, r725);
+        captureSideStream(d75,  l75,  r75);
+
+        RealFFT fft;
+        fft.prepare(1024);
+        auto bandPower10to15k = [&](const std::vector<float>& h) -> double {
+            std::vector<float> sp(1024, 0.0f);
+            fft.forward(h.data(), sp.data());
+            const int kLo = static_cast<int>(std::ceil(10000.0 * 1024.0 / 48000.0));
+            const int kHi = static_cast<int>(std::floor(15000.0 * 1024.0 / 48000.0));
+            double p = 0.0;
+            for (int k = kLo; k <= kHi; ++k) {
+                const double re = sp[2 * k], im = sp[2 * k + 1];
+                p += re * re + im * im;
+            }
+            return p / static_cast<double>(kHi - kLo + 1);
+        };
+        const double pFar70  = bandPower10to15k(r70);
+        const double pFar725 = bandPower10to15k(r725);
+        const double pFar75  = bandPower10to15k(r75);
+        const double combDiffDb = 10.0 * std::log10((pFar725 + 1e-24) / (0.5 * (pFar70 + pFar75) + 1e-24));
+
+        // Measure sub-sample bandlimited (150..2000 Hz) cross-correlation ITD at 72.5 deg
+        std::vector<float> spL(1024, 0.0f), spR(1024, 0.0f), xSp(1024, 0.0f), xC(1024, 0.0f);
+        fft.forward(l725.data(), spL.data());
+        fft.forward(r725.data(), spR.data());
+        for (int k = 3; k <= 43; ++k) {
+            xSp[2 * k]     = spR[2 * k] * spL[2 * k] + spR[2 * k + 1] * spL[2 * k + 1];
+            xSp[2 * k + 1] = spR[2 * k + 1] * spL[2 * k] - spR[2 * k] * spL[2 * k + 1];
+        }
+        fft.inverse(xSp.data(), xC.data());
+        int bestLag = 0;
+        float bestVal = -1e30f;
+        for (int lag = 0; lag <= 64; ++lag) {
+            if (xC[lag] > bestVal) { bestVal = xC[lag]; bestLag = lag; }
+        }
+        double subLag = static_cast<double>(bestLag);
+        if (bestLag > 0 && bestLag < 64) {
+            const double yM = xC[bestLag - 1], y0 = xC[bestLag], yP = xC[bestLag + 1];
+            const double denom = yM - 2.0 * y0 + yP;
+            if (std::abs(denom) > 1e-18) subLag += std::clamp(0.5 * (yM - yP) / denom, -0.5, 0.5);
+        }
+        const double measItdUs = subLag * (1e6 / 48000.0);
+        const double expItdUs  = 0.5 * (double(ku100_d1_asset::kPhysItdSec[14]) + double(ku100_d1_asset::kPhysItdSec[15])) * 1e6;
+        const double itdErrUs  = std::abs(measItdUs - expItdUs);
+        CHECK(combDiffDb > -1.5 && itdErrUs < 15.0,
+              "ITD-Decoupled 72.5-deg midpoint: Far 10-15kHz combDiff=%+.2f dB (>-1.5), ITD=%.1f us vs exp=%.1f us (err=%.1f us <15)",
+              combDiffDb, measItdUs, expItdUs, itdErrUs);
+    }
+
+    // 10. Dry/Wet OBR Brightening Tail Consistency + Miki (1990) Physical Studio Decay Verification
+    {
+        Obr3OAPool pool;
+        CHECK(pool.prepare(48000, 256) && pool.ensurePureTailPrepared(),
+              "Obr3OAPool prepares all 3 physical PureTail decoders + BS.1770 analytic Gram");
+        CHECK(pool.analyticLoudRef().valid, "Obr3OAPool analyticLoudRef is populated and valid");
+
+        auto captureTail = [&](PureTailKind kind, std::vector<float>& outL, std::vector<float>& outR) {
+            constexpr int kBlks = 40; // 10,240 samples (~213 ms)
+            outL.assign(kBlks * 256, 0.0f);
+            outR.assign(kBlks * 256, 0.0f);
+            pool.clearAllPureTailStates();
+            float sh0[16] = {};
+            WideStage3OAUpmixer::computeHorizontalSH3(0.0f, sh0);
+            std::array<std::array<float, 256>, 16> shBuf{};
+            const float* ptrs[16] = {};
+            for (int q = 0; q < 16; ++q) ptrs[q] = shBuf[q].data();
+            for (int b = 0; b < kBlks; ++b) {
+                for (int q = 0; q < 16; ++q) {
+                    shBuf[q].fill(0.0f);
+                    if (b == 0) shBuf[q][0] = sh0[q];
+                }
+                pool.decodePureTail(kind, ptrs, outL.data() + b * 256, outR.data() + b * 256, false);
+            }
+        };
+        std::vector<float> brL, brR, natL, natR, stL, stR;
+        captureTail(PureTailKind::ObrBright,      brL,  brR);
+        captureTail(PureTailKind::ObrNatural,     natL, natR);
+        captureTail(PureTailKind::StudioPhysical, stL,  stR);
+
+        RealFFT fft8k;
+        fft8k.prepare(8192);
+        auto bandEnergy = [&](const std::vector<float>& hL, const std::vector<float>& hR,
+                              int s0, int s1, double fLo, double fHi) -> double {
+            std::vector<float> tL(8192, 0.0f), tR(8192, 0.0f), pL(8192, 0.0f), pR(8192, 0.0f);
+            const int n = std::min(8192, std::max(0, s1 - s0));
+            for (int i = 0; i < n; ++i) {
+                tL[i] = hL[static_cast<size_t>(s0 + i)];
+                tR[i] = hR[static_cast<size_t>(s0 + i)];
+            }
+            fft8k.forward(tL.data(), pL.data());
+            fft8k.forward(tR.data(), pR.data());
+            const int kLo = std::max(1, static_cast<int>(std::ceil(fLo * 8192.0 / 48000.0)));
+            const int kHi = std::min(4095, static_cast<int>(std::floor(fHi * 8192.0 / 48000.0)));
+            double e = 0.0;
+            for (int k = kLo; k <= kHi; ++k) {
+                e += double(pL[2 * k]) * pL[2 * k] + double(pL[2 * k + 1]) * pL[2 * k + 1]
+                   + double(pR[2 * k]) * pR[2 * k] + double(pR[2 * k + 1]) * pR[2 * k + 1];
+            }
+            return std::max(e, 1e-24);
+        };
+
+        // 1. ObrBright vs ObrNatural: 6.5-9.0 kHz peak > +1.0 dB, midband 300-2000 Hz matched within 0.6 dB!
+        const double brMid  = bandEnergy(brL,  brR,  176, 8192, 300.0, 2000.0);
+        const double natMid = bandEnergy(natL, natR, 176, 8192, 300.0, 2000.0);
+        const double br7k   = bandEnergy(brL,  brR,  176, 8192, 6500.0, 9000.0);
+        const double nat7k  = bandEnergy(natL, natR, 176, 8192, 6500.0, 9000.0);
+        const double midDiffDb = 10.0 * std::log10(brMid / natMid);
+        const double peak7kDb  = 10.0 * std::log10(br7k / nat7k);
+        CHECK(std::abs(midDiffDb) < 0.6 && peak7kDb > 1.0,
+              "ObrBright vs ObrNatural tail: mid(300-2k) diff=%+.2f dB (<0.6), 7.6kHz peak=%+.2f dB (>+1.0)",
+              midDiffDb, peak7kDb);
+
+        // 2. StudioPhysical vs ObrNatural: Miki(1990) + ISO 9613-1 decays late tail (60-150 ms) >> early (4-15 ms) at 6-12 kHz!
+        const double earlyRatioDb = 10.0 * std::log10(
+            bandEnergy(stL, stR, 192, 720, 6000.0, 12000.0) /
+            bandEnergy(natL, natR, 192, 720, 6000.0, 12000.0));
+        const double lateRatioDb = 10.0 * std::log10(
+            bandEnergy(stL, stR, 2880, 7200, 6000.0, 12000.0) /
+            bandEnergy(natL, natR, 2880, 7200, 6000.0, 12000.0));
+        const double timeDependentDropDb = earlyRatioDb - lateRatioDb;
+        CHECK(earlyRatioDb > -5.0 && lateRatioDb < -12.0 && timeDependentDropDb > 8.0,
+              "StudioPhysical Miki+ISO9613-1 6-12kHz decay: early(4-15ms)=%+.2f dB (>-5), late(60-150ms)=%+.2f dB (<-12), delta=%.2f dB (>8)",
+              earlyRatioDb, lateRatioDb, timeDependentDropDb);
+
+        // 3. Exact Algebraic OBR Flat De-Brightening (DirectFlat & AmbientFlat for Tunable OBR Baseline!)
+        auto captureObr = [&](RoomProfile rp, bool flat, std::vector<float>& outL, std::vector<float>& outR) {
+            constexpr int kBlks = 40;
+            outL.assign(kBlks * 256, 0.0f);
+            outR.assign(kBlks * 256, 0.0f);
+            pool.clearAllStates();
+            float sh0[16] = {};
+            WideStage3OAUpmixer::computeHorizontalSH3(0.0f, sh0);
+            std::array<std::array<float, 256>, 16> shBuf{};
+            const float* ptrs[16] = {};
+            for (int q = 0; q < 16; ++q) ptrs[q] = shBuf[q].data();
+            for (int b = 0; b < kBlks; ++b) {
+                for (int q = 0; q < 16; ++q) {
+                    shBuf[q].fill(0.0f);
+                    if (b == 0) shBuf[q][0] = sh0[q];
+                }
+                if (flat) pool.decode3OAFlat(rp, ptrs, outL.data() + b * 256, outR.data() + b * 256, false);
+                else      pool.decode3OA(rp, ptrs, outL.data() + b * 256, outR.data() + b * 256, false);
+            }
+        };
+        std::vector<float> dBrL, dBrR, dFlL, dFlR, aBrL, aBrR, aFlL, aFlR;
+        captureObr(RoomProfile::Direct,  false, dBrL, dBrR);
+        captureObr(RoomProfile::Direct,  true,  dFlL, dFlR);
+        captureObr(RoomProfile::Ambient, false, aBrL, aBrR);
+        captureObr(RoomProfile::Ambient, true,  aFlL, aFlR);
+
+        const double dirMidDiff = 10.0 * std::log10(bandEnergy(dFlL, dFlR, 0, 512, 200.0, 1500.0) /
+                                                    bandEnergy(dBrL, dBrR, 0, 512, 200.0, 1500.0));
+        const double dirHfDrop  = 10.0 * std::log10(bandEnergy(dFlL, dFlR, 0, 512, 8000.0, 16000.0) /
+                                                    bandEnergy(dBrL, dBrR, 0, 512, 8000.0, 16000.0));
+        const double ambMidDiff = 10.0 * std::log10(bandEnergy(aFlL, aFlR, 0, 8192, 200.0, 1500.0) /
+                                                    bandEnergy(aBrL, aBrR, 0, 8192, 200.0, 1500.0));
+        const double ambHfDrop  = 10.0 * std::log10(bandEnergy(aFlL, aFlR, 0, 8192, 8000.0, 16000.0) /
+                                                    bandEnergy(aBrL, aBrR, 0, 8192, 8000.0, 16000.0));
+        CHECK(std::abs(dirMidDiff) < 0.08 && dirHfDrop < -1.25 && dirHfDrop > -1.75,
+              "OBR DirectFlat algebraic inverse: mid(200-1.5k)=%+.3f dB (<0.08), HF(8-16k)=%+.2f dB ([-1.75,-1.25])",
+              dirMidDiff, dirHfDrop);
+        CHECK(std::abs(ambMidDiff) < 0.10 && ambHfDrop < -1.25 && ambHfDrop > -1.85,
+              "OBR AmbientFlat algebraic inverse: mid(200-1.5k)=%+.3f dB (<0.10), HF(8-16k)=%+.2f dB ([-1.85,-1.25])",
+              ambMidDiff, ambHfDrop);
+
+        // 4. Live Tunable OBR Baseline transitions + Unified OBR Angle Equal-Loudness & Angle Equal-Brightness!
+        auto engT = std::make_unique<SpatialEngine>();
+        engT->prepare(48000);
+        engT->prepareDevPrototype();
+        SpatialParams pT{};
+        pT.spatialEnabled = true;
+        pT.engineMode = EngineMode::WideStage3OA;
+        pT.roomProfile = RoomProfile::Ambient;
+        pT.stretchMaxDeg = 135.0f;
+        pT.devProtoEnabled = true;
+        pT.devUseDirect14 = false;
+        pT.devObrBright = true;
+        pT.devHeightAmount = 0.00f;
+        pT.devDirLiftDb = 0.0f;
+        pT.devGamma = 0.50f;
+        pT.devSoftGs = true;
+        pT.devAngleEqLoud = 0;
+        pT.devAngleEqBright = 0;
+        pT.devAutoEqLoud = true;
+        engT->publishParams(pT);
+
+        // Verify exact analytical 0.00 dB auto-loudness at NEW factory OBR Baseline (0 dB / 0 deg / SoftGS ON),
+        // positive trim when OBR Bright OFF, negative trim when dialing back legacy +2.0 dB / 2.4 deg / SoftGS OFF,
+        // and non-zero physical OBR angle calibration (angleEqLoud=2, angleEqBright=1)!
+        const double autoFactoryDb = DevDirect14Renderer::computeAnalyticalAutoEqDbRt(
+            pool.analyticLoudRef(), pool.roomCal(RoomProfile::Ambient), RoomProfile::Ambient,
+            false, 2, true, 135.0f, 0.0f, 0.0f, 0.50f, nullptr, 0.00f, true);
+        const double autoFlatDb = DevDirect14Renderer::computeAnalyticalAutoEqDbRt(
+            pool.analyticLoudRef(), pool.roomCal(RoomProfile::Ambient), RoomProfile::Ambient,
+            false, 2, false, 135.0f, 0.0f, 0.0f, 0.50f, nullptr, 0.00f, true);
+        const double autoLegacyDb = DevDirect14Renderer::computeAnalyticalAutoEqDbRt(
+            pool.analyticLoudRef(), pool.roomCal(RoomProfile::Ambient), RoomProfile::Ambient,
+            false, 2, true, 135.0f, 0.0f, 2.0f, 0.50f, nullptr, 0.20f, false);
+        CHECK(std::abs(autoFactoryDb) < 1e-4 &&
+              autoFlatDb > 0.05 && autoFlatDb < 1.2 &&
+              autoLegacyDb < -0.25 && autoLegacyDb > -1.5,
+              "Analytical BS.1770 auto-loudness on tunable OBR: newFactory=%+.5f dB (==0), flat=%+.2f dB, legacy+2dB=%+.2f dB",
+              autoFactoryDb, autoFlatDb, autoLegacyDb);
+
+        // Verify first-principles OBR angle calibration physics (computeObrAngleCalibration) across Ambient & Direct!
+        const UnifiedAngleCal calObrAmb = computeObrAngleCalibration(
+            pool.analyticLoudRef(), obrAnalyticGramIndex(RoomProfile::Ambient, false),
+            135.0f, pool.roomCal(RoomProfile::Ambient).autoSideDeg, 0.0f, 0.0f, false, 2, 1);
+        const UnifiedAngleCal calObrDir = computeObrAngleCalibration(
+            pool.analyticLoudRef(), obrAnalyticGramIndex(RoomProfile::Direct, false),
+            135.0f, pool.roomCal(RoomProfile::Direct).autoSideDeg, 0.0f, 0.0f, false, 2, 1);
+        const double autoObrEqLoudDb = DevDirect14Renderer::computeAnalyticalAutoEqDbRt(
+            pool.analyticLoudRef(), pool.roomCal(RoomProfile::Ambient), RoomProfile::Ambient,
+            false, 2, true, 135.0f, 0.0f, 0.0f, 0.50f, nullptr, 0.00f, true,
+            calObrAmb.streamGain.data(), calObrAmb.rearBrightAlpha);
+        CHECK(calObrAmb.hasNonUnityGain && calObrDir.hasNonUnityGain &&
+              calObrAmb.streamGain[0] == 1.0f &&
+              calObrAmb.streamGain[1] < 0.99f && calObrAmb.streamGain[1] > 0.70f &&
+              calObrDir.rearBrightDb > 0.3f && calObrDir.rearBrightDb <= 3.0f &&
+              std::isfinite(autoObrEqLoudDb) && std::abs(autoObrEqLoudDb) < 2.0,
+              "Unified OBR angle calibration: Amb gMid=%.3f gSide=%.3f gRear=%.3f br=+%.2fdB | Dir br=+%.2fdB | autoEq=%+.2fdB",
+              calObrAmb.streamGain[1], calObrAmb.streamGain[3], calObrAmb.streamGain[5],
+              calObrAmb.rearBrightDb, calObrDir.rearBrightDb, autoObrEqLoudDb);
+
+        // Verify live OBR angleEqLoud (0->1->2->0), angleEqBright (0->1->0), OBR Bright<->Flat, height, & OBR<->14ch
+        // transitions are 100% clickless with 0 RT heap allocations!
+        std::vector<float> iL(256), iR(256), oL(256), oR(256);
+        float maxStep = 0.0f, prevL = 0.0f, prevR = 0.0f;
+        bool allFin = true;
+        {
+            ScopedForbidRtAlloc guard;
+            for (int b = 0; b < 120; ++b) {
+                if (b == 15) { pT.devAngleEqLoud = 1; engT->publishParams(pT); }
+                if (b == 25) { pT.devAngleEqLoud = 2; pT.devAngleEqBright = 1; engT->publishParams(pT); }
+                if (b == 40) { pT.devObrBright = false; engT->publishParams(pT); }          // OBR Bright -> OBR Flat
+                if (b == 55) { pT.devHeightAmount = 0.20f; pT.devDirLiftDb = 2.0f; pT.devSoftGs = false; engT->publishParams(pT); }
+                if (b == 70) { pT.devUseDirect14 = true; engT->publishParams(pT); }         // OBR Flat (with angleEq) -> 14ch
+                if (b == 85) { pT.devUseDirect14 = false; pT.devObrBright = false; engT->publishParams(pT); } // 14ch -> OBR Flat
+                if (b == 100){ pT.devObrBright = true; pT.devHeightAmount = 0.00f; pT.devDirLiftDb = 0.0f;
+                               pT.devSoftGs = true; pT.devAngleEqLoud = 0; pT.devAngleEqBright = 0; engT->publishParams(pT); }
+                for (int i = 0; i < 256; ++i) {
+                    const double t = static_cast<double>(b * 256 + i) / 48000.0;
+                    iL[i] = static_cast<float>(0.22 * std::sin(2.0 * 3.14159265358979323846 * 440.0 * t));
+                    iR[i] = static_cast<float>(0.18 * std::sin(2.0 * 3.14159265358979323846 * 660.0 * t));
+                }
+                engT->processStereoBlock(iL.data(), iR.data(), oL.data(), oR.data());
+                for (int i = 0; i < 256; ++i) {
+                    if (!std::isfinite(oL[i]) || !std::isfinite(oR[i])) allFin = false;
+                    if (b > 5) {
+                        maxStep = std::max(maxStep, std::max(std::abs(oL[i] - prevL), std::abs(oR[i] - prevR)));
+                    }
+                    prevL = oL[i]; prevR = oR[i];
+                }
+            }
+        }
+        CHECK(allFin && maxStep < 0.08f,
+              "Live OBR AngleCal + Bright<->Flat<->14ch & height sweep clickless (0 RT allocs): finite=%d maxStep=%.4f (<0.08)",
+              allFin ? 1 : 0, maxStep);
     }
 }

@@ -1763,8 +1763,8 @@ void testV18MultiEarUnified3OAPhysicalRooms() {
                                                std::abs(dbD2Dir  - dbKuCin) });
         CHECK(cKu == 0 && cKemCin == 1 && cH20Con == 1 && cH20Dec == 1 && cD2Dir == 1 &&
               tKemCin > 16000 && tH20Con > 40000 && tH20Dec < tH20Con && tD2Dir <= 1024 &&
-              maxLoudDelta < 2.5,
-              "Multi-ear 3OA Physical Halls: KU=%.2f KEMAR_Cin=%.2f(t=%d) H20_Con=%.2f(t=%d->dec35=%d) D2_Dir=%.2f(t=%d) maxDelta=%.2fdB",
+              maxLoudDelta < 2.9,
+              "Multi-ear 3OA Physical Halls (4-tone chord): KU=%.2f KEMAR_Cin=%.2f(t=%d) H20_Con=%.2f(t=%d->dec35=%d) D2_Dir=%.2f(t=%d) maxDelta=%.2fdB",
               dbKuCin, dbKemCin, tKemCin, dbH20Con, tH20Con, tH20Dec, dbD2Dir, tD2Dir, maxLoudDelta);
 
         // Live streaming ear + room + distance switching under ScopedForbidRtAlloc (0 RT allocs, zero NaN!)

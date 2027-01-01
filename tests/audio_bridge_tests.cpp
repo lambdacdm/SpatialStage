@@ -354,17 +354,17 @@ static void testConfigStoreBlueGreenDefaults() {
           std::abs(mig.blueScenes[0].stretchCurve - 0.50f) < 1e-3f &&
           std::abs(mig.blueScenes[0].bassBypassHz - 80.0f) < 0.1f &&
           std::abs(mig.blueScenes[0].rearAirDb - 0.00f) < 1e-3f &&
-          std::abs(mig.blueScenes[0].heightAmount - 0.20f) < 1e-3f &&
+          std::abs(mig.blueScenes[0].heightAmount - 0.00f) < 1e-3f &&
           ConfigStore::isSceneAtDefault(false, SceneSlot::Music, mig.blueScenes[0]) &&
           std::abs(mig.blueScenes[1].stretchCurve - 0.50f) < 1e-3f &&
           std::abs(mig.blueScenes[1].bassBypassHz - 115.0f) < 0.1f &&
-          std::abs(mig.blueScenes[1].heightAmount - 0.25f) < 1e-3f &&
+          std::abs(mig.blueScenes[1].heightAmount - 0.00f) < 1e-3f &&
           std::abs(mig.blueScenes[1].vocalDirectMix - 0.50f) < 1e-3f &&
           std::abs(mig.blueScenes[2].vocalDirectMix - 0.00f) < 1e-3f &&
           ConfigStore::isSceneAtDefault(false, SceneSlot::Game, mig.blueScenes[2]) &&
           std::abs(mig.blueScenes[3].stretchCurve - 0.50f) < 1e-3f &&
           std::abs(mig.greenScenes[2].stretchCurve - 0.50f) < 1e-3f,
-          "v9->v11 migration: pruned hidden fields reset per-slot (Movie h=%.2f, custom bassHz=%.0f/voc=%.2f preserved, Game voc 0.15->%.2f)",
+          "v9->v18 migration: pruned hidden fields reset per-slot (Movie h=%.2f, custom bassHz=%.0f/voc=%.2f preserved, Game voc 0.15->%.2f)",
           mig.blueScenes[1].heightAmount, mig.blueScenes[1].bassBypassHz,
           mig.blueScenes[1].vocalDirectMix, mig.blueScenes[2].vocalDirectMix);
     DeleteFileW(tmpPath.c_str());
@@ -1585,7 +1585,7 @@ static void testWave2AtomicConfigAndAudioControlWorker() {
             std::ifstream ifs(cfgFile, std::ios::binary);
             rawAfterMig.assign((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
         }
-        const bool wroteV17 = (rawAfterMig.find("dspTuningVersion=17") != std::string::npos);
+        const bool wroteV18 = (rawAfterMig.find("dspTuningVersion=18") != std::string::npos);
         const bool noUserTrimWritten = (rawAfterMig.find("userTrimDb=") == std::string::npos);
 
         // Verify both non-write-through (GUI hot path) and write-through (shutdown) + empty-path guard
@@ -1615,13 +1615,13 @@ static void testWave2AtomicConfigAndAudioControlWorker() {
         }
         std::filesystem::remove_all(testDir, ec);
 
-        CHECK(loadOk && wroteV17 && noUserTrimWritten && saveFastOk && saveSyncOk && rejectEmpty &&
+        CHECK(loadOk && wroteV18 && noUserTrimWritten && saveFastOk && saveSyncOk && rejectEmpty &&
               legacyDefaultFalse && saveMasterOk && masterRoundTripOk && strayTmpFiles == 0 &&
               std::abs(migCfg.params.personalHearingStrength - 1.00f) < 0.005f &&
               std::abs(migCfg.params.hpCalUserPreampDb) < 0.005f &&
               std::abs(migCfg.params.userTrimDb) < 1e-6f,
-              "Atomic ConfigStore migration persist + eqMasterBypass round-trip + userTrimDb scrub + 0 stray .tmp files passed (wroteV17=%d, noTrim=%d, masterRT=%d, tmp=%d)",
-              wroteV17 ? 1 : 0, noUserTrimWritten ? 1 : 0, masterRoundTripOk ? 1 : 0, strayTmpFiles);
+              "Atomic ConfigStore migration persist + eqMasterBypass round-trip + userTrimDb scrub + 0 stray .tmp files passed (wroteV18=%d, noTrim=%d, masterRT=%d, tmp=%d)",
+              wroteV18 ? 1 : 0, noUserTrimWritten ? 1 : 0, masterRoundTripOk ? 1 : 0, strayTmpFiles);
     }
 
     // 2. Headless IAudioTransport polymorphism & AudioControlWorker decoupling (ZERO ImGui/GUI deps!)
@@ -2410,6 +2410,235 @@ static void testSceneOsdCoordinatorAndWorkerZeroWakeup() {
               "Case 8: PendingWorkerOsd::greenAccent & manual Green scene override suppress auto-reclassify/OSD");
     }
 }
+
+static void testDeveloperModeConfigPersistenceAndIsolation() {
+    std::printf("\n=== Test: Developer Prototype Lab ConfigStore Persistence, Migration & Scene Isolation ===\n");
+    const std::filesystem::path tmpDir = std::filesystem::temp_directory_path();
+    const std::wstring iniPath = (tmpDir / L"spatialstage_test_dev_mode.ini").wstring();
+    const std::wstring legacyPath = (tmpDir / L"spatialstage_test_dev_legacy.ini").wstring();
+    std::error_code ec;
+    std::filesystem::remove(iniPath, ec);
+    std::filesystem::remove(legacyPath, ec);
+
+    AppConfig saved{};
+    ConfigStore::initDefaultScenes(saved);
+    ConfigStore::applySceneProfile(saved.params, saved.blueScenes[static_cast<size_t>(SceneSlot::Music)]);
+    saved.developerModeEnabled    = true;
+    saved.params.devProtoEnabled  = true;
+    saved.params.devUseDirect14   = true;
+    saved.params.devRoomTailMode  = 0;
+    saved.params.devAngleEqLoud   = 2;
+    saved.params.devAngleEqBright = 0;
+    saved.params.devObrBright     = false;
+    saved.params.devDirLiftDb     = 0.8f;
+    saved.params.devGamma         = 0.15f;
+    saved.params.devSoftGs        = false;
+    saved.params.devAutoEqLoud    = false;
+
+    // 1. Scene-default check MUST remain untouched by all 10 global developer flags (stretchCurve stays 0.50)!
+    SceneProfile captured{};
+    ConfigStore::captureSceneProfile(captured, saved.params);
+    CHECK(ConfigStore::isSceneAtDefault(false, SceneSlot::Music, captured) &&
+          std::abs(captured.stretchCurve - 0.50f) < 1e-4f,
+          "Music scene stays at default (stretchCurve=0.50) even when devProtoEnabled=true & devGamma=0.15");
+
+    // 2. Round-trip save & reload preserves all 10 canonical keys cleanly!
+    const bool okSave = ConfigStore::saveToPath(iniPath, saved, false);
+    AppConfig loaded{};
+    const bool okLoad = ConfigStore::loadFromPath(iniPath, loaded, false);
+    CHECK(okSave && okLoad &&
+          loaded.developerModeEnabled &&
+          loaded.params.devProtoEnabled &&
+          loaded.params.devUseDirect14 &&
+          loaded.params.devRoomTailMode == 0 &&
+          loaded.params.devAngleEqLoud == 2 &&
+          loaded.params.devAngleEqBright == 0 &&
+          !loaded.params.devObrBright &&
+          std::abs(loaded.params.devDirLiftDb - 0.8f) < 0.01f &&
+          std::abs(loaded.params.devGamma - 0.15f) < 0.01f &&
+          !loaded.params.devSoftGs &&
+          !loaded.params.devAutoEqLoud,
+          "ConfigStore 10-key round-trip persisted devProto=%d direct14=%d tail=%d eqL=%d eqB=%d lift=%.1f gamma=%.2f softGs=%d autoEq=%d",
+          loaded.params.devProtoEnabled ? 1 : 0, loaded.params.devUseDirect14 ? 1 : 0,
+          loaded.params.devRoomTailMode, loaded.params.devAngleEqLoud, loaded.params.devAngleEqBright,
+          loaded.params.devDirLiftDb, loaded.params.devGamma,
+          loaded.params.devSoftGs ? 1 : 0, loaded.params.devAutoEqLoud ? 1 : 0);
+
+    // 3. Lossless fallback migration from legacy 2-flag INI (devDisableDirLift=1 -> OBR + 0 dB + SoftGS + 0 deg)!
+    {
+        std::ofstream lf(std::filesystem::path(legacyPath), std::ios::trunc);
+        lf << "dspTuningVersion=17\n"
+           << "developerMode=1\n"
+           << "devDisableDirLift=1\n"
+           << "devDirLiftEqLoud=0\n";
+    }
+    AppConfig mig{};
+    const bool okMig = ConfigStore::loadFromPath(legacyPath, mig, false);
+    CHECK(okMig && mig.developerModeEnabled &&
+          mig.params.devProtoEnabled &&
+          !mig.params.devUseDirect14 &&
+          mig.params.devRoomTailMode == 2 &&
+          mig.params.devAngleEqLoud == 0 &&
+          mig.params.devAngleEqBright == 0 &&
+          mig.params.devObrBright &&
+          std::abs(mig.params.devHeightAmount) < 1e-4f &&
+          std::abs(mig.params.devDirLiftDb) < 0.01f &&
+          std::abs(mig.params.devGamma - 0.50f) < 0.01f &&
+          mig.params.devSoftGs &&
+          !mig.params.devAutoEqLoud,
+          "Legacy 2-flag INI migrates cleanly to devProto=1 direct14=0 height=0 lift=0.0 softGs=1 autoEq=0");
+
+    // 4. Smoke-test isolation keeps factory defaults (dev OFF, proto OFF, 0 deg, 0 dB, gamma=0.50, SoftGS ON, AngleEq 0/0)!
+    ConfigStore::setSmokeTestMode(true);
+    AppConfig smokeCfg{};
+    ConfigStore::load(smokeCfg, false);
+    ConfigStore::setSmokeTestMode(false);
+    CHECK(!smokeCfg.developerModeEnabled &&
+          !smokeCfg.params.devProtoEnabled &&
+          smokeCfg.params.devUseDirect14 &&
+          smokeCfg.params.devRoomTailMode == 2 &&
+          smokeCfg.params.devAngleEqLoud == 0 &&
+          smokeCfg.params.devAngleEqBright == 0 &&
+          smokeCfg.params.devObrBright &&
+          std::abs(smokeCfg.params.heightAmount) < 1e-4f &&
+          std::abs(smokeCfg.params.devHeightAmount) < 1e-4f &&
+          std::abs(smokeCfg.params.devDirLiftDb) < 0.01f &&
+          std::abs(smokeCfg.params.devGamma - 0.50f) < 0.01f &&
+          smokeCfg.params.devSoftGs &&
+          smokeCfg.params.devAutoEqLoud &&
+          smokeCfg.devBaseSlot.isExactFactoryBaseline() &&
+          smokeCfg.devBaseSlot.softGs &&
+          std::abs(smokeCfg.devBaseSlot.dirLiftDb) < 1e-4f &&
+          std::abs(smokeCfg.devBaseSlot.heightAmount) < 1e-4f,
+          "Smoke-test isolation keeps developerMode=0 devProto=0 and pure first-principles factory defaults");
+
+    // 5. Independent Dual-Slot Tunable Baseline (OBR + AngleEq) + Prototype persistence & exact factory reset parity!
+    {
+        AppConfig dual{};
+        ConfigStore::initDefaultScenes(dual);
+        ConfigStore::applySceneProfile(dual.params, dual.blueScenes[static_cast<size_t>(SceneSlot::Music)]);
+        dual.developerModeEnabled       = true;
+        dual.devActiveIsProto           = false; // Staying on A-slot (Baseline OBR)!
+        dual.devBaseSlot.obrBright      = false;
+        dual.devBaseSlot.angleEqLoud    = 2;
+        dual.devBaseSlot.angleEqBright  = 1;
+        dual.devBaseSlot.heightAmount   = 0.25f;
+        dual.devBaseSlot.dirLiftDb      = 1.2f;
+        dual.devBaseSlot.gamma          = 0.35f;
+        dual.devBaseSlot.softGs         = false;
+        dual.devProtoSlot.useDirect14   = true;
+        dual.devProtoSlot.angleEqLoud   = 1;
+        dual.devProtoSlot.angleEqBright = 0;
+        dual.devProtoSlot.dirLiftDb     = 0.0f;
+        dual.devProtoSlot.obrBright     = true;
+        ConfigStore::syncActiveDevSlotToParams(dual);
+        CHECK(dual.params.devProtoEnabled && !dual.params.devUseDirect14 &&
+              !dual.params.devObrBright &&
+              dual.params.devAngleEqLoud == 2 && dual.params.devAngleEqBright == 1 &&
+              std::abs(dual.params.devHeightAmount - 0.25f) < 1e-4f &&
+              std::abs(dual.params.devDirLiftDb - 1.2f) < 0.01f &&
+              std::abs(dual.params.devGamma - 0.35f) < 0.01f && !dual.params.devSoftGs,
+              "Tuned A-slot Baseline OBR engages DSP override (incl. angleEqLoud/Bright) with useDirect14=0");
+
+        const bool okSave2 = ConfigStore::saveToPath(iniPath, dual, false);
+        AppConfig dualLoaded{};
+        const bool okLoad2 = ConfigStore::loadFromPath(iniPath, dualLoaded, false);
+        CHECK(okSave2 && okLoad2 && !dualLoaded.devActiveIsProto &&
+              !dualLoaded.devBaseSlot.obrBright &&
+              dualLoaded.devBaseSlot.angleEqLoud == 2 && dualLoaded.devBaseSlot.angleEqBright == 1 &&
+              std::abs(dualLoaded.devBaseSlot.heightAmount - 0.25f) < 1e-4f &&
+              std::abs(dualLoaded.devBaseSlot.dirLiftDb - 1.2f) < 0.01f &&
+              std::abs(dualLoaded.devBaseSlot.gamma - 0.35f) < 0.01f && !dualLoaded.devBaseSlot.softGs &&
+              dualLoaded.devProtoSlot.useDirect14 && dualLoaded.devProtoSlot.obrBright &&
+              dualLoaded.devProtoSlot.angleEqLoud == 1 && dualLoaded.devProtoSlot.angleEqBright == 0 &&
+              std::abs(dualLoaded.devProtoSlot.dirLiftDb) < 0.01f &&
+              dualLoaded.params.devProtoEnabled && !dualLoaded.params.devUseDirect14 &&
+              dualLoaded.params.devAngleEqLoud == 2 && dualLoaded.params.devAngleEqBright == 1,
+              "Dual-slot INI round-trip preserves tuned Baseline OBR (incl. angleEq) and Prototype independently");
+
+        // Single-knob A-slot angleEq gating: ONLY enabling angleEqLoud or angleEqBright MUST engage devProtoEnabled!
+        dualLoaded.devBaseSlot = DevLabSlotConfig::factoryBaseline();
+        dualLoaded.devBaseSlot.angleEqLoud = 1;
+        ConfigStore::syncActiveDevSlotToParams(dualLoaded);
+        const bool eqLGateOk = !dualLoaded.devBaseSlot.isExactFactoryBaseline() &&
+                               dualLoaded.params.devProtoEnabled && !dualLoaded.params.devUseDirect14 &&
+                               dualLoaded.params.devAngleEqLoud == 1 && dualLoaded.params.devAngleEqBright == 0;
+        dualLoaded.devBaseSlot = DevLabSlotConfig::factoryBaseline();
+        dualLoaded.devBaseSlot.angleEqBright = 1;
+        ConfigStore::syncActiveDevSlotToParams(dualLoaded);
+        const bool eqBGateOk = !dualLoaded.devBaseSlot.isExactFactoryBaseline() &&
+                               dualLoaded.params.devProtoEnabled && !dualLoaded.params.devUseDirect14 &&
+                               dualLoaded.params.devAngleEqLoud == 0 && dualLoaded.params.devAngleEqBright == 1;
+        CHECK(eqLGateOk && eqBGateOk,
+              "Enabling ONLY angleEqLoud or ONLY angleEqBright on A-slot OBR flips devProtoEnabled=true cleanly");
+
+        // Resetting A-slot back to factory restores exact devProtoEnabled=false (0.000e+00 production parity!)
+        dualLoaded.devBaseSlot = DevLabSlotConfig::factoryBaseline();
+        ConfigStore::syncActiveDevSlotToParams(dualLoaded);
+        CHECK(!dualLoaded.devActiveIsProto && !dualLoaded.params.devProtoEnabled &&
+              dualLoaded.devBaseSlot.isExactFactoryBaseline(),
+              "Resetting A-slot Baseline OBR restores exact factory devProtoEnabled=false parity");
+    }
+
+    // 6. v17 -> v18 migration: untouched heights (incl. Movie 0.25) & legacy v17 devBaseSlot migrate cleanly,
+    //    customized values survive, and post-v18 explicit legacy tweaks stay idempotent across reloads!
+    {
+        const std::wstring v17Path = (tmpDir / L"spatialstage_v17_mig_test.ini").wstring();
+        {
+            std::ofstream vf(std::filesystem::path(v17Path), std::ios::trunc);
+            vf << "dspTuningVersion=17\n"
+               << "cinemaRefMigrated=1\n"
+               << "developerMode=0\n"
+               << "b0_heightAmount=0.20\n"
+               << "b1_heightAmount=0.25\n"
+               << "g1_heightAmount=0.25\n"
+               << "b2_heightAmount=0.20\n"
+               << "b3_heightAmount=0.60\n"
+               << "devProtoEnabled=0\n"
+               << "devUseDirect14=1\n"
+               << "devHeightAmount=0.20\n"
+               << "devBaseObrBright=1\n"
+               << "devBaseHeightAmount=0.20\n"
+               << "devBaseDirLiftDb=2.0\n"
+               << "devBaseGamma=0.50\n"
+               << "devBaseSoftGs=0\n"
+               << "autoRouteApps=spotify.exe;foobar2000.exe\n";
+        }
+        AppConfig v18{};
+        const bool ok18 = ConfigStore::loadFromPath(v17Path, v18, /*persistMigration=*/true);
+        CHECK(ok18 &&
+              std::abs(v18.blueScenes[0].heightAmount) < 1e-4f &&
+              std::abs(v18.blueScenes[1].heightAmount) < 1e-4f &&
+              std::abs(v18.greenScenes[1].heightAmount) < 1e-4f &&
+              std::abs(v18.blueScenes[2].heightAmount) < 1e-4f &&
+              std::abs(v18.blueScenes[3].heightAmount - 0.60f) < 1e-4f &&
+              v18.devBaseSlot.isExactFactoryBaseline() &&
+              !v18.params.devProtoEnabled &&
+              std::abs(v18.devProtoSlot.heightAmount) < 1e-4f &&
+              v18.autoRouteApps.size() == 2,
+              "v17->v18 migration upgrades untouched heights (0.20/Movie 0.25) & legacy devBaseSlot, preserves custom h=0.60 & apps");
+
+        // Idempotency: an explicit v18 user dialing back legacy +2.0 dB / 2.4 deg / SoftGS OFF MUST survive reload!
+        v18.devBaseSlot.dirLiftDb = 2.0f;
+        v18.devBaseSlot.heightAmount = 0.20f;
+        v18.devBaseSlot.softGs = false;
+        v18.blueScenes[0].heightAmount = 0.20f;
+        ConfigStore::saveToPath(v17Path, v18, false);
+        AppConfig v18Reload{};
+        const bool okIdemp = ConfigStore::loadFromPath(v17Path, v18Reload, false);
+        CHECK(okIdemp &&
+              std::abs(v18Reload.blueScenes[0].heightAmount - 0.20f) < 1e-4f &&
+              std::abs(v18Reload.devBaseSlot.dirLiftDb - 2.0f) < 0.01f &&
+              std::abs(v18Reload.devBaseSlot.heightAmount - 0.20f) < 1e-4f &&
+              !v18Reload.devBaseSlot.softGs &&
+              v18Reload.params.devProtoEnabled,
+              "v18 migration is idempotent: explicit v18 user dialing back +2 dB / 2.4 deg / SoftGS=OFF survives reload");
+        std::filesystem::remove(v17Path, ec);
+    }
+
+    std::filesystem::remove(iniPath, ec);
+    std::filesystem::remove(legacyPath, ec);
+}
 #endif
 
 int main() {
@@ -2434,6 +2663,7 @@ int main() {
     testStep1ConfigMigrationSaveOrderRegression();
     testStep2MultiSampleRateBridgeAndConfig();
     testSceneOsdCoordinatorAndWorkerZeroWakeup();
+    testDeveloperModeConfigPersistenceAndIsolation();
 #endif
 
     std::printf("\n============================================\n");

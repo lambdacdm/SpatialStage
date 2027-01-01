@@ -16,9 +16,824 @@ namespace spatial {
 
 using namespace ui;
 
+namespace {
+
+void formatDevProtoStatus(const SpatialParams& p, const DevProtoEligibility& elig,
+                          bool activeIsProto, bool baseModified,
+                          char* shortBuf, size_t shortSz,
+                          char* tipBuf, size_t tipSz,
+                          ImU32& outDotCol, ImVec4& outTxtCol,
+                          bool compact = false) noexcept {
+    outDotCol = kColTextMuted;
+    outTxtCol = ImVec4(0.62f, 0.69f, 0.80f, 1.0f);
+    auto appendAngleCalTag = [](const SpatialParams& sp, char* buf, size_t sz) noexcept {
+        const size_t cur = std::strlen(buf);
+        if (cur >= sz - 1) return;
+        const char* loudTag = (sp.devAngleEqLoud == 2) ? " · 等响全平" : (sp.devAngleEqLoud == 1 ? " · 等响50%" : "");
+        const char* brTag   = (sp.devAngleEqBright == 1) ? " · 等亮50%" : "";
+        if (loudTag[0] || brTag[0]) {
+            std::snprintf(buf + cur, sz - cur, "%s%s", loudTag, brTag);
+        }
+    };
+    switch (elig.reason) {
+        case DevProtoReason::ActiveDirect14:
+        case DevProtoReason::ActiveUpmixOnly:
+            if (!activeIsProto && !baseModified) {
+                outDotCol = kColCyan;
+                outTxtCol = ImVec4(0.38f, 0.88f, 1.0f, 1.0f);
+                std::snprintf(shortBuf, shortSz, compact ? "生效 · 现版原厂" : "生效 · 现版基线 (OBR 原厂)");
+                std::snprintf(tipBuf, tipSz,
+                              "当前生效：现版基线（OBR 3OA 逐比特生产版：提亮开 · 仰角 0.0° · 0.0 dB · γ=0.50 · 丝滑门限）\n全局按 Win+Alt+N（或窗口内按 F9）切换对比；下方参数可直接独立调节");
+            } else if (!activeIsProto && baseModified) {
+                outDotCol = kColAmber;
+                outTxtCol = ImVec4(0.98f, 0.82f, 0.42f, 1.0f);
+                if (compact) {
+                    std::snprintf(shortBuf, shortSz, "基线已调 · +%.1fdB", p.devDirLiftDb);
+                } else {
+                    std::snprintf(shortBuf, shortSz, "基线已调 · %s · %.1f° · +%.1fdB",
+                                  p.devObrBright ? "OBR亮" : "平直",
+                                  p.devHeightAmount * 12.0f, p.devDirLiftDb);
+                    appendAngleCalTag(p, shortBuf, shortSz);
+                }
+                std::snprintf(tipBuf, tipSz,
+                              "当前生效：现版基线 OBR 3OA（已自定义参数）\n%s · 后置仰角 %.1f° · 外围增益 +%.1f dB · γ=%.2f · %s%s%s%s\n点击「重置默认」可恢复逐比特生产版",
+                              p.devObrBright ? "OBR v2 提亮开" : "OBR v2 提亮关 (纯平直)",
+                              p.devHeightAmount * 12.0f, p.devDirLiftDb, p.devGamma,
+                              p.devSoftGs ? "丝滑门限" : "原版门限",
+                              (p.devAngleEqLoud == 2) ? " · 等响全平" : (p.devAngleEqLoud == 1 ? " · 等响50%" : ""),
+                              (p.devAngleEqBright == 1) ? " · 等亮50%" : "",
+                              p.devAutoEqLoud ? " · 物理等响" : "");
+            } else if (elig.direct14Active) {
+                outDotCol = kColGreen;
+                outTxtCol = ImVec4(0.32f, 0.90f, 0.66f, 1.0f);
+                const char* tailTag = (p.roomProfile == RoomProfile::Direct || p.devRoomTailMode == 0)
+                    ? "纯干"
+                    : (p.devRoomTailMode == 1 ? "吸声室" : (p.devObrBright ? "亮墙" : "自然尾"));
+                if (compact) {
+                    std::snprintf(shortBuf, shortSz, "生效 · 14ch %s", tailTag);
+                } else {
+                    std::snprintf(shortBuf, shortSz, "生效 · 14ch %s · %s", tailTag, p.devObrBright ? "OBR亮" : "平直");
+                    appendAngleCalTag(p, shortBuf, shortSz);
+                }
+                std::snprintf(tipBuf, tipSz,
+                              "当前生效：14ch 官方 SADIE-II D1 KU100 高清直达（3D 球面 + ITD 解耦）+ %s · %s\n外围增益 +%.1f dB · 展开曲线 γ=%.2f · %s%s%s%s",
+                              (p.roomProfile == RoomProfile::Direct || p.devRoomTailMode == 0) ? "纯干直达"
+                                  : (p.devRoomTailMode == 1 ? "物理吸声室尾音 (Miki 50mm + ISO 9613-1)"
+                                                            : (p.devObrBright ? "原版 OBR 亮墙尾音" : "原版自然房间尾音")),
+                              p.devObrBright ? "OBR v2 干湿同步提亮开" : "OBR v2 干湿提亮全关 (平直)",
+                              p.devDirLiftDb, p.devGamma,
+                              p.devSoftGs ? "丝滑门限" : "原版门限",
+                              (p.devAngleEqLoud == 2) ? " · 等响全平" : (p.devAngleEqLoud == 1 ? " · 等响50%" : ""),
+                              (p.devAngleEqBright == 1) ? " · 等亮50%" : "",
+                              p.devAutoEqLoud ? " · 物理等响" : "");
+            } else {
+                outDotCol = kColAmber;
+                outTxtCol = ImVec4(0.98f, 0.82f, 0.42f, 1.0f);
+                if (compact) {
+                    std::snprintf(shortBuf, shortSz, "原型OBR · +%.1fdB", p.devDirLiftDb);
+                } else {
+                    std::snprintf(shortBuf, shortSz, "原型OBR · %s · %.1f° · +%.1fdB",
+                                  p.devObrBright ? "OBR亮" : "平直",
+                                  p.devHeightAmount * 12.0f, p.devDirLiftDb);
+                    appendAngleCalTag(p, shortBuf, shortSz);
+                }
+                if (elig.direct14SkipReason && elig.direct14SkipReason[0] != '\0') {
+                    std::snprintf(tipBuf, tipSz,
+                                  "当前生效：OBR 3OA + 实验参数（%s · 仰角 %.1f° · +%.1f dB · γ=%.2f · %s%s%s）\n%s",
+                                  p.devObrBright ? "提亮开" : "平直",
+                                  p.devHeightAmount * 12.0f,
+                                  p.devDirLiftDb, p.devGamma, p.devSoftGs ? "丝滑门限" : "原版门限",
+                                  (p.devAngleEqLoud == 2) ? " · 等响全平" : (p.devAngleEqLoud == 1 ? " · 等响50%" : ""),
+                                  (p.devAngleEqBright == 1) ? " · 等亮50%" : "",
+                                  elig.direct14SkipReason);
+                } else {
+                    std::snprintf(tipBuf, tipSz,
+                                  "当前生效：实验原型 OBR 3OA（%s · 仰角 %.1f° · +%.1f dB · γ=%.2f · %s%s%s）",
+                                  p.devObrBright ? "提亮开" : "平直",
+                                  p.devHeightAmount * 12.0f,
+                                  p.devDirLiftDb, p.devGamma, p.devSoftGs ? "丝滑门限" : "原版门限",
+                                  (p.devAngleEqLoud == 2) ? " · 等响全平" : (p.devAngleEqLoud == 1 ? " · 等响50%" : ""),
+                                  (p.devAngleEqBright == 1) ? " · 等亮50%" : "");
+                }
+            }
+            break;
+        case DevProtoReason::InactiveNoSink:
+            std::snprintf(shortBuf, shortSz, "未装虚拟声卡");
+            std::snprintf(tipBuf, tipSz, "需先安装虚拟声卡并开启环绕声后才生效");
+            break;
+        case DevProtoReason::InactiveOff:
+            std::snprintf(shortBuf, shortSz, "环绕已关闭");
+            std::snprintf(tipBuf, tipSz, "当前处于原声直通，实验原型暂未生效");
+            break;
+        case DevProtoReason::InactiveHt:
+            std::snprintf(shortBuf, shortSz, "家庭影院不生效");
+            std::snprintf(tipBuf, tipSz, "物理 5.1/7.1 家庭影院模式跳过耳机双耳渲染与上混实验");
+            break;
+        case DevProtoReason::InactiveNative:
+            std::snprintf(shortBuf, shortSz, "原生多声道不生效");
+            std::snprintf(tipBuf, tipSz, "原生 5.1/7.1 直通跳过立体声上混与 14ch 实验原型");
+            break;
+        case DevProtoReason::InactiveWorkshop:
+            std::snprintf(shortBuf, shortSz, "创意工坊不生效");
+            std::snprintf(tipBuf, tipSz, "创意工坊使用独立脚本管线，不套用实验台参数");
+            break;
+        case DevProtoReason::InactiveEngine:
+            std::snprintf(shortBuf, shortSz, "当前引擎不生效");
+            std::snprintf(tipBuf, tipSz, "仅「虚拟全景声 / 虚拟 7.1」模式支持实验台参数");
+            break;
+        case DevProtoReason::InactiveDiscrete:
+        default:
+            std::snprintf(shortBuf, shortSz, "离散耳模不生效");
+            std::snprintf(tipBuf, tipSz, "当前离散 7.1 耳模直通路径不使用默认 KU100 实验原型");
+            break;
+    }
+}
+
+}  // namespace
+
 // =============================================================================
-// LEFT SCENE SIDEBAR (5 COMPLETELY PEER ITEMS: 音乐 / 电影 / 游戏 / 自定义 / 创意工坊)
+// LEFT SCENE SIDEBAR (5 COMPLETELY PEER ITEMS + COMPACT DEVELOPER A/B CARD)
 // =============================================================================
+void SpatialStageApp::renderDeveloperSidebarCard(float width, float availH, bool tightCard) {
+    const float cardW = std::max(dp(120.0f), width - dp(17.0f));
+    const float cardPadX = dp(8.0f);
+    const float cardPadY = dp(tightCard ? 7.0f : 9.0f);
+    const float cardH = std::max(dp(100.0f), availH);
+
+    ImGui::SetCursorPosX(dp(8.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(cardPadX, cardPadY));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(dp(4.0f), dp(tightCard ? 3.0f : 5.0f)));
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(16.0f / 255.0f, 22.0f / 255.0f, 36.0f / 255.0f, 0.92f));
+    const bool devProto = config_.devActiveIsProto;
+    const bool baseModified = !config_.devBaseSlot.isExactFactoryBaseline();
+    ImGui::PushStyleColor(ImGuiCol_Border, devProto
+        ? ImVec4(52.0f / 255.0f, 211.0f / 255.0f, 153.0f / 255.0f, 0.50f)
+        : (baseModified ? ImVec4(250.0f / 255.0f, 196.0f / 255.0f, 72.0f / 255.0f, 0.48f)
+                        : ImVec4(38.0f / 255.0f, 216.0f / 255.0f, 246.0f / 255.0f, 0.36f)));
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 1.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, dp(10.0f));
+
+    ImGui::BeginChild("##dev_sidebar_card", ImVec2(cardW, cardH), ImGuiChildFlags_Borders,
+                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    {
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const float innerW = ImGui::GetContentRegionAvail().x;
+        const float baseX = ImGui::GetCursorPosX();
+
+        // 1. Pinned Header: ● 开发者模式  [F9]
+        {
+            const float hdrY = ImGui::GetCursorPosY();
+            ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, typo::kCaption);
+            const float hdrH = ImGui::GetTextLineHeight();
+            const ImVec2 scr = ImGui::GetCursorScreenPos();
+            dl->AddCircleFilled(ImVec2(scr.x + dp(4.0f), scr.y + hdrH * 0.5f), dp(3.5f),
+                                devProto ? kColGreen : kColCyan, 12);
+            ImGui::SetCursorPos(ImVec2(baseX + dp(11.0f), hdrY));
+            ImGui::TextColored(ImVec4(0.95f, 0.97f, 1.0f, 1.0f), "开发者模式");
+            ImGui::PopFont();
+
+            ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, typo::kAxisTick);
+            const char* f9Lbl = "W+A+N";
+            const ImVec2 f9Ts = ImGui::CalcTextSize(f9Lbl);
+            const float tagW = f9Ts.x + dp(8.0f);
+            const float tagH = f9Ts.y + dp(2.0f);
+            const ImVec2 tagP0(scr.x + innerW - tagW, scr.y + (hdrH - tagH) * 0.5f);
+            dl->AddRectFilled(tagP0, ImVec2(tagP0.x + tagW, tagP0.y + tagH), IM_COL32(255, 255, 255, 20), dp(4.0f));
+            dl->AddText(ImVec2(tagP0.x + dp(4.0f), tagP0.y + dp(1.0f)), kColTextSecondary, f9Lbl);
+            ImGui::SetCursorPos(ImVec2(baseX + innerW - tagW, hdrY));
+            ImGui::InvisibleButton("##dev_f9_tip", ImVec2(tagW, hdrH));
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+                DolbyTooltip("全局任意窗口按 Win+Alt+N（或窗口聚焦按 F9）弹窗切换 新版原型 / 旧版基线\n按 Ctrl+Shift+D 展开/收起开发者模式", dpiScale_);
+            }
+            ImGui::PopFont();
+            ImGui::SetCursorPos(ImVec2(baseX, hdrY + hdrH + dp(tightCard ? 3.0f : 5.0f)));
+        }
+
+        const DevProtoEligibility elig = computeDevProtoUiEligibility();
+
+        // 2. Scrollable inner items container: quick A/B + floating Lab launcher
+        const float footerH = dp(tightCard ? 19.0f : 22.0f);
+        const float itemsAvailH = std::max(dp(44.0f), ImGui::GetContentRegionAvail().y - footerH - dp(3.0f));
+        ImGui::BeginChild("##dev_items", ImVec2(innerW, itemsAvailH), ImGuiChildFlags_None);
+        {
+            const float iw = ImGui::GetContentRegionAvail().x;
+            const float ix = ImGui::GetCursorPosX();
+            const float btnH = dp(tightCard ? 25.0f : 28.0f);
+            ImDrawList* idl = ImGui::GetWindowDrawList();
+            ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, typo::kCaptionTight);
+
+            auto drawDevOptionBtn = [&](const char* lbl, const char* idSuf, bool selected, ImU32 accent) -> bool {
+                ImGui::SetCursorPosX(ix);
+                const ImVec2 btnScr = ImGui::GetCursorScreenPos();
+                char fullId[64];
+                std::snprintf(fullId, sizeof(fullId), "   %s%s", lbl, idSuf);
+                const bool hit = DolbyOutlineButton(fullId, ImVec2(iw, btnH), dpiScale_, selected, accent);
+                const ImVec2 dotC(btnScr.x + dp(13.0f), btnScr.y + btnH * 0.5f);
+                if (selected) {
+                    idl->AddCircleFilled(dotC, dp(3.5f), accent, 12);
+                } else {
+                    idl->AddCircle(dotC, dp(3.3f), kColTextMuted, 12, 1.2f);
+                }
+                return hit;
+            };
+
+            if (drawDevOptionBtn(baseModified ? "现版基线 · OBR*" : "现版基线 · OBR", "##dev_base",
+                                 !devProto, baseModified ? kColAmber : kColCyan)) {
+                setDevProtoEnabled(false, false);
+            }
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+                DolbyTooltip(baseModified
+                                 ? "现版基线 OBR 3OA（已自定义参数，打开实验台可随时调参或恢复原厂）"
+                                 : "现版基线 OBR 3OA（当前为逐比特生产版，打开实验台可自由调节其参数）",
+                             dpiScale_);
+            }
+
+            if (drawDevOptionBtn(config_.devProtoSlot.useDirect14 ? "实验原型 · 14ch" : "实验原型 · OBR",
+                                 "##dev_proto", devProto, kColGreen)) {
+                setDevProtoEnabled(true, false);
+            }
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+                DolbyTooltip("实验原型独立参数槽（默认 14ch 官方 SADIE-II D1 KU100 + 物理尾音 + OBR v2 提亮，也可切 OBR 3OA 做双配置对比）", dpiScale_);
+            }
+            ImGui::PopFont();
+
+            ImGui::Dummy(ImVec2(0, dp(tightCard ? 2.0f : 4.0f)));
+            ImGui::PushFont(fonts_.regular, typo::kCaptionTight);
+            ImGui::SetCursorPosX(ix);
+            const char* labBtnLbl = devLabWindowOpen_ ? "收起实验台##dev_lab_tog" : "实验台参数...##dev_lab_tog";
+            if (DolbyOutlineButton(labBtnLbl, ImVec2(iw, dp(tightCard ? 24.0f : 27.0f)), dpiScale_,
+                                   devLabWindowOpen_, devProto ? kColGreen : kColCyan)) {
+                devLabWindowOpen_ = !devLabWindowOpen_;
+                if (devLabWindowOpen_) {
+                    engine_.prepareDevPrototype();
+                } else {
+                    devLabWindowFocused_ = false;
+                }
+            }
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+                DolbyTooltip("打开可拖动浮窗：调节直达渲染器、房间尾音、角度等响/等亮、外围增益与展开曲线 γ", dpiScale_);
+            }
+            ImGui::PopFont();
+        }
+        ImGui::EndChild();
+
+        // 3. Pinned bottom honest active/inactive status strip
+        ImDrawList* cdl = ImGui::GetWindowDrawList();
+        const ImVec2 sepP = ImGui::GetCursorScreenPos();
+        cdl->AddLine(ImVec2(sepP.x, sepP.y), ImVec2(sepP.x + innerW, sepP.y), kColHairline, 1.0f);
+        ImGui::Dummy(ImVec2(0, dp(2.0f)));
+
+        char shortSt[64];
+        char fullTip[256];
+        ImU32 dotCol = kColTextMuted;
+        ImVec4 txtCol(0.62f, 0.69f, 0.80f, 1.0f);
+        formatDevProtoStatus(config_.params, elig, devProto, baseModified,
+                             shortSt, sizeof(shortSt), fullTip, sizeof(fullTip),
+                             dotCol, txtCol, /*compact=*/true);
+
+        ImGui::PushFont(fonts_.regular, typo::kAxisTick);
+        const float stY = ImGui::GetCursorPosY();
+        const float stH = ImGui::GetTextLineHeight();
+        const ImVec2 stScr = ImGui::GetCursorScreenPos();
+        cdl->AddCircleFilled(ImVec2(stScr.x + dp(4.0f), stScr.y + stH * 0.5f), dp(3.0f), dotCol, 10);
+        const std::string dispSt = TruncateUtf8ToWidth(shortSt, std::max(dp(40.0f), innerW - dp(12.0f)));
+        ImGui::SetCursorPos(ImVec2(baseX + dp(11.0f), stY));
+        ImGui::TextColored(txtCol, "%s", dispSt.c_str());
+        ImGui::SetCursorPos(ImVec2(baseX, stY));
+        ImGui::InvisibleButton("##dev_st_tip", ImVec2(innerW, stH));
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+            DolbyTooltip(fullTip, dpiScale_);
+        }
+        ImGui::PopFont();
+    }
+    ImGui::EndChild();
+    ImGui::PopStyleVar(4);
+    ImGui::PopStyleColor(2);
+}
+
+// =============================================================================
+// FLOATING DEVELOPER PROTOTYPE LAB WINDOW (RENDERED AFTER ##SpatialStageRoot!)
+// =============================================================================
+void SpatialStageApp::renderDeveloperLabWindow(float rootW, float rootH) {
+    if (!config_.developerModeEnabled || !devLabWindowOpen_ ||
+        earUi_.wizardOpen || earUi_.openWizardRequested) {
+        devLabWindowFocused_ = false;
+        return;
+    }
+
+    auto& p = config_.params;
+    const bool devProto = config_.devActiveIsProto;
+    const bool baseModified = !config_.devBaseSlot.isExactFactoryBaseline();
+    DevLabSlotConfig& slot = devProto ? config_.devProtoSlot : config_.devBaseSlot;
+    const DevProtoEligibility elig = computeDevProtoUiEligibility();
+    const ImU32 activeAccent = devProto ? kColGreen : (baseModified ? kColAmber : kColCyan);
+
+    const float labW = dp(348.0f);
+    const float desiredH = dp(630.0f);
+    const float labH = std::min(desiredH, std::max(dp(340.0f), rootH - dp(56.0f)));
+
+    if (!devLabPosInited_) {
+        const float defX = std::max(12.0f, (rootW / dpiScale_) - 348.0f - 22.0f);
+        const float defY = std::min(118.0f, std::max(60.0f, (rootH / dpiScale_) - (labH / dpiScale_) - 12.0f));
+        devLabPosDp_ = ImVec2(defX, defY);
+        devLabPosInited_ = true;
+    }
+    const float minPosPx = dp(12.0f);
+    const float maxPosX = std::max(minPosPx, rootW - labW - dp(12.0f));
+    const float maxPosY = std::max(minPosPx, rootH - labH - dp(12.0f));
+    ImVec2 posPx(std::clamp(std::round(devLabPosDp_.x * dpiScale_), minPosPx, maxPosX),
+                 std::clamp(std::round(devLabPosDp_.y * dpiScale_), minPosPx, maxPosY));
+    devLabPosDp_ = ImVec2(posPx.x / dpiScale_, posPx.y / dpiScale_);
+
+    ImGui::SetNextWindowPos(posPx, ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(labW, labH), ImGuiCond_Always);
+
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, dp(12.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.25f);
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(13.0f / 255.0f, 18.0f / 255.0f, 30.0f / 255.0f, 0.97f));
+    ImGui::PushStyleColor(ImGuiCol_Border, devProto
+        ? ImVec4(52.0f / 255.0f, 211.0f / 255.0f, 153.0f / 255.0f, 0.56f)
+        : (baseModified ? ImVec4(250.0f / 255.0f, 196.0f / 255.0f, 72.0f / 255.0f, 0.52f)
+                        : ImVec4(38.0f / 255.0f, 216.0f / 255.0f, 246.0f / 255.0f, 0.45f)));
+
+    const ImGuiWindowFlags labFlags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+                                      ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoMove |
+                                      ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar |
+                                      ImGuiWindowFlags_NoScrollWithMouse;
+
+    bool winOpen = ImGui::Begin("##DeveloperLabWindow", nullptr, labFlags);
+    devLabWindowFocused_ = winOpen && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
+
+    if (winOpen) {
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const ImVec2 winP0 = ImGui::GetWindowPos();
+        const float padX = dp(14.0f);
+        const float innerW = labW - padX * 2.0f;
+
+        // ---- 1. PINNED HEADER WITH CUSTOM DRAG HANDLE ----
+        const float hdrH = dp(42.0f);
+        dl->AddRectFilled(winP0, ImVec2(winP0.x + labW, winP0.y + hdrH),
+                          IM_COL32(20, 27, 44, 240), dp(12.0f), ImDrawFlags_RoundCornersTop);
+        dl->AddLine(ImVec2(winP0.x, winP0.y + hdrH), ImVec2(winP0.x + labW, winP0.y + hdrH), kColHairlineMid, 1.0f);
+
+        const float closeSz = dp(26.0f);
+        const float dragW = labW - closeSz - dp(18.0f);
+        ImGui::SetCursorPos(ImVec2(0.0f, 0.0f));
+        ImGui::InvisibleButton("##dev_lab_drag", ImVec2(dragW, hdrH));
+        if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 0.0f)) {
+            const ImVec2 delta = ImGui::GetIO().MouseDelta;
+            devLabPosDp_.x += delta.x / dpiScale_;
+            devLabPosDp_.y += delta.y / dpiScale_;
+        }
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
+        }
+
+        const float hdrCy = winP0.y + hdrH * 0.5f;
+        dl->AddCircleFilled(ImVec2(winP0.x + padX + dp(4.0f), hdrCy), dp(4.0f),
+                            activeAccent, 14);
+        ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, typo::kControlStrong);
+        const char* titleTxt = "开发者实验台";
+        const ImVec2 titleTs = ImGui::CalcTextSize(titleTxt);
+        dl->AddText(ImVec2(winP0.x + padX + dp(14.0f), hdrCy - titleTs.y * 0.5f), kColTextPrimary, titleTxt);
+        ImGui::PopFont();
+
+        ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, typo::kAxisTick);
+        const char* f9Txt = "Win+Alt+N";
+        const ImVec2 f9Ts = ImGui::CalcTextSize(f9Txt);
+        const float f9W = f9Ts.x + dp(10.0f);
+        const float f9H = f9Ts.y + dp(4.0f);
+        const ImVec2 f9P0(winP0.x + labW - closeSz - dp(18.0f) - f9W, hdrCy - f9H * 0.5f);
+        dl->AddRectFilled(f9P0, ImVec2(f9P0.x + f9W, f9P0.y + f9H), IM_COL32(255, 255, 255, 18), dp(4.5f));
+        dl->AddText(ImVec2(f9P0.x + dp(5.0f), f9P0.y + dp(2.0f)), kColTextSecondary, f9Txt);
+        ImGui::PopFont();
+
+        ImGui::SetCursorPos(ImVec2(labW - closeSz - dp(10.0f), (hdrH - closeSz) * 0.5f));
+        if (DolbyIconButton("##dev_lab_close", VectorIcon::CloseX, ImVec2(closeSz, closeSz), dpiScale_)) {
+            devLabWindowOpen_ = false;
+            devLabWindowFocused_ = false;
+        }
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+            DolbyTooltip("收起实验台（保持当前对比状态）", dpiScale_);
+        }
+
+        // ---- 2. PINNED MASTER A/B BAR ----
+        const float abTopY = hdrH + dp(10.0f);
+        const float abBtnH = dp(32.0f);
+        const float abGap = dp(8.0f);
+        const float abBtnW = std::floor((innerW - abGap) * 0.5f);
+
+        auto drawAbBtn = [&](float x, const char* lbl, const char* idSuf, bool selected, ImU32 accent) -> bool {
+            ImGui::SetCursorPos(ImVec2(x, abTopY));
+            const ImVec2 scr = ImGui::GetCursorScreenPos();
+            char fullId[64];
+            std::snprintf(fullId, sizeof(fullId), "   %s%s", lbl, idSuf);
+            const bool hit = DolbyOutlineButton(fullId, ImVec2(abBtnW, abBtnH), dpiScale_, selected, accent);
+            const ImVec2 dotC(scr.x + dp(14.0f), scr.y + abBtnH * 0.5f);
+            if (selected) dl->AddCircleFilled(dotC, dp(3.8f), accent, 12);
+            else          dl->AddCircle(dotC, dp(3.5f), kColTextMuted, 12, 1.2f);
+            return hit;
+        };
+
+        ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, typo::kCaption);
+        if (drawAbBtn(padX, baseModified ? "现版基线 (OBR*)" : "现版基线 (OBR)", "##lab_base",
+                      !devProto, baseModified ? kColAmber : kColCyan)) {
+            setDevProtoEnabled(false, false);
+        }
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+            DolbyTooltip("A 槽 · 现版基线 (OBR 3OA)：所有适用参数（提亮、仰角、外围增益、γ、SoftGS）均可独立自由调节\n点「重置默认」可一键恢复逐比特原厂值 (Win+Alt+N / F9)", dpiScale_);
+        }
+        if (drawAbBtn(padX + abBtnW + abGap, "实验原型", "##lab_proto", devProto, kColGreen)) {
+            setDevProtoEnabled(true, false);
+        }
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+            DolbyTooltip("B 槽 · 实验原型：独立参数槽，与 A 槽即时无爆音 A/B 对比 (Win+Alt+N / F9)", dpiScale_);
+        }
+        ImGui::PopFont();
+
+        const float abRow2Y = abTopY + abBtnH + dp(7.0f);
+        const float abRow2H = dp(28.0f);
+        ImGui::PushFont(fonts_.regular, typo::kCaption);
+        const float eqTxtH = ImGui::GetTextLineHeight();
+        ImGui::SetCursorPos(ImVec2(padX, abRow2Y + (abRow2H - eqTxtH) * 0.5f));
+        ImGui::TextColored(ImVec4(0.78f, 0.85f, 0.95f, 1.0f), "等响对比");
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+            DolbyTooltip("开启：切到实验原型时自动对齐整体响度，避免响度差误导听感判断\n关闭：直接对比原始未补电平", dpiScale_);
+        }
+        const float eqLblW = ImGui::CalcTextSize("等响对比").x;
+        ImGui::SetCursorPos(ImVec2(padX + eqLblW + dp(10.0f), abRow2Y));
+        if (DolbyToggle("##lab_autoeq", &p.devAutoEqLoud, "", "", dpiScale_)) {
+            pushDevLabParams(false);
+        }
+
+        const float rstW = dp(76.0f);
+        const float rstH = dp(26.0f);
+        ImGui::SetCursorPos(ImVec2(padX + innerW - rstW, abRow2Y + (abRow2H - rstH) * 0.5f));
+        if (DolbyOutlineButton("重置默认##lab_rst", ImVec2(rstW, rstH), dpiScale_)) {
+            resetDevLabToDefaults();
+        }
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+            DolbyTooltip(devProto
+                             ? "恢复当前「实验原型」槽位至第一性原理默认参数（不影响现版基线槽位）"
+                             : "恢复当前「现版基线 (OBR)」槽位至逐比特生产版原厂参数（0.0 dB · 提亮开 · 仰角 0.0° · γ=0.50 · 丝滑门限）",
+                         dpiScale_);
+        }
+        ImGui::PopFont();
+
+        const float bodyTopY = abRow2Y + abRow2H + dp(8.0f);
+        dl->AddLine(ImVec2(winP0.x + padX, winP0.y + bodyTopY),
+                    ImVec2(winP0.x + labW - padX, winP0.y + bodyTopY), kColHairline, 1.0f);
+
+        // ---- 3. MIDDLE SCROLLABLE BODY (SECTIONS ①..④) ----
+        const float stBarH = dp(32.0f);
+        const float bodyH = std::max(dp(120.0f), labH - bodyTopY - stBarH - dp(2.0f));
+        ImGui::SetCursorPos(ImVec2(0.0f, bodyTopY + dp(2.0f)));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(padX, dp(8.0f)));
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(dp(6.0f), dp(5.0f)));
+        ImGui::BeginChild("##dev_lab_body", ImVec2(labW, bodyH), ImGuiChildFlags_AlwaysUseWindowPadding);
+        {
+            const float bw = ImGui::GetContentRegionAvail().x;
+            const float bx = ImGui::GetCursorPosX();
+            bool editedAcoustic = false;
+
+            auto drawSecHdr = [&](const char* numTxt, const char* secTitle) {
+                ImGui::SetCursorPosX(bx);
+                ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, typo::kCaption);
+                ImGui::TextColored(ImVec4(0.36f, 0.85f, 0.96f, 0.95f), "%s", numTxt);
+                ImGui::SameLine(0.0f, dp(6.0f));
+                ImGui::TextColored(ImVec4(0.84f, 0.90f, 0.97f, 1.0f), "%s", secTitle);
+                ImGui::PopFont();
+            };
+
+            const bool direct14CanRun = elig.direct14Eligible;
+            const bool direct14Selected = devProto && slot.useDirect14;
+            const float segH = dp(28.0f);
+
+            // Section ①: Direct Renderer
+            drawSecHdr("01", devProto ? "直达渲染器（实验原型）" : "直达渲染器（现版基线 · OBR）");
+            {
+                int renIdx = direct14Selected ? 1 : 0;
+                const char* renLabels[2] = { "OBR 3OA (现版)", "14ch 高清直达" };
+                ImGui::SetCursorPosX(bx);
+                ImGui::PushFont(fonts_.regular, typo::kCaptionTight);
+                if (!devProto) ImGui::BeginDisabled();
+                if (DolbySegmented("##lab_ren", renLabels, 2, &renIdx, bw, segH, dpiScale_,
+                                   nullptr, nullptr, activeAccent)) {
+                    slot.useDirect14 = (renIdx == 1);
+                    editedAcoustic = true;
+                }
+                if (!devProto) ImGui::EndDisabled();
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
+                    if (!devProto) {
+                        DolbyTooltip("现版基线槽位固定使用 OBR 3OA，下方「角度等响 / 角度等亮 / OBR 提亮 / 后置仰角 / 上混分离调音」全部可直接自由调节\n如需切换 14ch，请点上方「实验原型」",
+                                     dpiScale_);
+                    } else {
+                        DolbyTooltip("OBR 3OA：走原版 3 阶球谐耳模（支持独立调角度校准、提亮、仰角与上混参数，方便与 A 槽做双 OBR 对比）\n"
+                                     "14ch 高清直达：绕过 3OA 空间糊化，用全分辨率 SADIE-II D1 KU100 直接渲染 7 个点声源",
+                                     dpiScale_);
+                    }
+                }
+                ImGui::PopFont();
+
+                if (direct14Selected && !direct14CanRun && elig.direct14SkipReason && elig.direct14SkipReason[0] != '\0') {
+                    ImGui::SetCursorPosX(bx);
+                    ImGui::PushFont(fonts_.regular, typo::kAxisTick);
+                    DrawWrappedTextUtf8(elig.direct14SkipReason, bw, ImVec4(0.98f, 0.78f, 0.34f, 0.95f), dp(1.5f));
+                    ImGui::PopFont();
+                }
+            }
+
+            ImGui::Dummy(ImVec2(0.0f, dp(2.0f)));
+
+            // Section ②: Room Tail (14ch + Ambient only)
+            const bool tailEnabled = direct14Selected && direct14CanRun && (p.roomProfile == RoomProfile::Ambient);
+            drawSecHdr("02", "房间尾音（仅 14ch 听音室）");
+            {
+                int tailIdx = std::clamp(slot.roomTailMode, 0, 2);
+                const char* tailLabels[3] = { "纯干", "物理吸声室", "原版亮墙" };
+                ImGui::SetCursorPosX(bx);
+                ImGui::PushFont(fonts_.regular, typo::kCaptionTight);
+                if (!tailEnabled) ImGui::BeginDisabled();
+                if (DolbySegmented("##lab_tail", tailLabels, 3, &tailIdx, bw, segH, dpiScale_,
+                                   nullptr, nullptr, activeAccent)) {
+                    slot.roomTailMode = tailIdx;
+                    editedAcoustic = true;
+                }
+                if (!tailEnabled) ImGui::EndDisabled();
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
+                    if (!tailEnabled) {
+                        DolbyTooltip(p.roomProfile != RoomProfile::Ambient
+                                         ? "当前处于「纯干监听」或非标准听音室，房间尾音已自动关闭"
+                                         : "仅 14ch 高清直达支持独立切换房间尾音（现版 OBR 使用内置固定房间）",
+                                     dpiScale_);
+                    } else {
+                        DolbyTooltip("纯干：零房间反射，极限清晰与左右分离\n"
+                                     "物理吸声室：基于未提亮自然尾音，按 Miki(1990) 50mm 吸音棉 + ISO 9613-1 空气衰减做物理时频衰减\n"
+                                     "原版亮墙（默认）：与「OBR 提亮」干湿同步——开则含 7.6 kHz +1.8 dB 漫射提亮，关则切为纯自然无提亮尾音",
+                                     dpiScale_);
+                    }
+                }
+                ImGui::PopFont();
+            }
+
+            ImGui::Dummy(ImVec2(0.0f, dp(2.0f)));
+
+            // Section ③: Acoustic Calibration, OBR Brightening & OBR Rear Elevation
+            const bool angleCalEnabled = elig.angleCalEligible;
+            const bool obrBrightEnabled = elig.obrFlatEligible;
+            const bool obrHeightEnabled = !direct14Selected && elig.upmixEligible &&
+                                          (p.engineMode == EngineMode::WideStage3OA) &&
+                                          (p.stretchMaxDeg > 90.0f);
+            drawSecHdr("03", "声学校准、提亮与仰角");
+            {
+                const float lblColW = dp(62.0f);
+                const float ctrlW = std::max(dp(160.0f), bw - lblColW - dp(6.0f));
+                const float rowH = dp(26.0f);
+                ImGui::PushFont(fonts_.regular, typo::kCaptionTight);
+
+                // Row A: 角度等响 (UNIFIED ON BOTH OBR 3OA/7.1 AND 14ch!)
+                if (!angleCalEnabled) ImGui::BeginDisabled();
+                const float yA = ImGui::GetCursorPosY();
+                ImGui::SetCursorPos(ImVec2(bx, yA + (rowH - ImGui::GetTextLineHeight()) * 0.5f));
+                ImGui::TextColored(ImVec4(0.76f, 0.83f, 0.93f, 1.0f), "角度等响");
+                ImGui::SetCursorPos(ImVec2(bx + lblColW + dp(6.0f), yA));
+                int eqLoudIdx = std::clamp(slot.angleEqLoud, 0, 2);
+                const char* eqLoudLabels[3] = { "关", "适中 50%", "全平" };
+                if (DolbySegmented("##lab_ang_loud", eqLoudLabels, 3, &eqLoudIdx, ctrlW, rowH, dpiScale_,
+                                   nullptr, nullptr, activeAccent)) {
+                    slot.angleEqLoud = eqLoudIdx;
+                    editedAcoustic = true;
+                }
+                if (!angleCalEnabled) ImGui::EndDisabled();
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
+                    DolbyTooltip(angleCalEnabled
+                                     ? "OBR 与 14ch 均可独立调节：\n• 关（默认 · 纯物理原味）：保留真实 KU100 耳廓天然方位响度，不做人工抹平\n• 适中 50% / 全平：按真实 BS.1770 响度矩阵解析压平各方位响度差"
+                                     : "仅默认 KU100 标准听音室 / 干室 / 混响大厅支持逐角度等响调节",
+                                 dpiScale_);
+                }
+
+                // Row B: 角度等亮 (UNIFIED ON BOTH OBR 3OA/7.1 AND 14ch!)
+                if (!angleCalEnabled) ImGui::BeginDisabled();
+                const float yB = ImGui::GetCursorPosY();
+                ImGui::SetCursorPos(ImVec2(bx, yB + (rowH - ImGui::GetTextLineHeight()) * 0.5f));
+                ImGui::TextColored(ImVec4(0.76f, 0.83f, 0.93f, 1.0f), "角度等亮");
+                ImGui::SetCursorPos(ImVec2(bx + lblColW + dp(6.0f), yB));
+                int eqBrIdx = std::clamp(slot.angleEqBright, 0, 1);
+                const char* eqBrLabels[2] = { "关", "适中 50%" };
+                if (DolbySegmented("##lab_ang_bright", eqBrLabels, 2, &eqBrIdx, ctrlW, rowH, dpiScale_,
+                                   nullptr, nullptr, activeAccent)) {
+                    slot.angleEqBright = eqBrIdx;
+                    editedAcoustic = true;
+                }
+                if (!angleCalEnabled) ImGui::EndDisabled();
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
+                    DolbyTooltip(angleCalEnabled
+                                     ? "OBR 与 14ch 均可独立调节：\n• 关（默认 · 纯物理原味）：保留真实后方耳廓前后定位阴影（1~5 kHz 遮挡）\n• 适中 50%：对后方（>90°）补回一半 2.6 kHz 耳廓遮挡亮度"
+                                     : "仅默认 KU100 标准听音室 / 干室 / 混响大厅支持后方角度等亮调节",
+                                 dpiScale_);
+                }
+
+                // Row C: OBR v2 官方高频提亮 (WORKS ON BOTH OBR 3OA AND 14ch!!)
+                if (!obrBrightEnabled) ImGui::BeginDisabled();
+                const float yC = ImGui::GetCursorPosY();
+                ImGui::SetCursorPos(ImVec2(bx, yC + (rowH - ImGui::GetTextLineHeight()) * 0.5f));
+                ImGui::TextColored(ImVec4(0.76f, 0.83f, 0.93f, 1.0f), "OBR 提亮");
+                ImGui::SetCursorPos(ImVec2(bx + lblColW + dp(6.0f), yC));
+                int obrBrIdx = slot.obrBright ? 1 : 0;
+                const char* obrBrLabels[2] = { "关 (平直)", "开 (+1.5 dB)" };
+                if (DolbySegmented("##lab_obr_bright", obrBrLabels, 2, &obrBrIdx, ctrlW, rowH, dpiScale_,
+                                   nullptr, nullptr, activeAccent)) {
+                    slot.obrBright = (obrBrIdx == 1);
+                    editedAcoustic = true;
+                }
+                if (!obrBrightEnabled) ImGui::EndDisabled();
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
+                    DolbyTooltip(obrBrightEnabled
+                                     ? "现版 OBR 与 14ch 均可独立无损开关 OBR v2 官方提亮：\n"
+                                       "• 开（默认）：直达 5.5 kHz +1.5 dB 高架 + 漫射尾音 7.6 kHz +1.8 dB 提亮\n"
+                                       "• 关（平直）：经精确代数逆滤波同步撤销干湿全部提亮，纯平直参考听感"
+                                     : "仅默认 KU100 标准听音室 / 纯干档支持无损开关 OBR 提亮",
+                                 dpiScale_);
+                }
+
+                ImGui::PopFont();
+
+                // Row D: OBR 3OA Rear Elevation Slider (0.0..12.0 deg, default 2.4 deg; 0.0 deg saves ~9-20% CPU!)
+                {
+                    if (!obrHeightEnabled) ImGui::BeginDisabled();
+                    const float yD = ImGui::GetCursorPosY();
+                    ImGui::PushFont(fonts_.regular, typo::kCaptionTight);
+                    ImGui::SetCursorPos(ImVec2(bx, yD));
+                    ImGui::TextColored(ImVec4(0.78f, 0.85f, 0.94f, 1.0f), "后置仰角 (OBR)");
+                    ImGui::PopFont();
+
+                    const float degVal = std::clamp(slot.heightAmount, 0.0f, 1.0f) * 12.0f;
+                    char degTxt[32];
+                    if (degVal < 0.05f) {
+                        std::snprintf(degTxt, sizeof(degTxt), "0.0° (默认 · 纯水平)");
+                    } else {
+                        std::snprintf(degTxt, sizeof(degTxt), "%.1f°", degVal);
+                    }
+                    ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, typo::kCaptionTight);
+                    const float vw = ImGui::CalcTextSize(degTxt).x;
+                    ImGui::SetCursorPos(ImVec2(bx + bw - vw, yD));
+                    ImGui::TextColored(obrHeightEnabled
+                                           ? (devProto ? ImVec4(0.32f, 0.90f, 0.66f, 1.0f)
+                                                       : (baseModified ? ImVec4(0.98f, 0.82f, 0.42f, 1.0f)
+                                                                       : ImVec4(0.38f, 0.88f, 1.0f, 1.0f)))
+                                           : ImVec4(0.55f, 0.62f, 0.72f, 1.0f),
+                                       "%s", degTxt);
+                    ImGui::PopFont();
+
+                    ImGui::SetCursorPosX(bx);
+                    float htDeg = degVal;
+                    if (DolbyHSlider("##lab_height", bw, &htDeg, 0.0f, 12.0f, 0.0f, dpiScale_)) {
+                        // Snap to 0.6 deg steps (0.05 heightAmount -> exact 0.0°, 2.4°, 6.0°, 12.0°!)
+                        slot.heightAmount = std::clamp(std::round(htDeg / 0.6f) * 0.05f, 0.0f, 1.0f);
+                        editedAcoustic = true;
+                    }
+                    if (!obrHeightEnabled) ImGui::EndDisabled();
+                    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
+                        DolbyTooltip(obrHeightEnabled
+                                         ? "OBR 3OA 后置声道仰角（默认 0.0° 纯水平，自动跳过 5 个垂直球谐通道省 ~9%~20% CPU）\n"
+                                           "可手动拉回 2.4° (height=0.20) 对比旧版听感与占用\n"
+                                           "右键或双击滑块恢复默认 0.0°"
+                                         : (direct14Selected
+                                                ? "14ch 高清直达固定在水平面 (0°)，切至 OBR 3OA 时可调节后置仰角"
+                                                : "仅在虚拟全景声且声场宽度 > 90°（含后置声道）时生效"),
+                                     dpiScale_);
+                    }
+                }
+            }
+
+            ImGui::Dummy(ImVec2(0.0f, dp(2.0f)));
+
+            // Section ④: Upmix Separation Tuning (ENABLED ON BOTH BASELINE OBR AND PROTOTYPE!)
+            drawSecHdr("04", "上混分离调音（Upmix）");
+            {
+                const ImVec4 valCol = devProto
+                    ? ImVec4(0.32f, 0.90f, 0.66f, 1.0f)
+                    : (baseModified ? ImVec4(0.98f, 0.82f, 0.42f, 1.0f)
+                                    : ImVec4(0.38f, 0.88f, 1.0f, 1.0f));
+                // Slider A: 外围指向增益 [0.0, 2.0] dB (Baseline default +2.0 dB, Prototype default 0.0 dB)
+                {
+                    const float y0 = ImGui::GetCursorPosY();
+                    ImGui::PushFont(fonts_.regular, typo::kCaptionTight);
+                    ImGui::SetCursorPos(ImVec2(bx, y0));
+                    ImGui::TextColored(ImVec4(0.78f, 0.85f, 0.94f, 1.0f), "外围指向增益");
+                    ImGui::PopFont();
+
+                    char valTxt[24];
+                    std::snprintf(valTxt, sizeof(valTxt), "+%.1f dB", slot.dirLiftDb);
+                    ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, typo::kCaptionTight);
+                    const float vw = ImGui::CalcTextSize(valTxt).x;
+                    ImGui::SetCursorPos(ImVec2(bx + bw - vw, y0));
+                    ImGui::TextColored(valCol, "%s", valTxt);
+                    ImGui::PopFont();
+
+                    ImGui::SetCursorPosX(bx);
+                    float liftVal = std::clamp(slot.dirLiftDb, 0.0f, 2.0f);
+                    if (DolbyHSlider("##lab_dirlift", bw, &liftVal, 0.0f, 2.0f, 0.0f, dpiScale_)) {
+                        slot.dirLiftDb = std::round(liftVal * 10.0f) * 0.1f;
+                        editedAcoustic = true;
+                    }
+                    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+                        DolbyTooltip("第一性原理默认 0.0 dB（零人工外围抬升，音色更忠实；可拉至 +2.0 dB 对比旧版）\n右键或双击滑块恢复默认 0.0 dB",
+                                     dpiScale_);
+                    }
+                }
+
+                // Slider B: 展开曲线 γ [0.00, 1.50] (default 0.50)
+                {
+                    const float y0 = ImGui::GetCursorPosY();
+                    ImGui::PushFont(fonts_.regular, typo::kCaptionTight);
+                    ImGui::SetCursorPos(ImVec2(bx, y0));
+                    ImGui::TextColored(ImVec4(0.78f, 0.85f, 0.94f, 1.0f), "展开曲线 γ（默认 0.50）");
+                    ImGui::PopFont();
+
+                    char valTxt[24];
+                    std::snprintf(valTxt, sizeof(valTxt), "%.2f", slot.gamma);
+                    ImGui::PushFont(fonts_.mono ? fonts_.mono : fonts_.regular, typo::kCaptionTight);
+                    const float vw = ImGui::CalcTextSize(valTxt).x;
+                    ImGui::SetCursorPos(ImVec2(bx + bw - vw, y0));
+                    ImGui::TextColored(valCol, "%s", valTxt);
+                    ImGui::PopFont();
+
+                    ImGui::SetCursorPosX(bx);
+                    float gamVal = std::clamp(slot.gamma, 0.0f, 1.5f);
+                    if (DolbyHSlider("##lab_gamma", bw, &gamVal, 0.0f, 1.5f, 0.50f, dpiScale_)) {
+                        slot.gamma = std::round(gamVal * 20.0f) * 0.05f;
+                        editedAcoustic = true;
+                    }
+                    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+                        DolbyTooltip("控制轻微偏置声像从中央剥离的速度（现版 OBR 与实验原型独立记忆，不改写场景配置）：\n"
+                                     "• 0.50（推荐）：能量守恒二次剥离 (r²)，中置稳固且无中偏鼓包\n"
+                                     "• 0.00：纯线性剥离，分离度最极端但微偏人声容易拉裂\n"
+                                     "右键或双击滑块恢复 0.50",
+                                     dpiScale_);
+                    }
+                }
+
+                // Row C: SoftGS toggle
+                {
+                    const float y0 = ImGui::GetCursorPosY();
+                    const float togH = std::round(28.0f * dpiScale_);
+                    const float togW = CalcDolbyToggleWidth("", "", dpiScale_);
+                    ImGui::PushFont(fonts_.regular, typo::kCaptionTight);
+                    ImGui::SetCursorPos(ImVec2(bx, y0 + std::max(0.0f, (togH - ImGui::GetTextLineHeight()) * 0.5f)));
+                    ImGui::TextColored(ImVec4(0.78f, 0.85f, 0.94f, 1.0f), "丝滑正交门限 (SoftGS)");
+                    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+                        DolbyTooltip("将弱声段 0.05 硬切换门限改为 [0.05, 0.15] C¹ 丝滑渐变，消除极轻段落的细微开关抖动\n（默认开，可手动关闭对比旧版硬门限）", dpiScale_);
+                    }
+                    ImGui::SetCursorPos(ImVec2(bx + bw - togW, y0));
+                    if (DolbyToggle("##lab_softgs", &slot.softGs, "", "", dpiScale_)) {
+                        editedAcoustic = true;
+                    }
+                    ImGui::PopFont();
+                }
+            }
+
+            // Edit directly inside the currently selected slot (NEVER forcibly jumps Baseline -> Prototype!)
+            if (editedAcoustic) {
+                pushDevLabParams(false);
+            }
+        }
+        ImGui::EndChild();
+        ImGui::PopStyleVar(2);
+
+        // ---- 4. PINNED BOTTOM STATUS STRIP ----
+        const float stTopY = labH - stBarH;
+        dl->AddLine(ImVec2(winP0.x, winP0.y + stTopY), ImVec2(winP0.x + labW, winP0.y + stTopY), kColHairline, 1.0f);
+        dl->AddRectFilled(ImVec2(winP0.x, winP0.y + stTopY), ImVec2(winP0.x + labW, winP0.y + labH),
+                          IM_COL32(10, 14, 24, 238), dp(12.0f), ImDrawFlags_RoundCornersBottom);
+
+        char shortSt[80];
+        char fullTip[256];
+        ImU32 dotCol = kColTextMuted;
+        ImVec4 txtCol(0.62f, 0.69f, 0.80f, 1.0f);
+        formatDevProtoStatus(p, elig, devProto, baseModified,
+                             shortSt, sizeof(shortSt), fullTip, sizeof(fullTip), dotCol, txtCol);
+
+        ImGui::PushFont(fonts_.regular, typo::kAxisTick);
+        const float stH = ImGui::GetTextLineHeight();
+        const float stCy = winP0.y + stTopY + stBarH * 0.5f;
+        dl->AddCircleFilled(ImVec2(winP0.x + padX + dp(4.0f), stCy), dp(3.4f), dotCol, 12);
+        const std::string dispSt = TruncateUtf8ToWidth(shortSt, std::max(dp(80.0f), innerW - dp(14.0f)));
+        dl->AddText(ImVec2(winP0.x + padX + dp(13.0f), stCy - stH * 0.5f),
+                    ImGui::ColorConvertFloat4ToU32(txtCol), dispSt.c_str());
+        ImGui::SetCursorPos(ImVec2(padX, stTopY));
+        ImGui::InvisibleButton("##dev_lab_st_tip", ImVec2(innerW, stBarH));
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+            DolbyTooltip(fullTip, dpiScale_);
+        }
+        ImGui::PopFont();
+    }
+    ImGui::End();
+    ImGui::PopStyleColor(2);
+    ImGui::PopStyleVar(3);
+}
+
 void SpatialStageApp::renderLeftPresetSidebar(float width, float height) {
     ImGui::BeginChild("##left_sidebar", ImVec2(width, height), ImGuiChildFlags_None,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
@@ -26,12 +841,24 @@ void SpatialStageApp::renderLeftPresetSidebar(float width, float height) {
     const ImVec2 p0 = ImGui::GetWindowPos();
     dl->AddLine(ImVec2(p0.x + width - 1.0f, p0.y), ImVec2(p0.x + width - 1.0f, p0.y + height), kColHairline, 1.0f);
 
+    const bool devOn = config_.developerModeEnabled;
     const bool tightH = (height < dp(450.0f));
-    ImGui::SetCursorPos(ImVec2(dp(16), tightH ? dp(14) : dp(22)));
+    const bool devUltraTight = devOn && (height < dp(430.0f));
+    const bool devCompact = devOn && (height < dp(560.0f));
+
+    if (devOn) {
+        const float spY = devUltraTight ? dp(2.0f) : (devCompact ? dp(3.0f) : dp(5.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(dp(8.0f), spY));
+    }
+
+    const float topPadY = devOn
+        ? (devUltraTight ? dp(8.0f) : (devCompact ? dp(10.0f) : dp(16.0f)))
+        : (tightH ? dp(14.0f) : dp(22.0f));
+    ImGui::SetCursorPos(ImVec2(dp(16), topPadY));
     ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, typo::kControlStrong);
     ImGui::TextColored(ImVec4(0.60f, 0.68f, 0.79f, 1.0f), "%s", uiIsGreenMode_ ? "多声道场景" : "声场预设");
     ImGui::PopFont();
-    ImGui::Dummy(ImVec2(0, tightH ? dp(4) : dp(10)));
+    ImGui::Dummy(ImVec2(0, devOn ? (devUltraTight ? dp(1.0f) : dp(3.0f)) : (tightH ? dp(4.0f) : dp(10.0f))));
 
     struct SbScene { SceneSlot slot; VectorIcon icon; const char* label; };
     const SbScene items[5] = {
@@ -44,7 +871,9 @@ void SpatialStageApp::renderLeftPresetSidebar(float width, float height) {
 
     const bool missingVirtualSink = uiSnap_.audioInitialized && !uiSnap_.preflight.hasVirtualSink;
     const SceneSlot curSlot = activeSceneSlot();
-    const float itemH = tightH ? dp(46.0f) : dp(52.0f);
+    const float itemH = devOn
+        ? (devUltraTight ? dp(34.0f) : (devCompact ? dp(39.0f) : dp(48.0f)))
+        : (tightH ? dp(46.0f) : dp(52.0f));
     ImGui::PushFont(fonts_.bold ? fonts_.bold : fonts_.regular, typo::kNavPrimary);
     if (missingVirtualSink) ImGui::BeginDisabled();
     for (int i = 0; i < 5; ++i) {
@@ -60,6 +889,19 @@ void SpatialStageApp::renderLeftPresetSidebar(float width, float height) {
     }
     if (missingVirtualSink) ImGui::EndDisabled();
     ImGui::PopFont();
+
+    if (devOn) {
+        ImGui::PopStyleVar();
+        const float curY = ImGui::GetCursorPosY();
+        const float botPad = dp(10.0f);
+        const float gapTop = dp(devUltraTight ? 4.0f : 8.0f);
+        const float maxCardH = std::max(dp(100.0f), height - curY - gapTop - botPad);
+        const float prefCardH = dp(devUltraTight ? 176.0f : 196.0f);
+        const float useCardH = std::min(prefCardH, maxCardH);
+        const float cardY = std::max(curY + gapTop, height - botPad - useCardH);
+        ImGui::SetCursorPosY(cardY);
+        renderDeveloperSidebarCard(width, useCardH, devUltraTight || (useCardH < dp(184.0f)));
+    }
 
     ImGui::EndChild();
 }

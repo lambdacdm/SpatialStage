@@ -1,7 +1,9 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 
 namespace spatial {
@@ -165,9 +167,9 @@ struct SpatialParams {
 
     // Core macro controls
     float stretchMaxDeg = 135.0f;     // [30.0, 135.0] 90 = lateral movie focus (HRIR ~58-61 deg), 135 = panoramic rear wrap (HRIR ~120 deg)
-    float stretchCurve = 0.50f;       // [0.40, 1.50] Constant-power convex arc exponent gamma (theta(u) = 30*u + (max-30)*u^(1+gamma), 0.50 = u^1.5)
-    float ambienceAmount = 1.0f;      // [0.0, 1.5] scales diffuse surround share (-6..+2 dB)
-    float heightAmount = 0.20f;       // [0.0, 1.0] subtle air lift without darkening treble
+    float stretchCurve = 0.50f;       // [0.40, 1.50] Constant-power convex arc exponent gamma (0.50 = exact r^2 power peel)
+    float ambienceAmount = 1.0f;      // [0.0, 1.5] scales diffuse surround share (-6..+2 dB; 1.0 = 100% pure energy conservation)
+    float heightAmount = 0.00f;       // [0.0, 1.0] rear elevation (0.00 = pure horizontal default, saves 5/16 OBR SH channels!)
 
     // Advanced orthogonal controls (WideStage 3OA & 7.1->OBR — aesthetic aligned toward Eary!)
     float leakCenter = 0.00f;         // [0.0, 1.5] default 0.00 (crisp bright center like Eary!)
@@ -254,7 +256,113 @@ struct SpatialParams {
     std::array<float, 12> workshopOrbGainMul{
         1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f
     };
+
+    // Developer Mode Prototype Lab (Headphones WideStage only;
+    // SINGLE master DSP gate: devProtoEnabled == false -> literal 0.000e+00 bit-exact production parity!).
+    bool  devProtoEnabled  = false; // Master A/B gate (false = production baseline, true = dev overrides active)
+    bool  devUseDirect14   = true;  // true = 14ch full-res SADIE-II D1 KU100 Direct (bypasses OBR 3OA)
+    int   devRoomTailMode  = 2;     // 0 = 纯干直达, 1 = 物理吸声室 (Miki 50mm + ISO 9613-1), 2 = 原版亮墙 (默认; 随 OBR 提亮同步干湿!)
+    int   devAngleEqLoud   = 0;     // 0 = 关 (纯物理默认), 1 = 适中 50%, 2 = 全平 100% (BS.1770 per-angle; works on BOTH OBR & 14ch!)
+    int   devAngleEqBright = 0;     // 0 = 关 (纯物理默认), 1 = 适中 50% (rear >90 deg 2.6 kHz Q=0.65 <= +3 dB; works on BOTH OBR & 14ch!)
+    bool  devObrBright     = true;  // OBR v2 提亮 (Direct 5.5 kHz +1.5 dB Q=0.8 + Ambient 7.6 kHz +1.8 dB 干湿同步; OBR 与 14ch 均可独立开关!)
+    float devHeightAmount  = 0.00f; // [0.0, 1.0] OBR 3OA rear elevation override (0.00 = pure horizontal factory; 0.20 = legacy 2.4 deg)
+    float devDirLiftDb     = 0.0f;  // [0.0, 2.0] dB peripheral directional lift (0.0 dB factory default; 2.0 dB = legacy)
+    float devGamma         = 0.50f; // [0.00, 1.50] center peel curve gamma override (default 0.50 = r^2)
+    bool  devSoftGs        = true;  // C^1 smooth [0.05, 0.15] Gram-Schmidt orthogonal gate (true = factory default)
+    bool  devAutoEqLoud    = true;  // Exact analytical ITU-R BS.1770 equal-loudness A/B trim (zero hardcoded constants!)
 };
+
+// Shared DSP + UI eligibility report for Developer Mode Prototype Lab (single source of truth!).
+enum class DevProtoReason : int {
+    ActiveDirect14 = 0,     // Full 14ch Direct KU100 (+ optional PureTail + Upmix knobs) active
+    ActiveUpmixOnly = 1,    // Upmix knobs active on OBR 3OA / 7.1 / AdjustableRoom (Direct14 bypassed)
+    InactiveNoSink = 2,     // Virtual audio sink not installed
+    InactiveOff = 3,        // Spatial audio bypassed/off
+    InactiveHt = 4,         // Physical 5.1/7.1 Home Theater output
+    InactiveNative = 5,     // Native 5.1/7.1 surround stream bypasses stereo upmix
+    InactiveWorkshop = 6,   // Spatial Workshop uses independent script pipeline
+    InactiveEngine = 7,     // VirtualStereo20 / non-WideStage mode
+    InactiveDiscrete = 8,   // Non-default Discrete 7.1 pinna direct path
+};
+
+struct DevProtoEligibility {
+    bool upmixEligible = false;     // Can apply devDirLiftDb / devGamma / devSoftGs / devHeightAmount
+    bool direct14Eligible = false;  // Can bypass OBR 3OA with 14ch KU100 D1 Direct
+    bool obrFlatEligible = false;   // Can toggle OBR v2 brightening OFF via exact algebraic inverse on OBR 3OA/7.1
+    bool angleCalEligible = false;  // Can apply devAngleEqLoud / devAngleEqBright (BOTH native OBR & 14ch!)
+    bool direct14Active = false;    // devProtoEnabled && devUseDirect14 && direct14Eligible
+    bool roomTailActive = false;    // direct14Active && Ambient && devRoomTailMode > 0
+    bool angleCalActive = false;    // upmixActive && angleCalEligible && (devAngleEqLoud > 0 || devAngleEqBright > 0)
+    bool upmixActive = false;       // devProtoEnabled && upmixEligible
+    DevProtoReason reason = DevProtoReason::InactiveOff;
+    const char* direct14SkipReason = ""; // Non-empty when upmixEligible && devUseDirect14 && !direct14Eligible
+};
+
+inline DevProtoEligibility evaluateDevProtoEligibility(const SpatialParams& p,
+                                                       bool isNativeSurround,
+                                                       bool hasVirtualSink = true) noexcept {
+    DevProtoEligibility e{};
+    if (!hasVirtualSink) {
+        e.reason = DevProtoReason::InactiveNoSink;
+        return e;
+    }
+    if (p.bypassAllEffects || !p.spatialEnabled) {
+        e.reason = DevProtoReason::InactiveOff;
+        return e;
+    }
+    if (p.outputTarget != OutputTarget::Headphones) {
+        e.reason = DevProtoReason::InactiveHt;
+        return e;
+    }
+    if (p.workshopEnabled) {
+        e.reason = DevProtoReason::InactiveWorkshop;
+        return e;
+    }
+    if (isNativeSurround) {
+        e.reason = DevProtoReason::InactiveNative;
+        return e;
+    }
+    if (p.engineMode != EngineMode::WideStage3OA && p.engineMode != EngineMode::WideStage71OBR) {
+        e.reason = DevProtoReason::InactiveEngine;
+        return e;
+    }
+    const int earId = std::clamp(p.pinnaProfileId, 0, 4);
+    const bool nonDefaultDiscreteDirect =
+        (earId != 0) && (p.engineMode != EngineMode::WideStage3OA) &&
+        (p.roomProfile == RoomProfile::Direct && !p.pinnaEarlyRefEnabled);
+    if (nonDefaultDiscreteDirect) {
+        e.reason = DevProtoReason::InactiveDiscrete;
+        return e;
+    }
+
+    e.upmixEligible = true;
+    const bool nativeObrRoom = (earId == 0) &&
+                               isNativeObrRoomPath(p.virtualRoom, p.roomProfile, p.listeningDistanceM);
+    e.obrFlatEligible = nativeObrRoom &&
+                        (p.roomProfile == RoomProfile::Ambient || p.roomProfile == RoomProfile::Direct);
+    if (p.engineMode != EngineMode::WideStage3OA) {
+        e.direct14SkipReason = "仅「虚拟全景声」支持 14ch 直达（当前为虚拟 7.1，仅 Upmix 与 OBR 校准生效）";
+    } else if (earId != 0) {
+        e.direct14SkipReason = "仅默认 KU100 耳模支持 14ch 原型（当前耳模仅 Upmix 参数生效）";
+    } else if (p.roomProfile == RoomProfile::Reverberant) {
+        e.direct14SkipReason = "混响大厅暂未接入 14ch 直达（OBR 角度校准与 Upmix 参数仍生效）";
+    } else if (!isNativeObrRoomPath(p.virtualRoom, p.roomProfile, p.listeningDistanceM)) {
+        e.direct14SkipReason = "仅标准听音室(1.5m)与干室支持 14ch 直达（影院/非1.5m 仅 Upmix 参数生效）";
+    } else {
+        e.direct14Eligible = true;
+    }
+    e.angleCalEligible = e.direct14Eligible || nativeObrRoom;
+
+    e.upmixActive = p.devProtoEnabled && e.upmixEligible;
+    e.direct14Active = p.devProtoEnabled && p.devUseDirect14 && e.direct14Eligible;
+    e.roomTailActive = e.direct14Active && (p.roomProfile == RoomProfile::Ambient) &&
+                       (std::clamp(p.devRoomTailMode, 0, 2) > 0);
+    e.angleCalActive = e.upmixActive && e.angleCalEligible &&
+                       (std::clamp(p.devAngleEqLoud, 0, 2) > 0 || std::clamp(p.devAngleEqBright, 0, 1) > 0);
+    e.reason = (p.devUseDirect14 && e.direct14Eligible) ? DevProtoReason::ActiveDirect14
+                                                        : DevProtoReason::ActiveUpmixOnly;
+    return e;
+}
 
 static constexpr int kRadarSectors = 32;  // 32 angular sectors around 360 deg (11.25 deg/sector, 0 = front, CCW)
 

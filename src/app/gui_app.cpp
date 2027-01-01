@@ -136,6 +136,9 @@ bool SpatialStageApp::initialize(HWND hwnd, HINSTANCE hInst, float dpiScale,
     const int bootSr = sanitizeBridgeSampleRate(config_.lastPhysicalSampleRate);
     config_.lastPhysicalSampleRate = bootSr;
     engine_.prepare(bootSr);
+    if (config_.developerModeEnabled || config_.params.devProtoEnabled) {
+        engine_.prepareDevPrototype();
+    }
     initWorkshopUi();
     initAutoEqUi();
     if (!config_.pinnaCustomWavPath.empty()) {
@@ -178,6 +181,7 @@ bool SpatialStageApp::initialize(HWND hwnd, HINSTANCE hInst, float dpiScale,
         trayHotkey_.updateTrayTooltip(config_.params.spatialEnabled,
                                       AudioDeviceManager::utf8ToWide(ConfigStore::sceneDisplayName(activeSceneSlot())));
         hotkeyConflict_ = !trayHotkey_.registerHotkey(hwnd_, config_.hotkeyModifiers, config_.hotkeyVk);
+        syncDevAbHotkey();
 
         // 3. Launch dedicated MTA AudioControlWorker (ALL CoreAudio/WASAPI/WinRT work runs strictly there!)
         AudioControlInitConfig initCfg{};
@@ -221,6 +225,7 @@ void SpatialStageApp::detachShellUi() {
     audioCtrl_.detachWakeCallback();
     abortHearingTest();
     trayHotkey_.unregisterHotkey(hwnd_);
+    trayHotkey_.unregisterDevAbHotkey(hwnd_);
     trayHotkey_.destroyTray();
     osd_.destroy();
 }
@@ -1287,7 +1292,186 @@ UiFrameFingerprint SpatialStageApp::computeUiFrameFingerprint() const noexcept {
     fp.personalHearingEpoch = config_.params.personalHearingEpoch;
     fp.workshopPostEditSync = (wsUi_.postEditSyncSec > 0.0f);
     fp.workshopScriptCompiled = wsUi_.scriptCompiled;
+    fp.developerModeEnabled = config_.developerModeEnabled;
+    fp.devProtoEnabled = config_.devActiveIsProto;
+    fp.devLabWindowOpen = devLabWindowOpen_;
+    {
+        auto mix64 = [](uint64_t& h, uint64_t v) noexcept { h ^= v; h *= 1099511628211ULL; };
+        const auto& dpRef = config_.params;
+        uint64_t h = 14695981039346656037ULL;
+        mix64(h, config_.devActiveIsProto ? 1u : 0u);
+        mix64(h, config_.devBaseSlot.isExactFactoryBaseline() ? 1u : 0u);
+        mix64(h, dpRef.devProtoEnabled ? 1u : 0u);
+        mix64(h, dpRef.devUseDirect14 ? 1u : 0u);
+        mix64(h, static_cast<uint64_t>(dpRef.devRoomTailMode));
+        mix64(h, static_cast<uint64_t>(dpRef.devAngleEqLoud));
+        mix64(h, static_cast<uint64_t>(dpRef.devAngleEqBright));
+        mix64(h, dpRef.devObrBright ? 1u : 0u);
+        mix64(h, eq_ui::canonFloatBits(dpRef.devHeightAmount));
+        mix64(h, eq_ui::canonFloatBits(dpRef.devDirLiftDb));
+        mix64(h, eq_ui::canonFloatBits(dpRef.devGamma));
+        mix64(h, dpRef.devSoftGs ? 1u : 0u);
+        mix64(h, dpRef.devAutoEqLoud ? 1u : 0u);
+        mix64(h, eq_ui::canonFloatBits(dpRef.stretchMaxDeg));
+        mix64(h, static_cast<uint64_t>(dpRef.pinnaProfileId));
+        fp.devLabParamsHash = h;
+    }
+    const auto devElig = computeDevProtoUiEligibility();
+    fp.devLabEffectState = static_cast<int>(devElig.reason) |
+                           ((devElig.direct14Eligible ? 1 : 0) << 4) |
+                           ((devElig.direct14Active ? 1 : 0) << 5) |
+                           ((devElig.roomTailActive ? 1 : 0) << 6) |
+                           ((devElig.angleCalActive ? 1 : 0) << 7);
     return fp;
+}
+
+void SpatialStageApp::pushDevLabParams(bool saveToDisk) {
+    ConfigStore::syncActiveDevSlotToParams(config_);
+    if (config_.params.devProtoEnabled) {
+        engine_.prepareDevPrototype();
+    }
+    engine_.publishParams(config_.params);
+    if (smokeTestMode_) return;
+    configDirty_ = true;
+    if (saveToDisk) {
+        if (ConfigStore::save(config_)) {
+            configDirty_ = false;
+            lastConfigSave_ = std::chrono::steady_clock::now();
+        }
+    }
+}
+
+DevProtoEligibility SpatialStageApp::computeDevProtoUiEligibility() const noexcept {
+    const auto& p = config_.params;
+    const bool hasVirtualSink = !(uiSnap_.audioInitialized && !uiSnap_.preflight.hasVirtualSink);
+    const bool isNative = smokeForceGreen_ ||
+                          (engine_.meters().activeNativeSurround.load(std::memory_order_relaxed) != 0) ||
+                          (p.inputOverride == InputOverride::ForceNativeSurround);
+    SpatialParams evalP = p;
+    if (!evalP.workshopEnabled && activeSceneSlot() == SceneSlot::Workshop && !gameOverlayEngaged_) {
+        evalP.workshopEnabled = true;
+    }
+    // Check non-3OA custom WAV pinna discrete fallback cleanly
+    DevProtoEligibility e = evaluateDevProtoEligibility(evalP, isNative, hasVirtualSink);
+    if (e.upmixEligible && evalP.pinnaProfileId != static_cast<int>(PinnaProfileId::ObrDefault)) {
+        const auto curPinna = static_cast<PinnaProfileId>(
+            std::clamp(evalP.pinnaProfileId, 0, static_cast<int>(PinnaProfileId::Count) - 1));
+        if (!isPinna3OACapable(curPinna)) {
+            e.upmixEligible = false;
+            e.direct14Eligible = false;
+            e.obrFlatEligible = false;
+            e.angleCalEligible = false;
+            e.direct14Active = false;
+            e.roomTailActive = false;
+            e.angleCalActive = false;
+            e.upmixActive = false;
+            e.reason = DevProtoReason::InactiveDiscrete;
+        }
+    }
+    return e;
+}
+
+void SpatialStageApp::syncDevAbHotkey() {
+    if (smokeTestMode_ || !hwnd_) return;
+    const bool collidesMain =
+        (config_.hotkeyModifiers == (MOD_WIN | MOD_ALT)) && (config_.hotkeyVk == 'N');
+    if (config_.developerModeEnabled && !collidesMain) {
+        if (!trayHotkey_.isDevAbHotkeyRegistered()) {
+            trayHotkey_.registerDevAbHotkey(hwnd_);
+        }
+    } else {
+        trayHotkey_.unregisterDevAbHotkey(hwnd_);
+    }
+}
+
+void SpatialStageApp::onDevAbGlobalHotkey() {
+    if (!config_.developerModeEnabled) return;
+    setDevProtoEnabled(!config_.devActiveIsProto, /*showOsd=*/true, /*forceOsd=*/true);
+}
+
+void SpatialStageApp::toggleDeveloperMode(bool saveNow) {
+    config_.developerModeEnabled = !config_.developerModeEnabled;
+    if (config_.developerModeEnabled) {
+        engine_.prepareDevPrototype();
+    } else {
+        devLabWindowOpen_ = false;
+        devLabWindowFocused_ = false;
+    }
+    syncDevAbHotkey();
+    if (smokeTestMode_) return;
+    configDirty_ = true;
+    if (saveNow) {
+        if (ConfigStore::save(config_)) {
+            configDirty_ = false;
+            lastConfigSave_ = std::chrono::steady_clock::now();
+        }
+    }
+}
+
+void SpatialStageApp::setDevProtoEnabled(bool enable, bool showOsd, bool forceOsd) {
+    if (config_.devActiveIsProto == enable) return;
+    config_.devActiveIsProto = enable;
+    pushDevLabParams(false);
+    if (showOsd && (forceOsd || config_.osdEnabled) && !smokeTestMode_) {
+        const auto elig = computeDevProtoUiEligibility();
+        const auto& p = config_.params;
+        const wchar_t* eqLTag = (p.devAngleEqLoud == 2) ? L" · 等响全平" : (p.devAngleEqLoud == 1 ? L" · 等响50%" : L"");
+        const wchar_t* eqBTag = (p.devAngleEqBright == 1) ? L" · 等亮50%" : L"";
+        if (enable) {
+            wchar_t sub[256];
+            if (elig.direct14Active) {
+                const wchar_t* tailStr = (p.roomProfile == RoomProfile::Direct || p.devRoomTailMode == 0)
+                    ? L"纯干"
+                    : (p.devRoomTailMode == 1 ? L"物理吸声室"
+                                              : (p.devObrBright ? L"原版亮墙" : L"自然尾音"));
+                std::swprintf(sub, 256, L"14ch KU100 · %ls · %ls · 增益 +%.1f dB%ls%ls%ls",
+                              tailStr,
+                              p.devObrBright ? L"OBR提亮开" : L"OBR提亮关",
+                              p.devDirLiftDb, eqLTag, eqBTag,
+                              p.devAutoEqLoud ? L" · 等响" : L"");
+            } else if (elig.upmixActive) {
+                std::swprintf(sub, 256, L"OBR 3OA · %ls · 仰角 %.1f° · 增益 +%.1f dB · γ=%.2f%ls%ls%ls",
+                              p.devObrBright ? L"提亮开" : L"提亮关",
+                              p.devHeightAmount * 12.0f, p.devDirLiftDb, p.devGamma,
+                              eqLTag, eqBTag,
+                              p.devAutoEqLoud ? L" · 等响" : L"");
+            } else {
+                std::swprintf(sub, 256, L"已切至新版原型（当前播放模式暂未生效）");
+            }
+            osd_.showToast(elig.direct14Active ? L"新版 · 实验原型 (14ch)" : L"新版 · 实验原型 (OBR)",
+                           sub, elig.upmixActive, /*greenAccent=*/true);
+        } else {
+            const bool baseFactory = config_.devBaseSlot.isExactFactoryBaseline();
+            if (baseFactory) {
+                osd_.showToast(L"旧版 · 现版基线 (OBR 原厂)",
+                               elig.upmixEligible ? L"OBR 3OA 逐比特原厂 · 提亮开 · 仰角 0.0° · 0.0 dB"
+                                                  : L"已切回旧版基线（当前播放模式暂未生效）",
+                               elig.upmixEligible, /*greenAccent=*/false);
+            } else {
+                wchar_t sub[256];
+                if (elig.upmixEligible) {
+                    std::swprintf(sub, 256, L"OBR 3OA · %ls · 仰角 %.1f° · 增益 +%.1f dB · γ=%.2f%ls%ls%ls",
+                                  p.devObrBright ? L"提亮开" : L"提亮关",
+                                  p.devHeightAmount * 12.0f, p.devDirLiftDb, p.devGamma,
+                                  eqLTag, eqBTag,
+                                  p.devAutoEqLoud ? L" · 等响" : L"");
+                } else {
+                    std::swprintf(sub, 256, L"已切回现版基线已调配置（当前播放模式暂未生效）");
+                }
+                osd_.showToast(L"旧版 · 现版基线 (OBR 已调)", sub, elig.upmixEligible, /*greenAccent=*/false);
+            }
+        }
+    }
+}
+
+void SpatialStageApp::resetDevLabToDefaults() {
+    if (config_.devActiveIsProto) {
+        config_.devProtoSlot = DevLabSlotConfig::factoryPrototype();
+    } else {
+        config_.devBaseSlot = DevLabSlotConfig::factoryBaseline();
+    }
+    config_.params.devAutoEqLoud = true;
+    pushDevLabParams(true);
 }
 
 bool SpatialStageApp::hasActiveVisualMotion() const noexcept {
@@ -1368,6 +1552,28 @@ void SpatialStageApp::renderUi(float width, float height) {
         soundstageAdvOpen_ = false;
     }
 
+    // In-window Developer Mode hotkeys (evaluated before chrome draw for 0-frame redraw latency!)
+    // Strictly guarded against text boxes, modals, popups, Hearing Test Wizard, and key auto-repeat.
+    {
+        const ImGuiIO& io = ImGui::GetIO();
+        const bool hotkeysSafe = !io.WantTextInput &&
+                                 !ImGui::IsAnyItemActive() &&
+                                 !earUi_.wizardOpen &&
+                                 !earUi_.openWizardRequested &&
+                                 !openDeviceModal_ &&
+                                 !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
+        if (hotkeysSafe) {
+            if (io.KeyCtrl && io.KeyShift && !io.KeyAlt && !io.KeySuper &&
+                ImGui::IsKeyPressed(ImGuiKey_D, false)) {
+                toggleDeveloperMode(false);
+            } else if (config_.developerModeEnabled &&
+                       !io.KeyCtrl && !io.KeyAlt && !io.KeyShift && !io.KeySuper &&
+                       ImGui::IsKeyPressed(ImGuiKey_F9, false)) {
+                setDevProtoEnabled(!config_.devActiveIsProto, /*showOsd=*/true);
+            }
+        }
+    }
+
     renderTopHeader();
     ImGui::SetCursorPos(ImVec2(0, dp(56.0f)));
     renderOutputModeRibbon();
@@ -1410,6 +1616,9 @@ void SpatialStageApp::renderUi(float width, float height) {
     renderHearingTestWizardModal();
 
     ImGui::End();
+
+    // Render floating Developer Prototype Lab strictly AFTER ##SpatialStageRoot ends (clean z-order & focus!).
+    renderDeveloperLabWindow(width, height);
 }
 
 }  // namespace spatial

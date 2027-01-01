@@ -34,13 +34,33 @@ void SpatialStageApp::renderPageSettings(float width, float height) {
     ImGui::Text("设置");
     ImGui::PopFont();
 
-    // Right-aligned global app-exit action on the Settings header row (keeps all 4 glass cards 0-scrollbar!)
+    // Right-aligned global app-exit + Developer Mode mirror on the Settings header row (0 vertical cost!)
     {
         ImGui::PushFont(fonts_.regular, compactSet ? typo::kCaption : typo::kBody);
         const char* exitLbl = "完全退出并还原所有音频路由";
         const float exitBtnW = ImGui::CalcTextSize(exitLbl).x + dp(24.0f);
         const float exitBtnH = dp(compactSet ? 30.0f : 34.0f);
-        ImGui::SetCursorPos(ImVec2(padX + contentW - exitBtnW, topY + (pageTitleH - exitBtnH) * 0.5f));
+        const bool devOn = config_.developerModeEnabled;
+        const bool devProto = config_.devActiveIsProto || !config_.devBaseSlot.isExactFactoryBaseline();
+        const char* devLbl = devOn ? "开发者模式：已开" : (devProto ? "开发者模式 (实验生效中)" : "开发者模式");
+        const float devBtnW = ImGui::CalcTextSize(devLbl).x + dp(24.0f);
+        const float btnGap = dp(10.0f);
+        const float exitX = padX + contentW - exitBtnW;
+        const float devX = exitX - btnGap - devBtnW;
+        const float btnY = topY + (pageTitleH - exitBtnH) * 0.5f;
+
+        ImGui::SetCursorPos(ImVec2(devX, btnY));
+        char devId[64];
+        std::snprintf(devId, sizeof(devId), "%s##set_dev_mode", devLbl);
+        if (DolbyOutlineButton(devId, ImVec2(devBtnW, exitBtnH), dpiScale_, devOn || devProto,
+                               devProto ? kColAmber : kColCyan)) {
+            toggleDeveloperMode(true);
+        }
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+            DolbyTooltip("在左侧栏底部显示开发者实时对比与实验台入口 (Ctrl+Shift+D)", dpiScale_);
+        }
+
+        ImGui::SetCursorPos(ImVec2(exitX, btnY));
         if (DolbyOutlineButton("完全退出并还原所有音频路由##set_exit", ImVec2(exitBtnW, exitBtnH), dpiScale_)) {
             requestExit();
             PostMessageW(hwnd_, WM_CLOSE, 0, 0);

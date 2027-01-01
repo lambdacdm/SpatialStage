@@ -19,6 +19,7 @@ namespace spatial {
 
 namespace {
 
+constexpr int kDspTuningVersion = 18;
 std::atomic<bool> s_smokeTestMode{ false };
 
 std::string joinWList(const std::vector<std::wstring>& v) {
@@ -326,14 +327,14 @@ SceneProfile ConfigStore::defaultSceneProfile(bool isGreen, SceneSlot slot) noex
 
     switch (slot) {
         case SceneSlot::Music:
-            // FP11.4 default Music scene (Constant-Power u^1.50 arc + 80 Hz stereo bass bypass)
+            // First-principles default Music scene (0 dB lift, 0 deg horizon, SoftGS ON, gamma=0.50, 80 Hz stereo bass)
             s.engineMode = EngineMode::WideStage3OA;
             s.roomProfile = RoomProfile::Ambient;
             s.latencyMode = LatencyMode::MusicBalanced;
             s.stretchMaxDeg = 135.0f;
             s.stretchCurve = 0.50f;
             s.ambienceAmount = 1.00f;
-            s.heightAmount = 0.20f;
+            s.heightAmount = 0.00f;
             s.leakCenter = 0.00f;
             s.vocalDirectMix = 0.00f;
             s.diffuseAmbientSend = 1.00f;
@@ -351,7 +352,7 @@ SceneProfile ConfigStore::defaultSceneProfile(bool isGreen, SceneSlot slot) noex
             s.stretchMaxDeg = 90.0f;
             s.stretchCurve = 0.50f;
             s.ambienceAmount = 0.95f;
-            s.heightAmount = 0.25f;
+            s.heightAmount = 0.00f;
             s.leakCenter = 0.00f;
             s.vocalDirectMix = isGreen ? 0.00f : 0.20f;
             s.diffuseAmbientSend = 0.95f;
@@ -367,7 +368,7 @@ SceneProfile ConfigStore::defaultSceneProfile(bool isGreen, SceneSlot slot) noex
             s.stretchMaxDeg = 90.0f;
             s.stretchCurve = 0.50f;
             s.ambienceAmount = 0.70f;
-            s.heightAmount = 0.20f;
+            s.heightAmount = 0.00f;
             s.leakCenter = 0.00f;
             s.vocalDirectMix = 0.00f;
             s.diffuseAmbientSend = 1.00f;
@@ -385,7 +386,7 @@ SceneProfile ConfigStore::defaultSceneProfile(bool isGreen, SceneSlot slot) noex
             s.stretchMaxDeg = 135.0f;
             s.stretchCurve = 0.50f;
             s.ambienceAmount = 1.00f;
-            s.heightAmount = 0.20f;
+            s.heightAmount = 0.00f;
             s.leakCenter = 0.00f;
             s.vocalDirectMix = 0.00f;
             s.diffuseAmbientSend = 1.00f;
@@ -593,6 +594,50 @@ void ConfigStore::captureSceneProfile(SceneProfile& dst, const SpatialParams& sr
     }
 }
 
+void ConfigStore::syncActiveDevSlotToParams(AppConfig& cfg) noexcept {
+    cfg.devSlotsManaged = true;
+    cfg.devBaseSlot.useDirect14 = false; // A-slot is strictly OBR 3OA Baseline
+    auto& p = cfg.params;
+    if (cfg.devActiveIsProto) {
+        const auto& s = cfg.devProtoSlot;
+        p.devProtoEnabled  = true;
+        p.devUseDirect14   = s.useDirect14;
+        p.devRoomTailMode  = std::clamp(s.roomTailMode, 0, 2);
+        p.devAngleEqLoud   = std::clamp(s.angleEqLoud, 0, 2);
+        p.devAngleEqBright = std::clamp(s.angleEqBright, 0, 1);
+        p.devObrBright     = s.obrBright;
+        p.devHeightAmount  = std::isfinite(s.heightAmount) ? std::clamp(s.heightAmount, 0.0f, 1.0f) : 0.00f;
+        p.devDirLiftDb     = std::isfinite(s.dirLiftDb) ? std::clamp(s.dirLiftDb, 0.0f, 2.0f) : 0.0f;
+        p.devGamma         = std::isfinite(s.gamma) ? std::clamp(s.gamma, 0.0f, 1.50f) : 0.50f;
+        p.devSoftGs        = s.softGs;
+    } else if (!cfg.devBaseSlot.isExactFactoryBaseline()) {
+        const auto& s = cfg.devBaseSlot;
+        p.devProtoEnabled  = true;
+        p.devUseDirect14   = false;
+        p.devRoomTailMode  = 2;
+        p.devAngleEqLoud   = std::clamp(s.angleEqLoud, 0, 2);
+        p.devAngleEqBright = std::clamp(s.angleEqBright, 0, 1);
+        p.devObrBright     = s.obrBright;
+        p.devHeightAmount  = std::isfinite(s.heightAmount) ? std::clamp(s.heightAmount, 0.0f, 1.0f) : 0.00f;
+        p.devDirLiftDb     = std::isfinite(s.dirLiftDb) ? std::clamp(s.dirLiftDb, 0.0f, 2.0f) : 0.0f;
+        p.devGamma         = std::isfinite(s.gamma) ? std::clamp(s.gamma, 0.0f, 1.50f) : 0.50f;
+        p.devSoftGs        = s.softGs;
+    } else {
+        // Exact factory Baseline OBR -> single DSP gate OFF (0.000e+00 bit-exact production parity!).
+        const auto& s = cfg.devProtoSlot;
+        p.devProtoEnabled  = false;
+        p.devUseDirect14   = s.useDirect14;
+        p.devRoomTailMode  = std::clamp(s.roomTailMode, 0, 2);
+        p.devAngleEqLoud   = std::clamp(s.angleEqLoud, 0, 2);
+        p.devAngleEqBright = std::clamp(s.angleEqBright, 0, 1);
+        p.devObrBright     = s.obrBright;
+        p.devHeightAmount  = std::isfinite(s.heightAmount) ? std::clamp(s.heightAmount, 0.0f, 1.0f) : 0.00f;
+        p.devDirLiftDb     = std::isfinite(s.dirLiftDb) ? std::clamp(s.dirLiftDb, 0.0f, 2.0f) : 0.0f;
+        p.devGamma         = std::isfinite(s.gamma) ? std::clamp(s.gamma, 0.0f, 1.50f) : 0.50f;
+        p.devSoftGs        = s.softGs;
+    }
+}
+
 bool ConfigStore::isSceneAtDefault(bool isGreen, SceneSlot slot, const SceneProfile& cur) noexcept {
     const SceneProfile def = defaultSceneProfile(isGreen, slot);
     auto nearF = [](float a, float b, float eps) noexcept { return std::abs(a - b) <= eps; };
@@ -665,7 +710,7 @@ bool ConfigStore::saveToPath(const std::wstring& path, const AppConfig& cfg, boo
     if (!f) return false;
     const auto& p = cfg.params;
 
-    f << "dspTuningVersion=17\n";
+    f << "dspTuningVersion=" << kDspTuningVersion << "\n";
     f << "cinemaRefMigrated=1\n";
     f << "activeBlueScene=" << static_cast<int>(cfg.activeBlueScene) << "\n";
     f << "activeGreenScene=" << static_cast<int>(cfg.activeGreenScene) << "\n";
@@ -696,6 +741,39 @@ bool ConfigStore::saveToPath(const std::wstring& path, const AppConfig& cfg, boo
     f << "closeToTray=" << (cfg.closeToTray ? 1 : 0) << "\n";
     f << "startMinimized=" << (cfg.startMinimized ? 1 : 0) << "\n";
     f << "launchAtLogin=" << (cfg.launchAtLogin ? 1 : 0) << "\n";
+    f << "developerMode=" << (cfg.developerModeEnabled ? 1 : 0) << "\n";
+    const bool activeProtoOut = cfg.devSlotsManaged ? cfg.devActiveIsProto : p.devProtoEnabled;
+    DevLabSlotConfig protoOut = cfg.devProtoSlot;
+    if (!cfg.devSlotsManaged) {
+        protoOut.useDirect14   = p.devUseDirect14;
+        protoOut.roomTailMode  = p.devRoomTailMode;
+        protoOut.angleEqLoud   = p.devAngleEqLoud;
+        protoOut.angleEqBright = p.devAngleEqBright;
+        protoOut.obrBright     = p.devObrBright;
+        protoOut.heightAmount  = p.devHeightAmount;
+        protoOut.dirLiftDb     = p.devDirLiftDb;
+        protoOut.gamma         = p.devGamma;
+        protoOut.softGs        = p.devSoftGs;
+    }
+    const DevLabSlotConfig& baseOut = cfg.devBaseSlot;
+    f << "devProtoEnabled=" << (activeProtoOut ? 1 : 0) << "\n";
+    f << "devUseDirect14=" << (protoOut.useDirect14 ? 1 : 0) << "\n";
+    f << "devRoomTailMode=" << std::clamp(protoOut.roomTailMode, 0, 2) << "\n";
+    f << "devAngleEqLoud=" << std::clamp(protoOut.angleEqLoud, 0, 2) << "\n";
+    f << "devAngleEqBright=" << std::clamp(protoOut.angleEqBright, 0, 1) << "\n";
+    f << "devObrBright=" << (protoOut.obrBright ? 1 : 0) << "\n";
+    f << "devHeightAmount=" << (std::isfinite(protoOut.heightAmount) ? std::clamp(protoOut.heightAmount, 0.0f, 1.0f) : 0.00f) << "\n";
+    f << "devDirLiftDb=" << (std::isfinite(protoOut.dirLiftDb) ? std::clamp(protoOut.dirLiftDb, 0.0f, 2.0f) : 0.0f) << "\n";
+    f << "devGamma=" << (std::isfinite(protoOut.gamma) ? std::clamp(protoOut.gamma, 0.0f, 1.5f) : 0.50f) << "\n";
+    f << "devSoftGs=" << (protoOut.softGs ? 1 : 0) << "\n";
+    f << "devAutoEqLoud=" << (p.devAutoEqLoud ? 1 : 0) << "\n";
+    f << "devBaseAngleEqLoud=" << std::clamp(baseOut.angleEqLoud, 0, 2) << "\n";
+    f << "devBaseAngleEqBright=" << std::clamp(baseOut.angleEqBright, 0, 1) << "\n";
+    f << "devBaseObrBright=" << (baseOut.obrBright ? 1 : 0) << "\n";
+    f << "devBaseHeightAmount=" << (std::isfinite(baseOut.heightAmount) ? std::clamp(baseOut.heightAmount, 0.0f, 1.0f) : 0.00f) << "\n";
+    f << "devBaseDirLiftDb=" << (std::isfinite(baseOut.dirLiftDb) ? std::clamp(baseOut.dirLiftDb, 0.0f, 2.0f) : 0.0f) << "\n";
+    f << "devBaseGamma=" << (std::isfinite(baseOut.gamma) ? std::clamp(baseOut.gamma, 0.0f, 1.5f) : 0.50f) << "\n";
+    f << "devBaseSoftGs=" << (baseOut.softGs ? 1 : 0) << "\n";
     f << "autoRouteApps=" << joinWList(cfg.autoRouteApps) << "\n";
     f << "gameProfiles71=" << joinWList(cfg.gameProfiles71) << "\n";
 
@@ -928,6 +1006,10 @@ bool ConfigStore::load(AppConfig& cfg, bool persistMigration) {
         initDefaultScenes(cfg);
         cfg.activeBlueScene = SceneSlot::Music;
         cfg.activeGreenScene = SceneSlot::Game;
+        cfg.devActiveIsProto = false;
+        cfg.devBaseSlot  = DevLabSlotConfig::factoryBaseline();
+        cfg.devProtoSlot = DevLabSlotConfig::factoryPrototype();
+        syncActiveDevSlotToParams(cfg);
         applySceneProfile(cfg.params, cfg.blueScenes[static_cast<size_t>(cfg.activeBlueScene)]);
         cfg.params.workshopEnabled = (cfg.activeBlueScene == SceneSlot::Workshop);
         return false;
@@ -939,10 +1021,14 @@ bool ConfigStore::loadFromPath(const std::wstring& path, AppConfig& cfg, bool pe
     initDefaultScenes(cfg);
     cfg.activeBlueScene = SceneSlot::Music;
     cfg.activeGreenScene = SceneSlot::Game;
+    cfg.devActiveIsProto = false;
+    cfg.devBaseSlot  = DevLabSlotConfig::factoryBaseline();
+    cfg.devProtoSlot = DevLabSlotConfig::factoryPrototype();
     cfg.params.userTrimDb = 0.0f; // UI removed; unconditionally scrub legacy global trim to unity 0.0 dB
 
     std::ifstream f{std::filesystem::path(path)};
     if (!f) {
+        syncActiveDevSlotToParams(cfg);
         applySceneProfile(cfg.params, cfg.blueScenes[static_cast<size_t>(cfg.activeBlueScene)]);
         cfg.params.workshopEnabled = (cfg.activeBlueScene == SceneSlot::Workshop);
         cfg.launchAtLogin = isLaunchAtLoginEnabled();
@@ -953,6 +1039,11 @@ bool ConfigStore::loadFromPath(const std::wstring& path, AppConfig& cfg, bool pe
     auto& p = cfg.params;
     int dspTuningVersion = 1;
     bool anySceneHpLoaded = false;
+    bool hasNewDevProtoKey = false;
+    bool hasLegacyDevDisable = false;
+    bool legacyDevDisableVal = false;
+    bool hasLegacyDevEqLoud = false;
+    bool legacyDevEqLoudVal = true;
 
     // Separate temporaries for legacy v<=8 migration so v9 slot fields are never clobbered!
     PresetId legacyPreset = PresetId::MusicWideStage;
@@ -1007,6 +1098,51 @@ bool ConfigStore::loadFromPath(const std::wstring& path, AppConfig& cfg, bool pe
         else if (k == "closeToTray") cfg.closeToTray = (asInt() != 0);
         else if (k == "startMinimized") cfg.startMinimized = (asInt() != 0);
         else if (k == "launchAtLogin") cfg.launchAtLogin = (asInt() != 0);
+        else if (k == "developerMode") cfg.developerModeEnabled = (asInt() != 0);
+        else if (k == "devProtoEnabled") { cfg.devActiveIsProto = (asInt() != 0); hasNewDevProtoKey = true; }
+        else if (k == "devUseDirect14")  { cfg.devProtoSlot.useDirect14   = (asInt() != 0); hasNewDevProtoKey = true; }
+        else if (k == "devRoomTailMode") { cfg.devProtoSlot.roomTailMode  = std::clamp(asInt(), 0, 2); hasNewDevProtoKey = true; }
+        else if (k == "devAngleEqLoud")  { cfg.devProtoSlot.angleEqLoud   = std::clamp(asInt(), 0, 2); hasNewDevProtoKey = true; }
+        else if (k == "devAngleEqBright"){ cfg.devProtoSlot.angleEqBright = std::clamp(asInt(), 0, 1); hasNewDevProtoKey = true; }
+        else if (k == "devObrBright")    { cfg.devProtoSlot.obrBright     = (asInt() != 0); hasNewDevProtoKey = true; }
+        else if (k == "devHeightAmount") {
+            const float val = asFlt();
+            if (std::isfinite(val)) cfg.devProtoSlot.heightAmount = std::clamp(val, 0.0f, 1.0f);
+            hasNewDevProtoKey = true;
+        }
+        else if (k == "devDirLiftDb") {
+            const float val = asFlt();
+            if (std::isfinite(val)) cfg.devProtoSlot.dirLiftDb = std::clamp(val, 0.0f, 2.0f);
+            hasNewDevProtoKey = true;
+        }
+        else if (k == "devGamma") {
+            const float val = asFlt();
+            if (std::isfinite(val)) cfg.devProtoSlot.gamma = std::clamp(val, 0.0f, 1.5f);
+            hasNewDevProtoKey = true;
+        }
+        else if (k == "devSoftGs")     { cfg.devProtoSlot.softGs = (asInt() != 0); hasNewDevProtoKey = true; }
+        else if (k == "devAutoEqLoud") { p.devAutoEqLoud = (asInt() != 0); hasNewDevProtoKey = true; }
+        else if (k == "devBaseAngleEqLoud")   { cfg.devBaseSlot.angleEqLoud   = std::clamp(asInt(), 0, 2); hasNewDevProtoKey = true; }
+        else if (k == "devBaseAngleEqBright") { cfg.devBaseSlot.angleEqBright = std::clamp(asInt(), 0, 1); hasNewDevProtoKey = true; }
+        else if (k == "devBaseObrBright")     { cfg.devBaseSlot.obrBright     = (asInt() != 0); hasNewDevProtoKey = true; }
+        else if (k == "devBaseHeightAmount") {
+            const float val = asFlt();
+            if (std::isfinite(val)) cfg.devBaseSlot.heightAmount = std::clamp(val, 0.0f, 1.0f);
+            hasNewDevProtoKey = true;
+        }
+        else if (k == "devBaseDirLiftDb") {
+            const float val = asFlt();
+            if (std::isfinite(val)) cfg.devBaseSlot.dirLiftDb = std::clamp(val, 0.0f, 2.0f);
+            hasNewDevProtoKey = true;
+        }
+        else if (k == "devBaseGamma") {
+            const float val = asFlt();
+            if (std::isfinite(val)) cfg.devBaseSlot.gamma = std::clamp(val, 0.0f, 1.5f);
+            hasNewDevProtoKey = true;
+        }
+        else if (k == "devBaseSoftGs") { cfg.devBaseSlot.softGs = (asInt() != 0); hasNewDevProtoKey = true; }
+        else if (k == "devDisableDirLift") { hasLegacyDevDisable = true; legacyDevDisableVal = (asInt() != 0); }
+        else if (k == "devDirLiftEqLoud")  { hasLegacyDevEqLoud  = true; legacyDevEqLoudVal  = (asInt() != 0); }
         else if (k == "showAdvancedDrawer" || k == "showEqExpanded") { /* Retired legacy UI flags; ignore cleanly */ }
         else if (k == "autoRouteApps") cfg.autoRouteApps = splitWList(v);
         else if (k == "gameProfiles71") cfg.gameProfiles71 = splitWList(v);
@@ -1267,7 +1403,27 @@ bool ConfigStore::loadFromPath(const std::wstring& path, AppConfig& cfg, bool pe
     // Close read handle BEFORE migration may atomically replace `path` via MoveFileExW!
     f.close();
 
-    // Seamless single-pass migration: v<=8 -> v9 (8-slot Blue/Green) -> v10 (FP11.4 Phase C defaults)
+    // Lossless fallback migration from legacy 2-flag Developer Mode (devDisableDirLift / devDirLiftEqLoud)
+    // ONLY when none of the new canonical devProto* keys were present in config.ini!
+    if (!hasNewDevProtoKey && (hasLegacyDevDisable || hasLegacyDevEqLoud)) {
+        if (legacyDevDisableVal) {
+            cfg.devActiveIsProto           = true;
+            cfg.devProtoSlot.useDirect14   = false;
+            cfg.devProtoSlot.roomTailMode  = 2;
+            cfg.devProtoSlot.angleEqLoud   = 0;
+            cfg.devProtoSlot.angleEqBright = 0;
+            cfg.devProtoSlot.obrBright     = true;
+            cfg.devProtoSlot.heightAmount  = 0.00f;
+            cfg.devProtoSlot.dirLiftDb     = 0.0f;
+            cfg.devProtoSlot.gamma         = 0.50f;
+            cfg.devProtoSlot.softGs        = true;
+        }
+        if (hasLegacyDevEqLoud) {
+            p.devAutoEqLoud = legacyDevEqLoudVal;
+        }
+    }
+
+    // Seamless single-pass migration: v<=8 -> v9 -> ... -> v18 (first-principles 0 dB / 0 deg / SoftGS defaults)
     bool migrated = false;
     if (dspTuningVersion < 9) {
         if (dspTuningVersion < 8) {
@@ -1278,7 +1434,7 @@ bool ConfigStore::loadFromPath(const std::wstring& path, AppConfig& cfg, bool pe
                     legacyActive.leakCenter = 0.00f;
                     legacyActive.vocalDirectMix = 0.00f;
                     legacyActive.diffuseAmbientSend = 1.00f;
-                    legacyActive.heightAmount = 0.20f;
+                    legacyActive.heightAmount = 0.00f;
                     legacyActive.rearAirDb = 0.00f;
                     if (dspTuningVersion < 2) legacyActive.engineMode = EngineMode::WideStage3OA;
                 }
@@ -1551,6 +1707,39 @@ bool ConfigStore::loadFromPath(const std::wstring& path, AppConfig& cfg, bool pe
         }
         migrated = true;
     }
+
+    // v18 migration: First-principles production defaults (0.0 dB dirLift, 0.0 deg horizon, SoftGS ON).
+    // Upgrades ONLY untouched legacy v<=17 defaults so custom user heights & explicit Dev Lab tweaks survive!
+    if (dspTuningVersion < 18) {
+        for (int i = 0; i < static_cast<int>(SceneSlot::Count); ++i) {
+            const auto slot = static_cast<SceneSlot>(i);
+            auto migrateV18Height = [slot](SceneProfile& s) noexcept {
+                const bool isUntouchedOld = (slot == SceneSlot::Movie)
+                    ? (std::abs(s.heightAmount - 0.25f) <= 0.005f || std::abs(s.heightAmount - 0.20f) <= 0.005f)
+                    : (std::abs(s.heightAmount - 0.20f) <= 0.005f);
+                if (isUntouchedOld) s.heightAmount = 0.00f;
+            };
+            migrateV18Height(cfg.blueScenes[static_cast<size_t>(i)]);
+            migrateV18Height(cfg.greenScenes[static_cast<size_t>(i)]);
+        }
+        const auto& b = cfg.devBaseSlot;
+        const bool isUntouchedV17Base =
+            !b.useDirect14 && b.obrBright && !b.softGs &&
+            b.angleEqLoud == 0 && b.angleEqBright == 0 &&
+            std::abs(b.heightAmount - 0.20f) <= 0.005f &&
+            std::abs(b.dirLiftDb - 2.0f) <= 0.01f &&
+            std::abs(b.gamma - 0.50f) <= 0.005f;
+        if (isUntouchedV17Base) {
+            cfg.devBaseSlot = DevLabSlotConfig::factoryBaseline();
+        }
+        if (cfg.devProtoSlot.useDirect14 && std::abs(cfg.devProtoSlot.heightAmount - 0.20f) <= 0.005f) {
+            cfg.devProtoSlot.heightAmount = 0.00f;
+        }
+        migrated = true;
+    }
+
+    // Sync Dev Lab A/B slot -> live SpatialParams STRICTLY AFTER v18 migration settles!
+    syncActiveDevSlotToParams(cfg);
 
     // Unconditional invariant on EVERY load (including hand-edited INI):
     // when eqAutoLoudnessEnabled == true, flavorUserPreampDb MUST be 0.0 dB so no stale offset stacks!

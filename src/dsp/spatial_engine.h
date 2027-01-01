@@ -1,10 +1,14 @@
 #pragma once
 
 #include <array>
+#include <memory>
+#include <mutex>
 #include <vector>
 
 #include "dsp/adjustable_room_3oa.h"
+#include "dsp/binaural_seam.h"
 #include "dsp/custom_sofa_3oa.h"
+#include "dsp/dev_direct14_renderer.h"
 #include "dsp/discrete_pinna.h"
 #include "dsp/eq_bank.h"
 #include "dsp/lr4_crossover.h"
@@ -48,6 +52,13 @@ public:
     // Deterministic synchronization barrier for unit tests & offline bench.
     void waitForAdjustableRoomIdle() { adjustableRoom_.waitForIdle(); }
     const AdjustableRoom3OADecoder& adjustableRoom() const noexcept { return adjustableRoom_; }
+
+    // Off-RT lazy allocation of Developer Mode Prototype (14ch D1 KU100 Direct + OBR PureTail).
+    // 0 bytes RAM & 0 ms boot cost on production startup; thread-safe & idempotent per sample rate.
+    bool prepareDevPrototype();
+    bool isDevPrototypePrepared() const noexcept {
+        return devDirect14Rt_.load(std::memory_order_acquire) != nullptr && obrPool_.isPureTailReady();
+    }
 
     // Set calibrated static makeup gains (dB) measured by calibrate_modes.exe.
     void setModeCalibrationDb(EngineMode mode, RoomProfile room, float gainDb) noexcept;
@@ -152,7 +163,9 @@ private:
         None = 0,
         ObrToAdj = 1, // Outgoing: obrPool_ (handoffObrProfile_), Incoming: adjustableRoom_
         AdjToObr = 2, // Outgoing: adjustableRoom_, Incoming: obrPool_ (p.roomProfile)
-        ObrToObr = 3  // Outgoing: obrPool_ (handoffObrProfile_), Incoming: obrPool_ (p.roomProfile)
+        ObrToObr = 3, // Outgoing: obrPool_ (handoffObrProfile_), Incoming: obrPool_ (p.roomProfile)
+        ObrToDev = 4, // Outgoing: obrPool_ (handoffObrProfile_), Incoming: DevDirect14 + PureTail
+        DevToObr = 5  // Outgoing: DevDirect14 + PureTail, Incoming: obrPool_ (p.roomProfile)
     };
 
     void updateInputDetector(const float* const* inCh, int numInCh, const SpatialParams& p) noexcept;
@@ -181,9 +194,24 @@ private:
                                    int upmixLatency, int obrPeak, int activeLfDelay,
                                    bool workshopScriptChanged) const noexcept;
     void clearDirtySpatializersRt() noexcept;
-    void cancelRoomHandoffRt(bool useAdjustableRoomNow) noexcept;
-    void decodeOutgoingRoomHandoffRt(bool hasDir) noexcept;
-    void blendRoomHandoffRt(float curRoomTrimDb) noexcept;
+    void cancelRoomHandoffRt(bool useAdjustableRoomNow, bool useDevDirect14Now = false) noexcept;
+    void decodeOutgoingRoomHandoffRt(bool hasDir, DevDirect14Renderer* dev14, const SpatialParams& p) noexcept;
+    void blendRoomHandoffRt(float curRoomTrimDb, double curExtraTrimGain = 1.0) noexcept;
+    void renderDevDirect14WithTailRt(DevDirect14Renderer* dev14, const SpatialParams& p,
+                                     float* dstL, float* dstR, bool updateTailTargets) noexcept;
+    const UnifiedAngleCal& computeObrAngleCalRt(const SpatialParams& p,
+                                                const DevProtoEligibility& devElig,
+                                                bool useDevDirect14,
+                                                bool useObrFlat,
+                                                bool is71Mode) const noexcept;
+    double computeDevAutoEqTrimGain(const SpatialParams& p,
+                                    const DevProtoEligibility& devElig,
+                                    bool blockUsedDevUpmix,
+                                    bool useDevDirect14,
+                                    bool useObrFlat,
+                                    const DevDirect14Renderer* dev14,
+                                    const DevDirect14Metrics& dev14Metrics,
+                                    const UnifiedAngleCal& obrAngleCal) const noexcept;
     void resetPostChainForTargetSwitch() noexcept;
     static void downmixSurroundBS775(const float* const* ch, int numCh,
                                      float* outL, float* outR, int numSamples) noexcept;
@@ -230,6 +258,10 @@ private:
     // Pre-allocated engines (switching latency mode / engine / room = 0 heap allocs!)
     Obr3OAPool obrPool_;
     AdjustableRoom3OADecoder adjustableRoom_;
+    std::mutex devProtoPrepMutex_;
+    std::unique_ptr<DevDirect14Renderer> devDirect14Owner_;
+    std::atomic<DevDirect14Renderer*> devDirect14Rt_{ nullptr };
+    bool devProtoPreparedEver_ = false;
     WideStage3OAUpmixer upmixers_[3]; // 0=VideoLowLatency, 1=MusicBalanced, 2=MusicHighRes
     LR4Crossover lr4_;
     EqBank eq_;
@@ -290,14 +322,19 @@ private:
     std::array<float, kMaxCh> topoDecayHt_{};
     std::array<float, kMaxCh> lastHtOut_{};
 
-    // Tier-1 seamless dual-renderer handoff (OBR <-> AdjustableRoom & OBR A <-> OBR B: 0 pop, 0 gap!)
+    // Tier-1 seamless dual-renderer handoff (OBR <-> AdjustableRoom, OBR A <-> OBR B, OBR <-> DevDirect14)
     RoomHandoffMode roomHandoffMode_ = RoomHandoffMode::None;
     RoomProfile handoffObrProfile_ = RoomProfile::Ambient;
+    bool handoffObrWasFlat_ = false;
     int handoffWarmupBlocks_ = 0;
     int handoffFadePos_ = 0;
     int handoffFadeTotal_ = 480;
     float handoffOldTrimGain_ = 1.0f;
     bool handoffHadDirect_ = false;
+    int handoffOldBassDelay_ = 0;
+    float handoffOldBassMidG_ = 0.82f;
+    float handoffOldBassSideG_ = 0.57f;
+    bool handoffOldBassActive_ = false;
 
     // Tray-idle Silence Auto-Sleep state (0.000e+00 bit-exact wakeup parity, zero RT allocs)
     int spatialSilentBlocks_ = 0;
@@ -310,6 +347,9 @@ private:
     uint8_t dirtyObrMask_ = 0;         // bit 0=Ambient, 1=Direct, 2=Reverberant
     uint8_t dirtyUpmixerMask_ = 0;     // bit 0=VideoLowLatency, 1=MusicBalanced, 2=MusicHighRes
     bool dirtyAdjustableRoom_ = false;
+    bool dirtyDevDirect_ = false;
+    bool dirtyPureTail_ = false;
+    bool dirtyObrFlat_ = false;
     bool dirtyDiscrete_ = false;
     bool dirtyWorkshop_ = false;
     bool dirtyLr4_ = false;
@@ -355,6 +395,8 @@ private:
     float cachedUnifiedTotalDb_ = 0.0f;
     bool lastUseDiscretePinna_ = false;
     bool lastUseAdjustableRoom_ = false;
+    bool lastUseDevDirect14_ = false;
+    bool lastUseObrFlat_ = false;
     bool lastWorkshopActive_ = false;
     RoomProfile lastWorkshopRoom_ = RoomProfile::Ambient;
     int directDrainBlocks_ = 0;
@@ -376,6 +418,28 @@ private:
     float smoothBassMidG_ = 0.82f;
     float smoothBassSideG_ = 0.57f;
     bool bassGainInited_ = false;
+    // Developer Mode Prototype 3-PureTail clickless 10 ms raised-cosine switcher (0 RT filter CPU, 0 RT allocs!)
+    int activeTailIdx_ = -1;       // -1=None, 0=ObrBright, 1=ObrNatural, 2=StudioPhysical
+    int prevTailIdx_ = -1;         // Outgoing tail during 10 ms raised-cosine crossfade
+    int tailFadeRem_ = 0;          // Remaining crossfade samples
+    int tailFadeTotal_ = 480;      // 10 ms @ sampleRate_
+    bool devTailInited_ = false;
+    double smoothDevAutoEqTrimG_ = 1.0;
+    bool devAutoEqTrimInited_ = false;
+    mutable uint64_t cachedDevAutoEqHash_ = 0;
+    mutable bool cachedDevAutoEqValid_ = false;
+    mutable double cachedDevAutoEqGain_ = 1.0;
+    mutable bool cachedObrAngleCalValid_ = false;
+    mutable uint64_t cachedObrAngleCalHash_ = 0;
+    mutable UnifiedAngleCal cachedObrAngleCal_{};
+    std::array<std::array<float, kBlockSize>, 7> devStreams7_{};
+    std::array<float*, 7> devStreams7Ptrs_{};
+    std::array<float, kBlockSize> devTailL_{};
+    std::array<float, kBlockSize> devTailR_{};
+    std::array<float, kBlockSize> devTailAltL_{};
+    std::array<float, kBlockSize> devTailAltR_{};
+    std::array<float, kBlockSize> loDelOldL_{};
+    std::array<float, kBlockSize> loDelOldR_{};
     std::array<std::array<float, kBlockSize>, kMaxCh> workIn_{};
     std::array<float*, kMaxCh> workInPtrs_{};
     std::array<float, kBlockSize> rawInPeak_{};

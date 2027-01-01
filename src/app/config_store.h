@@ -48,7 +48,7 @@ struct SceneProfile {
     float stretchMaxDeg = 135.0f;
     float stretchCurve = 0.50f;
     float ambienceAmount = 1.00f;
-    float heightAmount = 0.20f;
+    float heightAmount = 0.00f;
     float leakCenter = 0.00f;
     float vocalDirectMix = 0.00f;
     float diffuseAmbientSend = 1.00f;
@@ -135,6 +135,54 @@ struct WorkshopPresetMemory {
     };
 };
 
+struct DevLabSlotConfig {
+    bool  useDirect14   = false; // A-slot (Baseline OBR) = false; B-slot (Prototype) = true
+    int   roomTailMode  = 2;     // 0 = 纯干, 1 = 物理吸声室, 2 = 原版亮墙 (14ch only)
+    int   angleEqLoud   = 0;     // 0 = 关, 1 = 适中 50%, 2 = 全平 (works on BOTH OBR & 14ch!)
+    int   angleEqBright = 0;     // 0 = 关, 1 = 适中 50% (works on BOTH OBR & 14ch!)
+    bool  obrBright     = true;  // OBR v2 提亮 (works on BOTH OBR 3OA and 14ch!)
+    float heightAmount  = 0.00f; // [0.0, 1.0] OBR 3OA rear elevation (0.00 = pure horizontal factory; 0.20 = legacy 2.4 deg)
+    float dirLiftDb     = 0.0f;  // [0.0, 2.0] dB peripheral directional lift (0.0 dB factory; 2.0 dB = legacy)
+    float gamma         = 0.50f; // [0.00, 1.50] center peel curve gamma
+    bool  softGs        = true;  // C^1 smooth [0.05, 0.15] Gram-Schmidt orthogonal gate (true = factory)
+
+    static DevLabSlotConfig factoryBaseline() noexcept {
+        DevLabSlotConfig s{};
+        s.useDirect14   = false;
+        s.roomTailMode  = 2;
+        s.angleEqLoud   = 0;
+        s.angleEqBright = 0;
+        s.obrBright     = true;
+        s.heightAmount  = 0.00f;
+        s.dirLiftDb     = 0.0f;
+        s.gamma         = 0.50f;
+        s.softGs        = true;
+        return s;
+    }
+
+    static DevLabSlotConfig factoryPrototype() noexcept {
+        DevLabSlotConfig s{};
+        s.useDirect14   = true;
+        s.roomTailMode  = 2;
+        s.angleEqLoud   = 0;
+        s.angleEqBright = 0;
+        s.obrBright     = true;
+        s.heightAmount  = 0.00f;
+        s.dirLiftDb     = 0.0f;
+        s.gamma         = 0.50f;
+        s.softGs        = true;
+        return s;
+    }
+
+    bool isExactFactoryBaseline() const noexcept {
+        return !useDirect14 && obrBright && softGs &&
+               angleEqLoud == 0 && angleEqBright == 0 &&
+               std::abs(heightAmount) < 1e-4f &&
+               std::abs(dirLiftDb) < 1e-4f &&
+               std::abs(gamma - 0.50f) < 1e-4f;
+    }
+};
+
 struct AppConfig {
     // Active scene per signal plane (Blue = 2.0 stereo upmix, Green = native 5.1/7.1)
     SceneSlot activeBlueScene = SceneSlot::Music;
@@ -160,6 +208,11 @@ struct AppConfig {
     bool closeToTray = true;
     bool startMinimized = false;
     bool launchAtLogin = false;
+    bool developerModeEnabled = false; // Opt-in Developer A/B sidebar card (global, zero impact on scene defaults)
+    bool devActiveIsProto = false;     // Developer Lab A/B selector: false = A-slot (现版基线 OBR), true = B-slot (实验原型)
+    bool devSlotsManaged = false;      // True once initialized by ConfigStore::load or syncActiveDevSlotToParams
+    DevLabSlotConfig devBaseSlot  = DevLabSlotConfig::factoryBaseline();
+    DevLabSlotConfig devProtoSlot = DevLabSlotConfig::factoryPrototype();
 
     // Auto-route & Pre-Registered Game Profiles (lowercase exe names)
     std::vector<std::wstring> autoRouteApps = { L"spotify.exe" };
@@ -222,6 +275,9 @@ public:
     static void initDefaultScenes(AppConfig& cfg) noexcept;
     static void applySceneProfile(SpatialParams& dst, const SceneProfile& src) noexcept;
     static void captureSceneProfile(SceneProfile& dst, const SpatialParams& src) noexcept;
+    // Project active Developer Lab slot (A=Baseline OBR or B=Prototype) into cfg.params.dev*.
+    // Guarantees literal 0.000e+00 bit-exact production parity (devProtoEnabled=false) on factory Baseline!
+    static void syncActiveDevSlotToParams(AppConfig& cfg) noexcept;
     static void captureHeadphoneConfig(HeadphoneSceneConfig& dst, const AppConfig& src) noexcept;
     static bool applyHeadphoneConfig(AppConfig& dst, const HeadphoneSceneConfig& src) noexcept;
     static void mirrorLiveHeadphoneToAllScenes(AppConfig& cfg) noexcept;

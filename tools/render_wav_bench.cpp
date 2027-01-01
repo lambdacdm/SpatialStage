@@ -113,10 +113,12 @@ static bool writeWavFloat32(const std::string& path, int sr,
     f.write(reinterpret_cast<const char*>(&bits), 2);
     f.write("data", 4); f.write(reinterpret_cast<const char*>(&dataSize), 4);
 
+    std::vector<float> interleaved(static_cast<size_t>(nFrames) * 2);
     for (uint32_t i = 0; i < nFrames; ++i) {
-        f.write(reinterpret_cast<const char*>(&L[i]), 4);
-        f.write(reinterpret_cast<const char*>(&R[i]), 4);
+        interleaved[static_cast<size_t>(i) * 2]     = L[i];
+        interleaved[static_cast<size_t>(i) * 2 + 1] = R[i];
     }
+    f.write(reinterpret_cast<const char*>(interleaved.data()), static_cast<std::streamsize>(dataSize));
     return true;
 }
 
@@ -125,6 +127,9 @@ static void renderPreset(const std::string& outPath, int sr,
                          const SpatialParams& params) {
     SpatialEngine eng;
     eng.prepare(sr);
+    if (params.devProtoEnabled) {
+        eng.prepareDevPrototype();
+    }
     eng.publishParams(params);
 
     const size_t n = inL.size();
@@ -156,8 +161,27 @@ int main(int argc, char** argv) {
     std::printf("Loaded %s (%d Hz, %.2f s)\n", argv[1], sr, double(inL.size()) / sr);
 
     const std::string dir = argv[2];
-    const float ambOverride = (argc >= 4) ? static_cast<float>(std::atof(argv[3])) : 1.0f;
-    const float deg90Override = (argc >= 5) ? static_cast<float>(std::atof(argv[4])) : 90.0f;
+    bool includeDev0Db = false;
+    bool includeDevProto = false;
+    bool includeDevMatrix = false;
+    float ambOverride = 1.0f;
+    float deg90Override = 90.0f;
+    int posArg = 0;
+    for (int a = 3; a < argc; ++a) {
+        if (std::strcmp(argv[a], "--dev-0db") == 0) {
+            includeDev0Db = true;
+        } else if (std::strcmp(argv[a], "--dev-proto") == 0) {
+            includeDevProto = true;
+        } else if (std::strcmp(argv[a], "--dev-matrix") == 0) {
+            includeDevMatrix = true;
+        } else if (posArg == 0) {
+            ambOverride = static_cast<float>(std::atof(argv[a]));
+            ++posArg;
+        } else if (posArg == 1) {
+            deg90Override = static_cast<float>(std::atof(argv[a]));
+            ++posArg;
+        }
+    }
     writeWavFloat32(dir + "/01_dry.wav", sr, inL, inR);
 
     SpatialParams p;
@@ -184,6 +208,132 @@ int main(int argc, char** argv) {
 
     p.engineMode = EngineMode::VirtualStereo20;
     renderPreset(dir + "/07_stereo20_monitor.wav", sr, inL, inR, p);
+
+    if (includeDev0Db) {
+        SpatialParams p0;
+        p0.spatialEnabled = true;
+        p0.roomProfile = RoomProfile::Ambient;
+        p0.ambienceAmount = ambOverride;
+        p0.engineMode = EngineMode::WideStage3OA;
+        p0.latencyMode = LatencyMode::MusicBalanced;
+        p0.stretchCurve = 0.50f;
+        p0.rearAirDb = 0.00f;
+        p0.devProtoEnabled = true;
+        p0.devUseDirect14 = false;
+        p0.devDirLiftDb = 0.0f;
+        p0.devGamma = 0.50f;
+        p0.devSoftGs = true;
+        p0.devAutoEqLoud = true;
+
+        p0.stretchMaxDeg = 135.0f;
+        renderPreset(dir + "/08_widestage_135_dev0db.wav", sr, inL, inR, p0);
+
+        p0.stretchMaxDeg = deg90Override;
+        renderPreset(dir + "/09_widestage_90_dev0db.wav", sr, inL, inR, p0);
+
+        p0.stretchMaxDeg = 135.0f;
+        p0.devAutoEqLoud = false;
+        renderPreset(dir + "/10_widestage_135_dev0db_raw.wav", sr, inL, inR, p0);
+    }
+
+    if (includeDevProto) {
+        SpatialParams pp;
+        pp.spatialEnabled = true;
+        pp.roomProfile = RoomProfile::Ambient;
+        pp.ambienceAmount = ambOverride;
+        pp.engineMode = EngineMode::WideStage3OA;
+        pp.latencyMode = LatencyMode::MusicBalanced;
+        pp.stretchCurve = 0.50f;
+        pp.rearAirDb = 0.00f;
+        pp.devProtoEnabled = true; // Factory optimal defaults: 14ch D1 + StudioTail 3kHz + Eq50/Bright50 + 0 dB + γ=0.50 + SoftGS + AutoEq
+
+        pp.stretchMaxDeg = 135.0f;
+        renderPreset(dir + "/11_widestage_135_devproto.wav", sr, inL, inR, pp);
+
+        pp.stretchMaxDeg = deg90Override;
+        renderPreset(dir + "/12_widestage_90_devproto.wav", sr, inL, inR, pp);
+
+        pp.stretchMaxDeg = 135.0f;
+        pp.devAutoEqLoud = false;
+        renderPreset(dir + "/13_widestage_135_devproto_raw.wav", sr, inL, inR, pp);
+
+        pp.devAutoEqLoud = true;
+        pp.devRoomTailMode = 0; // Pure dry 14ch D1
+        renderPreset(dir + "/14_widestage_135_devproto_dry.wav", sr, inL, inR, pp);
+
+        pp.devRoomTailMode = 1; // Studio 4.5 kHz damped tail for A/B comparison
+        renderPreset(dir + "/15_widestage_135_devproto_studio.wav", sr, inL, inR, pp);
+    }
+
+    if (includeDevMatrix) {
+        // Full 2x2 factorial attribution matrix (+ angleEqLoud & OBR-bright ablations) at 135 deg Music Ambient:
+        //   (Renderer: Old OBR 3OA vs New 14ch KU100) x (Upmix Peripheral Lift: +2.0 dB vs 0.0 dB)
+        // Rendered with devAutoEqLoud = false so post-analysis can inspect BOTH raw & equal-loudness-normalized!
+        SpatialParams pm;
+        pm.spatialEnabled = true;
+        pm.roomProfile = RoomProfile::Ambient;
+        pm.ambienceAmount = ambOverride;
+        pm.engineMode = EngineMode::WideStage3OA;
+        pm.latencyMode = LatencyMode::MusicBalanced;
+        pm.stretchCurve = 0.50f;
+        pm.rearAirDb = 0.00f;
+        pm.stretchMaxDeg = 135.0f;
+        pm.devProtoEnabled = true;
+        pm.devAutoEqLoud = false;
+
+        // Cell A: Old OBR + 2.0 dB (exact production baseline)
+        {
+            SpatialParams c = pm;
+            c.devProtoEnabled = false;
+            renderPreset(dir + "/mA_obr_2db.wav", sr, inL, inR, c);
+        }
+        // Cell B: Old OBR + 0.0 dB (only upmix 2dB -> 0dB, same OBR 3OA renderer)
+        {
+            SpatialParams c = pm;
+            c.devUseDirect14 = false;
+            c.devDirLiftDb = 0.0f;
+            c.devSoftGs = true;
+            renderPreset(dir + "/mB_obr_0db.wav", sr, inL, inR, c);
+        }
+        // Cell C: New 14ch (default EqLoud=50%, EqBright=50%, ObrBright=ON, ObrTail) + 2.0 dB upmix lift
+        {
+            SpatialParams c = pm;
+            c.devUseDirect14 = true;
+            c.devDirLiftDb = 2.0f;
+            renderPreset(dir + "/mC_new14_2db.wav", sr, inL, inR, c);
+        }
+        // Cell D: New 14ch (default EqLoud=50%, EqBright=50%, ObrBright=ON, ObrTail) + 0.0 dB upmix lift (FULL NEW PROTO)
+        {
+            SpatialParams c = pm;
+            c.devUseDirect14 = true;
+            c.devDirLiftDb = 0.0f;
+            renderPreset(dir + "/mD_new14_0db.wav", sr, inL, inR, c);
+        }
+        // Sub-ablation E: New 14ch with EqLoud=0% (OFF) + 2.0 dB (separates raw 14ch KU100 from AngleEqLoud!)
+        {
+            SpatialParams c = pm;
+            c.devUseDirect14 = true;
+            c.devAngleEqLoud = 0;
+            c.devDirLiftDb = 2.0f;
+            renderPreset(dir + "/mE_new14_eql0_2db.wav", sr, inL, inR, c);
+        }
+        // Sub-ablation F: New 14ch with EqLoud=0% (OFF) + 0.0 dB
+        {
+            SpatialParams c = pm;
+            c.devUseDirect14 = true;
+            c.devAngleEqLoud = 0;
+            c.devDirLiftDb = 0.0f;
+            renderPreset(dir + "/mF_new14_eql0_0db.wav", sr, inL, inR, c);
+        }
+        // Sub-ablation G: New 14ch with EqLoud=100% (Full flat) + 0.0 dB
+        {
+            SpatialParams c = pm;
+            c.devUseDirect14 = true;
+            c.devAngleEqLoud = 2;
+            c.devDirLiftDb = 0.0f;
+            renderPreset(dir + "/mG_new14_eql100_0db.wav", sr, inL, inR, c);
+        }
+    }
 
     std::printf("Done! Audition files in %s on HD 490 Pro.\n", dir.c_str());
     return 0;

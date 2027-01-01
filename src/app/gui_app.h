@@ -53,6 +53,7 @@ public:
     void toggleSpatialEnabled(bool showOsd = true);
     void abortHearingTest() noexcept;
     void selectScene(SceneSlot slot, bool isManual = true, bool showOsd = true);
+    void onDevAbGlobalHotkey();
     void resetCurrentSceneToDefault();
     void requestGlobalSpatialMode(bool enable, bool showOsd = true);
 
@@ -106,6 +107,17 @@ public:
             activePage_ = AppPage::Soundstage;
             soundstageAdvOpen_ = true;
         }
+    }
+    void smokeEnableDevMode(bool openSidebar = true, bool openLab = false, bool enableProto = false) {
+        if (!smokeTestMode_) return;
+        config_.developerModeEnabled = openSidebar;
+        devLabWindowOpen_ = openSidebar && openLab;
+        config_.devActiveIsProto = enableProto;
+        ConfigStore::syncActiveDevSlotToParams(config_);
+        if (config_.params.devProtoEnabled) {
+            engine_.prepareDevPrototype();
+        }
+        engine_.publishParams(config_.params);
     }
     void smokeSetRoomAndDist(VirtualRoom room, float distM) {
         if (!smokeTestMode_) return;
@@ -161,6 +173,7 @@ private:
     void applyActiveSceneToParams() noexcept;
     void syncActiveParamsToCurrentScene() noexcept;
     void pushParamsAndSave(bool saveToDisk = false);
+    void pushDevLabParams(bool saveToDisk = false);
     void reprepareEngineForSampleRate(int targetSampleRate);
     void updateBlueGreenStateMachine();
     void updateGamePresetStateMachine();
@@ -178,6 +191,13 @@ private:
     void renderOutputModeRibbon();
     void renderSlimBanners();
     void renderLeftPresetSidebar(float width, float height);
+    DevProtoEligibility computeDevProtoUiEligibility() const noexcept;
+    void toggleDeveloperMode(bool saveNow = false);
+    void setDevProtoEnabled(bool enable, bool showOsd = false, bool forceOsd = false);
+    void resetDevLabToDefaults();
+    void syncDevAbHotkey();
+    void renderDeveloperSidebarCard(float width, float availH, bool tightCard);
+    void renderDeveloperLabWindow(float rootW, float rootH);
     void renderLiveSceneAppStrip(SceneSlot slot, bool isGreen, float width, float stripH);
     void renderPageSoundstage(float width, float height);
     void renderSoundstageOnboardingCard(ImDrawList* rdl, float colPadX, float colPadTop, float rw);
@@ -335,6 +355,10 @@ private:
     int appsSubTab_ = 0;
     int eqSubTab_ = 0; // 0 = 曲线 (Stage-B Pro-Q), 1 = 耳机 (Stage-A AutoEq)
     bool soundstageAdvOpen_ = false;
+    bool devLabWindowOpen_ = false;     // Strictly runtime-only (false on cold boot, never persisted to INI)
+    bool devLabWindowFocused_ = false;  // Guards Pro-Q Delete/Backspace while floating Lab has focus
+    ImVec2 devLabPosDp_{ 0.0f, 0.0f };  // Logical dp position of floating Lab (clamped on DPI/resize)
+    bool devLabPosInited_ = false;
     EngineMode preferred71Engine_ = EngineMode::WideStage71OBR;
 
     // Domain UI states & caches (defined in gui_ui_state.h)

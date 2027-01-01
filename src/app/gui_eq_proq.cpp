@@ -970,8 +970,8 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
         proQ_.dragLockedX = false;
     }
 
-    // Delete/Backspace key deletes selected band (strictly guarded against active InputText!)
-    if (!io.WantTextInput && !ImGui::IsAnyItemActive() && !anyPopupOpen && nodesVisible &&
+    // Delete/Backspace key deletes selected band (strictly guarded against active InputText & floating Dev Lab!)
+    if (!io.WantTextInput && !ImGui::IsAnyItemActive() && !anyPopupOpen && !devLabWindowFocused_ && nodesVisible &&
         proQ_.selectedBand >= 0 && proQ_.selectedBand < p.flavorPeqCount &&
         (ImGui::IsKeyPressed(ImGuiKey_Delete, false) || ImGui::IsKeyPressed(ImGuiKey_Backspace, false))) {
         commitPendingInspectorEdit();
@@ -1898,7 +1898,8 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
         const ImVec2 rp0(winP0.x + rowBaseX, winP0.y + nextRowY);
         const ImVec2 rp1(rp0.x + rowWorkW, rp0.y + rowH);
         const bool hpRowLive = masterOnNow && p.hpCalEqEnabled && !hpPausedNow;
-        const bool rowHov = ImGui::IsMouseHoveringRect(rp0, rp1);
+        const bool rowHov = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
+                            ImGui::IsMouseHoveringRect(rp0, rp1);
 
         // Exact 1:1 canvas-matching 3 px leftmost semantic rail:
         //   Gold (multi-curve & HP curve visible) / Cyan (single-curve HP visible) / Grey (off/paused/hidden)
@@ -2062,7 +2063,8 @@ void SpatialStageApp::renderEqualizerProQSubPage(float width, float height,
         const ImVec2 rowLocalStart(rowBaseX, nextRowY);
         const ImVec2 rp0(winP0.x + rowBaseX, winP0.y + nextRowY);
         const ImVec2 rp1(rp0.x + rowWorkW, rp0.y + rowH);
-        const bool rowHov = ImGui::IsMouseHoveringRect(rp0, rp1);
+        const bool rowHov = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
+                            ImGui::IsMouseHoveringRect(rp0, rp1);
         if (rowHov) nextHoveredRow = i;
 
         // Scheme B visual semantics:

@@ -7,6 +7,10 @@
 namespace spatial {
 
 TrayAndHotkey::~TrayAndHotkey() {
+    if (hwnd_) {
+        unregisterHotkey(hwnd_);
+        unregisterDevAbHotkey(hwnd_);
+    }
     destroyTray();
     if (iconActive_) DestroyIcon(iconActive_);
     if (iconMuted_) DestroyIcon(iconMuted_);
@@ -158,6 +162,20 @@ void TrayAndHotkey::unregisterHotkey(HWND hwnd) {
     if (hotkeyOk_ && hwnd) {
         UnregisterHotKey(hwnd, kGlobalHotkeyId);
         hotkeyOk_ = false;
+    }
+}
+
+bool TrayAndHotkey::registerDevAbHotkey(HWND hwnd) {
+    unregisterDevAbHotkey(hwnd);
+    if (!hwnd) return false;
+    devAbHotkeyOk_ = (RegisterHotKey(hwnd, kDevAbHotkeyId, MOD_WIN | MOD_ALT | MOD_NOREPEAT, 'N') != FALSE);
+    return devAbHotkeyOk_;
+}
+
+void TrayAndHotkey::unregisterDevAbHotkey(HWND hwnd) {
+    if (devAbHotkeyOk_ && hwnd) {
+        UnregisterHotKey(hwnd, kDevAbHotkeyId);
+        devAbHotkeyOk_ = false;
     }
 }
 

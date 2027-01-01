@@ -22,6 +22,10 @@ void SpatialEngine::enableAudioThreadFtzDaz() noexcept {
 }
 
 bool SpatialEngine::prepare(int sampleRate) {
+    std::lock_guard<std::mutex> devLock(devProtoPrepMutex_);
+    devDirect14Rt_.store(nullptr, std::memory_order_release);
+    devDirect14Owner_.reset();
+
     sampleRate_ = sampleRate;
     atomicSampleRate_.store(sampleRate, std::memory_order_release);
     if (!obrPool_.prepare(sampleRate, kBlockSize)) {
@@ -124,11 +128,46 @@ bool SpatialEngine::prepare(int sampleRate) {
         handoffShPtrs_[q] = handoffSh_[q].data();
     }
     for (int c = 0; c < 8; ++c) earyWin8Ptrs_[c] = earyWin8_[c].data();
+    for (int s = 0; s < 7; ++s) devStreams7Ptrs_[s] = devStreams7_[s].data();
 
     transitionFadeTotal_ = std::max(64, sampleRate / 100); // 10 ms
     topoDecayTotal_ = std::max(64, sampleRate / 200);      // 5 ms C1 cosine release
     handoffFadeTotal_ = transitionFadeTotal_;
+    tailFadeTotal_ = transitionFadeTotal_;
+
+    // If Developer Prototype was previously prepared (or active across an audio device sample-rate change),
+    // automatically rebuild it off-RT for the new sample rate. Production boot stays 0 bytes / 0 ms!
+    if (devProtoPreparedEver_ || lastPublishedParams_.devProtoEnabled) {
+        auto r = std::make_unique<DevDirect14Renderer>();
+        if (r->prepare(sampleRate_) && obrPool_.ensurePureTailPrepared()) {
+            devDirect14Owner_ = std::move(r);
+            devDirect14Rt_.store(devDirect14Owner_.get(), std::memory_order_release);
+            devProtoPreparedEver_ = true;
+        }
+    }
+
     reset();
+    publishedAlgoLatencySamples_.store(computePublishedAlgoLatency(lastPublishedParams_), std::memory_order_release);
+    return true;
+}
+
+bool SpatialEngine::prepareDevPrototype() {
+    std::lock_guard<std::mutex> devLock(devProtoPrepMutex_);
+    if (devDirect14Rt_.load(std::memory_order_acquire) != nullptr && obrPool_.isPureTailReady()) {
+        return true;
+    }
+    if (!obrPool_.ensurePureTailPrepared()) {
+        return false;
+    }
+    if (!devDirect14Owner_) {
+        auto r = std::make_unique<DevDirect14Renderer>();
+        if (!r->prepare(sampleRate_)) {
+            return false;
+        }
+        devDirect14Owner_ = std::move(r);
+    }
+    devDirect14Rt_.store(devDirect14Owner_.get(), std::memory_order_release);
+    devProtoPreparedEver_ = true;
     publishedAlgoLatencySamples_.store(computePublishedAlgoLatency(lastPublishedParams_), std::memory_order_release);
     return true;
 }
@@ -154,9 +193,14 @@ void SpatialEngine::reset() noexcept {
     hearingTestGen_.reset();
     discreteConvolver_.resetRtState();
     adjustableRoom_.resetRtState();
+    if (auto* d14 = devDirect14Rt_.load(std::memory_order_acquire)) {
+        d14->resetRtState();
+    }
     radarAudition_.reset();
     lastUseDiscretePinna_ = false;
     lastUseAdjustableRoom_ = false;
+    lastUseDevDirect14_ = false;
+    lastUseObrFlat_ = false;
     leveler_.reset();
     limiter_.reset();
     lfeLpf_.reset();
@@ -205,10 +249,15 @@ void SpatialEngine::reset() noexcept {
     lastHtOut_.fill(0.0f);
     roomHandoffMode_ = RoomHandoffMode::None;
     handoffObrProfile_ = RoomProfile::Ambient;
+    handoffObrWasFlat_ = false;
     handoffWarmupBlocks_ = 0;
     handoffFadePos_ = 0;
     handoffOldTrimGain_ = 1.0f;
     handoffHadDirect_ = false;
+    handoffOldBassDelay_ = 0;
+    handoffOldBassMidG_ = 0.82f;
+    handoffOldBassSideG_ = 0.57f;
+    handoffOldBassActive_ = false;
     directDrainBlocks_ = 0;
     nativeDirectDrainBlocks_ = 0;
     spatialSilentBlocks_ = 0;
@@ -219,6 +268,8 @@ void SpatialEngine::reset() noexcept {
     dirtyObrMask_ = 0;
     dirtyUpmixerMask_ = 0;
     dirtyAdjustableRoom_ = false;
+    dirtyDevDirect_ = false;
+    dirtyPureTail_ = false;
     dirtyDiscrete_ = false;
     dirtyWorkshop_ = false;
     dirtyLr4_ = false;
@@ -245,6 +296,14 @@ void SpatialEngine::reset() noexcept {
     cachedUnifiedAutoDb_ = 0.0f;
     cachedUnifiedTotalDb_ = 0.0f;
     bassGainInited_ = false;
+    activeTailIdx_ = -1;
+    prevTailIdx_ = -1;
+    tailFadeRem_ = 0;
+    devTailInited_ = false;
+    smoothDevAutoEqTrimG_ = 1.0;
+    devAutoEqTrimInited_ = false;
+    cachedDevAutoEqValid_ = false;
+    cachedObrAngleCalValid_ = false;
     inRmsAcc_ = 0.0f;
     outRmsAcc_ = 0.0f;
 }
@@ -390,10 +449,15 @@ int SpatialEngine::computePublishedAlgoLatency(const SpatialParams& p) const noe
             useAdj = (adjEar != 0) || !isNativeObrRoomPath(p.virtualRoom, p.roomProfile, p.listeningDistanceM);
         }
     }
+    const auto* dev14Pub = devDirect14Rt_.load(std::memory_order_acquire);
+    const DevProtoEligibility devEligPub = evaluateDevProtoEligibility(p, assumedNative);
+    const bool useDev14Pub = isHp && !useDisc && !useAdj && devEligPub.direct14Active &&
+                             dev14Pub != nullptr && dev14Pub->isReady() && obrPool_.isPureTailReady();
     const int obrPeak = isHp
         ? (useDisc ? discreteConvolver_.activeMetricsRt().peakDelaySamples
                    : (useAdj ? adjustableRoom_.publishedPeakDelaySamples()
-                             : obrPool_.measuredDirectPeakDelay()))
+                             : (useDev14Pub ? dev14Pub->metricsRt().peakDelaySamples
+                                            : obrPool_.measuredDirectPeakDelay())))
         : 0;
     if (p.workshopEnabled) {
         return workshop_.currentLatencySamples(assumedNative) + obrPeak + limDelay;
@@ -501,6 +565,23 @@ void SpatialEngine::clearDirtySpatializersRt() noexcept {
         adjustableRoom_.resetRtState();
         dirtyAdjustableRoom_ = false;
     }
+    if (dirtyDevDirect_) {
+        if (auto* d14 = devDirect14Rt_.load(std::memory_order_acquire)) {
+            d14->resetRtState();
+        }
+        dirtyDevDirect_ = false;
+    }
+    if (dirtyPureTail_) {
+        obrPool_.clearAllPureTailStates();
+        activeTailIdx_ = -1;
+        prevTailIdx_ = -1;
+        tailFadeRem_ = 0;
+        dirtyPureTail_ = false;
+    }
+    if (dirtyObrFlat_) {
+        obrPool_.clearAllFlatStates();
+        dirtyObrFlat_ = false;
+    }
     if (dirtyDiscrete_) {
         discreteConvolver_.resetRtState();
         dirtyDiscrete_ = false;
@@ -553,42 +634,296 @@ void SpatialEngine::clearDirtySpatializersRt() noexcept {
     topoUseCosineFade_ = false;
     hasProcessedActiveBlock_ = false;
     roomHandoffMode_ = RoomHandoffMode::None;
+    handoffObrWasFlat_ = false;
     handoffWarmupBlocks_ = 0;
     handoffFadePos_ = 0;
     handoffHadDirect_ = false;
+    handoffOldBassActive_ = false;
     spatialSilentBlocks_ = 0;
     lastWetExactZero_ = true;
     spatialParamHashInited_ = false;
     silenceAutoSleeping_.store(false, std::memory_order_relaxed);
     bassGainInited_ = false;
+    activeTailIdx_ = -1;
+    prevTailIdx_ = -1;
+    tailFadeRem_ = 0;
+    devTailInited_ = false;
+    smoothDevAutoEqTrimG_ = 1.0;
+    devAutoEqTrimInited_ = false;
+    cachedDevAutoEqValid_ = false;
+    cachedObrAngleCalValid_ = false;
     nativeGainsInited_ = false;
     lastUseAdjustableRoom_ = false;
+    lastUseDevDirect14_ = false;
+    lastUseObrFlat_ = false;
 }
 
-void SpatialEngine::cancelRoomHandoffRt(bool useAdjustableRoomNow) noexcept {
+void SpatialEngine::cancelRoomHandoffRt(bool useAdjustableRoomNow, bool useDevDirect14Now) noexcept {
     if (roomHandoffMode_ == RoomHandoffMode::None) return;
     const RoomHandoffMode oldMode = roomHandoffMode_;
+    const bool oldWasFlat = handoffObrWasFlat_;
     roomHandoffMode_ = RoomHandoffMode::None;
+    handoffObrWasFlat_ = false;
     handoffWarmupBlocks_ = 0;
     handoffFadePos_ = 0;
     handoffHadDirect_ = false;
+    handoffOldBassActive_ = false;
     if (oldMode == RoomHandoffMode::ObrToAdj) {
         obrPool_.clearAllStates();
     } else if (oldMode == RoomHandoffMode::AdjToObr) {
         if (!useAdjustableRoomNow) adjustableRoom_.resetRtState();
-    } else if (oldMode == RoomHandoffMode::ObrToObr) {
-        obrPool_.clearProfileState(handoffObrProfile_);
+    } else if (oldMode == RoomHandoffMode::ObrToObr || oldMode == RoomHandoffMode::ObrToDev) {
+        if (oldWasFlat) obrPool_.clearFlatProfileState(handoffObrProfile_);
+        else            obrPool_.clearProfileState(handoffObrProfile_);
+        if (oldMode == RoomHandoffMode::ObrToDev) {
+            if (oldWasFlat) obrPool_.clearFlatProfileState(RoomProfile::Direct);
+            else            obrPool_.clearProfileState(RoomProfile::Direct);
+            directDrainBlocks_ = 0;
+        }
+    } else if (oldMode == RoomHandoffMode::DevToObr) {
+        if (!useDevDirect14Now) {
+            if (auto* d14 = devDirect14Rt_.load(std::memory_order_acquire)) {
+                d14->resetRtState();
+            }
+            obrPool_.clearAllPureTailStates();
+            activeTailIdx_ = -1;
+            prevTailIdx_ = -1;
+            tailFadeRem_ = 0;
+            devTailInited_ = false;
+        }
     }
 }
 
-void SpatialEngine::decodeOutgoingRoomHandoffRt(bool hasDir) noexcept {
+void SpatialEngine::renderDevDirect14WithTailRt(DevDirect14Renderer* dev14, const SpatialParams& p,
+                                                float* dstL, float* dstR,
+                                                bool updateTailTargets) noexcept {
+    dev14->processBlockRt(devStreams7Ptrs_.data(), dstL, dstR);
+    dirtyDevDirect_ = true;
+
+    if (updateTailTargets) {
+        int desiredTailIdx = -1;
+        if (p.roomProfile == RoomProfile::Ambient) {
+            const int tm = std::clamp(p.devRoomTailMode, 0, 2);
+            if (tm == 1) {
+                desiredTailIdx = static_cast<int>(PureTailKind::StudioPhysical);
+            } else if (tm == 2) {
+                desiredTailIdx = static_cast<int>(p.devObrBright ? PureTailKind::ObrBright : PureTailKind::ObrNatural);
+            }
+        }
+        if (!devTailInited_) {
+            activeTailIdx_ = desiredTailIdx;
+            prevTailIdx_ = desiredTailIdx;
+            tailFadeRem_ = 0;
+            devTailInited_ = true;
+        } else if (desiredTailIdx != activeTailIdx_) {
+            if (tailFadeRem_ > 0 && prevTailIdx_ >= 0 && prevTailIdx_ != desiredTailIdx && prevTailIdx_ != activeTailIdx_) {
+                obrPool_.clearPureTailState(static_cast<PureTailKind>(prevTailIdx_));
+            }
+            prevTailIdx_ = activeTailIdx_;
+            activeTailIdx_ = desiredTailIdx;
+            if (activeTailIdx_ >= 0 && activeTailIdx_ != prevTailIdx_) {
+                obrPool_.clearPureTailState(static_cast<PureTailKind>(activeTailIdx_));
+            }
+            tailFadeRem_ = tailFadeTotal_;
+        }
+    }
+
+    if (tailFadeRem_ > 0 && prevTailIdx_ != activeTailIdx_) {
+        if (activeTailIdx_ >= 0) {
+            obrPool_.decodePureTail(static_cast<PureTailKind>(activeTailIdx_),
+                                    shAmbPtrs_.data(), devTailL_.data(), devTailR_.data(), false);
+            dirtyPureTail_ = true;
+        } else {
+            std::memset(devTailL_.data(), 0, sizeof(float) * kBlockSize);
+            std::memset(devTailR_.data(), 0, sizeof(float) * kBlockSize);
+        }
+        if (prevTailIdx_ >= 0) {
+            obrPool_.decodePureTail(static_cast<PureTailKind>(prevTailIdx_),
+                                    shAmbPtrs_.data(), devTailAltL_.data(), devTailAltR_.data(), false);
+            dirtyPureTail_ = true;
+        } else {
+            std::memset(devTailAltL_.data(), 0, sizeof(float) * kBlockSize);
+            std::memset(devTailAltR_.data(), 0, sizeof(float) * kBlockSize);
+        }
+        constexpr float kPiLocal = 3.14159265358979323846f;
+        const float invTot = 1.0f / static_cast<float>(std::max(1, tailFadeTotal_));
+        for (int i = 0; i < kBlockSize; ++i) {
+            if (tailFadeRem_ > 0) {
+                const float t = 1.0f - static_cast<float>(tailFadeRem_) * invTot;
+                const float w = 0.5f * (1.0f - std::cos(kPiLocal * t));
+                dstL[i] += devTailAltL_[i] * (1.0f - w) + devTailL_[i] * w;
+                dstR[i] += devTailAltR_[i] * (1.0f - w) + devTailR_[i] * w;
+                --tailFadeRem_;
+            } else {
+                dstL[i] += devTailL_[i];
+                dstR[i] += devTailR_[i];
+            }
+        }
+        if (tailFadeRem_ == 0) {
+            if (prevTailIdx_ >= 0 && prevTailIdx_ != activeTailIdx_) {
+                obrPool_.clearPureTailState(static_cast<PureTailKind>(prevTailIdx_));
+            }
+            prevTailIdx_ = activeTailIdx_;
+        }
+    } else if (activeTailIdx_ >= 0) {
+        obrPool_.decodePureTail(static_cast<PureTailKind>(activeTailIdx_),
+                                shAmbPtrs_.data(), dstL, dstR, /*accumulate=*/true);
+        dirtyPureTail_ = true;
+    }
+}
+
+const UnifiedAngleCal& SpatialEngine::computeObrAngleCalRt(const SpatialParams& p,
+                                                           const DevProtoEligibility& devElig,
+                                                           bool useDevDirect14,
+                                                           bool useObrFlat,
+                                                           bool is71Mode) const noexcept {
+    static const UnifiedAngleCal kUnity{};
+    if (!p.devProtoEnabled || useDevDirect14 || !devElig.angleCalEligible || !obrPool_.isPureTailReady()) {
+        return kUnity;
+    }
+    const int eqL = std::clamp(p.devAngleEqLoud, 0, 2);
+    const int eqB = std::clamp(p.devAngleEqBright, 0, 1);
+    if (eqL == 0 && eqB == 0) {
+        return kUnity;
+    }
+
+    auto mix64 = [](uint64_t& h, uint64_t v) noexcept {
+        h ^= v;
+        h *= 1099511628211ULL;
+    };
+    auto mixF = [&](uint64_t& h, float f) noexcept {
+        uint32_t bits = 0;
+        std::memcpy(&bits, &f, sizeof(bits));
+        if (bits == 0x80000000u) bits = 0u;
+        mix64(h, static_cast<uint64_t>(bits));
+    };
+
+    const int gramIdx = obrAnalyticGramIndex(p.roomProfile, useObrFlat);
+    const float st = std::isfinite(p.stretchMaxDeg) ? std::clamp(p.stretchMaxDeg, 30.0f, 135.0f) : 135.0f;
+    const float ht = std::isfinite(p.devHeightAmount) ? std::clamp(p.devHeightAmount, 0.0f, 1.0f) : 0.0f;
+    const float lk = std::isfinite(p.leakCenter) ? std::clamp(p.leakCenter, 0.0f, 1.5f) : 0.0f;
+    const float autoSide = obrPool_.roomCal(p.roomProfile).autoSideDeg;
+
+    uint64_t h = 14695981039346656037ULL;
+    mix64(h, static_cast<uint64_t>(gramIdx));
+    mix64(h, is71Mode ? 1u : 0u);
+    mix64(h, static_cast<uint64_t>(eqL));
+    mix64(h, static_cast<uint64_t>(eqB));
+    mixF(h, st);
+    mixF(h, ht);
+    mixF(h, lk);
+    mixF(h, autoSide);
+
+    if (!cachedObrAngleCalValid_ || h != cachedObrAngleCalHash_) {
+        cachedObrAngleCal_ = computeObrAngleCalibration(
+            obrPool_.analyticLoudRef(), gramIdx, st, autoSide, ht, lk, is71Mode, eqL, eqB);
+        cachedObrAngleCalHash_ = h;
+        cachedObrAngleCalValid_ = true;
+    }
+    return cachedObrAngleCal_;
+}
+
+double SpatialEngine::computeDevAutoEqTrimGain(const SpatialParams& p,
+                                               const DevProtoEligibility& devElig,
+                                               bool blockUsedDevUpmix,
+                                               bool useDevDirect14,
+                                               bool useObrFlat,
+                                               const DevDirect14Renderer* dev14,
+                                               const DevDirect14Metrics& dev14Metrics,
+                                               const UnifiedAngleCal& obrAngleCal) const noexcept {
+    if (!blockUsedDevUpmix || !p.devProtoEnabled || !p.devAutoEqLoud) {
+        return 1.0;
+    }
+    if (!obrPool_.isPureTailReady()) {
+        return 1.0;
+    }
+
+    auto mix64 = [](uint64_t& h, uint64_t v) noexcept {
+        h ^= v;
+        h *= 1099511628211ULL;
+    };
+    auto mixF = [&](uint64_t& h, float f) noexcept {
+        uint32_t bits = 0;
+        std::memcpy(&bits, &f, sizeof(bits));
+        if (bits == 0x80000000u) bits = 0u;
+        mix64(h, static_cast<uint64_t>(bits));
+    };
+
+    const bool effObrBright = useDevDirect14 ? p.devObrBright : !useObrFlat;
+    const int effEqL = (useDevDirect14 || devElig.angleCalEligible) ? std::clamp(p.devAngleEqLoud, 0, 2) : 0;
+    const int effEqB = (useDevDirect14 || devElig.angleCalEligible) ? std::clamp(p.devAngleEqBright, 0, 1) : 0;
+    const float effHt = std::isfinite(p.devHeightAmount) ? std::clamp(p.devHeightAmount, 0.0f, 1.0f) : 0.00f;
+    const float effLift = std::isfinite(p.devDirLiftDb) ? std::clamp(p.devDirLiftDb, 0.0f, 2.0f) : 0.0f;
+    const float effGamma = std::isfinite(p.devGamma) ? std::clamp(p.devGamma, 0.0f, 1.50f) : 0.50f;
+
+    uint64_t h = 14695981039346656037ULL;
+    mix64(h, useDevDirect14 ? 1u : 0u);
+    mix64(h, static_cast<uint64_t>(p.roomProfile));
+    mix64(h, static_cast<uint64_t>(std::clamp(p.devRoomTailMode, 0, 2)));
+    mix64(h, effObrBright ? 1u : 0u);
+    mix64(h, static_cast<uint64_t>(effEqL));
+    mix64(h, static_cast<uint64_t>(effEqB));
+    mix64(h, p.devSoftGs ? 1u : 0u);
+    mixF(h, std::isfinite(p.stretchMaxDeg) ? std::clamp(p.stretchMaxDeg, 30.0f, 135.0f) : 135.0f);
+    mixF(h, std::isfinite(p.leakCenter) ? std::clamp(p.leakCenter, 0.0f, 1.5f) : 0.0f);
+    mixF(h, effHt);
+    mixF(h, effLift);
+    mixF(h, effGamma);
+    mix64(h, useDevDirect14 ? static_cast<uint64_t>(dev14Metrics.slotGen) : 0u);
+    if (!useDevDirect14) {
+        mixF(h, obrAngleCal.rearBrightAlpha);
+        for (int s = 0; s < kHorizDirectStreams; ++s) mixF(h, obrAngleCal.streamGain[static_cast<size_t>(s)]);
+    }
+
+    if (!cachedDevAutoEqValid_ || h != cachedDevAutoEqHash_) {
+        const double eqTrimDb = DevDirect14Renderer::computeAnalyticalAutoEqDbRt(
+            obrPool_.analyticLoudRef(),
+            obrPool_.roomCal(p.roomProfile),
+            p.roomProfile,
+            useDevDirect14,
+            p.devRoomTailMode,
+            effObrBright,
+            p.stretchMaxDeg,
+            p.leakCenter,
+            effLift,
+            effGamma,
+            dev14,
+            effHt,
+            p.devSoftGs,
+            (!useDevDirect14 && obrAngleCal.hasNonUnityGain) ? obrAngleCal.streamGain.data() : nullptr,
+            !useDevDirect14 ? obrAngleCal.rearBrightAlpha : 0.0f);
+        cachedDevAutoEqGain_ = (std::abs(eqTrimDb) > 1e-4) ? std::pow(10.0, eqTrimDb / 20.0) : 1.0;
+        cachedDevAutoEqHash_ = h;
+        cachedDevAutoEqValid_ = true;
+    }
+    return cachedDevAutoEqGain_;
+}
+
+void SpatialEngine::decodeOutgoingRoomHandoffRt(bool hasDir, DevDirect14Renderer* dev14,
+                                                const SpatialParams& p) noexcept {
     if (roomHandoffMode_ == RoomHandoffMode::None) return;
     if (roomHandoffMode_ == RoomHandoffMode::AdjToObr) {
         adjustableRoom_.processDual3OA(shAmbPtrs_.data(), hasDir ? shDirPtrs_.data() : nullptr,
                                        hasDir, altWetL_.data(), altWetR_.data());
         dirtyAdjustableRoom_ = true;
+    } else if (roomHandoffMode_ == RoomHandoffMode::DevToObr) {
+        if (dev14) {
+            renderDevDirect14WithTailRt(dev14, p, altWetL_.data(), altWetR_.data(), /*updateTailTargets=*/false);
+        } else {
+            std::memset(altWetL_.data(), 0, sizeof(float) * kBlockSize);
+            std::memset(altWetR_.data(), 0, sizeof(float) * kBlockSize);
+        }
     } else {
-        // ObrToAdj or ObrToObr (outgoing is obrPool_ at handoffObrProfile_)
+        // ObrToAdj, ObrToObr, or ObrToDev (outgoing is obrPool_ at handoffObrProfile_, bright or flat!)
+        auto decodeOutgoingObr = [&](RoomProfile rp, const float* const* sh, bool accum) noexcept {
+            if (handoffObrWasFlat_ && (rp == RoomProfile::Ambient || rp == RoomProfile::Direct)) {
+                obrPool_.decode3OAFlat(rp, sh, altWetL_.data(), altWetR_.data(), accum);
+                dirtyObrFlat_ = true;
+            } else {
+                obrPool_.decode3OA(rp, sh, altWetL_.data(), altWetR_.data(), accum);
+                dirtyObrMask_ |= static_cast<uint8_t>(1u << std::clamp(static_cast<int>(rp), 0, 2));
+            }
+        };
         if (handoffObrProfile_ == RoomProfile::Direct) {
             if (hasDir) {
                 for (int q = 0; q < 16; ++q) {
@@ -596,29 +931,23 @@ void SpatialEngine::decodeOutgoingRoomHandoffRt(bool hasDir) noexcept {
                         handoffSh_[q][i] = shAmb_[q][i] + shDir_[q][i];
                     }
                 }
-                obrPool_.decode3OA(RoomProfile::Direct, handoffShPtrs_.data(),
-                                   altWetL_.data(), altWetR_.data(), false);
+                decodeOutgoingObr(RoomProfile::Direct, handoffShPtrs_.data(), false);
             } else {
-                obrPool_.decode3OA(RoomProfile::Direct, shAmbPtrs_.data(),
-                                   altWetL_.data(), altWetR_.data(), false);
+                decodeOutgoingObr(RoomProfile::Direct, shAmbPtrs_.data(), false);
             }
-            dirtyObrMask_ |= static_cast<uint8_t>(1u << static_cast<int>(RoomProfile::Direct));
         } else {
-            obrPool_.decode3OA(handoffObrProfile_, shAmbPtrs_.data(),
-                               altWetL_.data(), altWetR_.data(), false);
-            dirtyObrMask_ |= static_cast<uint8_t>(1u << std::clamp(static_cast<int>(handoffObrProfile_), 0, 2));
-            if (roomHandoffMode_ == RoomHandoffMode::ObrToAdj && (hasDir || handoffHadDirect_)) {
-                obrPool_.decode3OA(RoomProfile::Direct, shDirPtrs_.data(),
-                                   altWetL_.data(), altWetR_.data(), true);
-                dirtyObrMask_ |= static_cast<uint8_t>(1u << static_cast<int>(RoomProfile::Direct));
+            decodeOutgoingObr(handoffObrProfile_, shAmbPtrs_.data(), false);
+            if ((roomHandoffMode_ == RoomHandoffMode::ObrToAdj || roomHandoffMode_ == RoomHandoffMode::ObrToDev) &&
+                (hasDir || handoffHadDirect_)) {
+                decodeOutgoingObr(RoomProfile::Direct, shDirPtrs_.data(), true);
             }
         }
     }
 }
 
-void SpatialEngine::blendRoomHandoffRt(float curRoomTrimDb) noexcept {
+void SpatialEngine::blendRoomHandoffRt(float curRoomTrimDb, double curExtraTrimGain) noexcept {
     if (roomHandoffMode_ == RoomHandoffMode::None) return;
-    const float curModeGain = std::pow(10.0f, curRoomTrimDb / 20.0f);
+    const float curModeGain = std::pow(10.0f, curRoomTrimDb / 20.0f) * static_cast<float>(curExtraTrimGain);
     const float oldToCurScale = (curModeGain > 1e-6f) ? (handoffOldTrimGain_ / curModeGain) : 1.0f;
 
     if (handoffWarmupBlocks_ > 0) {
@@ -643,18 +972,36 @@ void SpatialEngine::blendRoomHandoffRt(float curRoomTrimDb) noexcept {
     handoffFadePos_ += kBlockSize;
     if (handoffFadePos_ >= handoffFadeTotal_) {
         const RoomHandoffMode doneMode = roomHandoffMode_;
+        const bool doneWasFlat = handoffObrWasFlat_;
         roomHandoffMode_ = RoomHandoffMode::None;
+        handoffObrWasFlat_ = false;
         handoffWarmupBlocks_ = 0;
         handoffFadePos_ = 0;
         handoffHadDirect_ = false;
+        handoffOldBassActive_ = false;
         if (doneMode == RoomHandoffMode::ObrToAdj) {
             obrPool_.clearAllStates();
             directDrainBlocks_ = 0;
             nativeDirectDrainBlocks_ = 0;
         } else if (doneMode == RoomHandoffMode::AdjToObr) {
             adjustableRoom_.resetRtState();
-        } else if (doneMode == RoomHandoffMode::ObrToObr) {
-            obrPool_.clearProfileState(handoffObrProfile_);
+        } else if (doneMode == RoomHandoffMode::ObrToObr || doneMode == RoomHandoffMode::ObrToDev) {
+            if (doneWasFlat) obrPool_.clearFlatProfileState(handoffObrProfile_);
+            else             obrPool_.clearProfileState(handoffObrProfile_);
+            if (doneMode == RoomHandoffMode::ObrToDev) {
+                if (doneWasFlat) obrPool_.clearFlatProfileState(RoomProfile::Direct);
+                else             obrPool_.clearProfileState(RoomProfile::Direct);
+                directDrainBlocks_ = 0;
+            }
+        } else if (doneMode == RoomHandoffMode::DevToObr) {
+            if (auto* d14 = devDirect14Rt_.load(std::memory_order_acquire)) {
+                d14->resetRtState();
+            }
+            obrPool_.clearAllPureTailStates();
+            activeTailIdx_ = -1;
+            prevTailIdx_ = -1;
+            tailFadeRem_ = 0;
+            devTailInited_ = false;
         }
     }
 }
@@ -679,6 +1026,8 @@ void SpatialEngine::resetPostChainForTargetSwitch() noexcept {
     personalHearing_.reset();
     hearingTestGen_.stopImmediate();
     limiter_.reset();
+    smoothDevAutoEqTrimG_ = 1.0;
+    devAutoEqTrimInited_ = false;
 }
 
 void SpatialEngine::downmixSurroundBS775(const float* const* ch, int numCh,
@@ -1262,7 +1611,7 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
     meters_.activePinnaDiscrete.store(useDiscretePinna ? 1 : 0, std::memory_order_relaxed);
     meters_.activeCustom3OA.store(0, std::memory_order_relaxed);
 
-    auto syncLastTrackersSilently = [&](bool adjActive) noexcept {
+    auto syncLastTrackersSilently = [&](bool adjActive, bool dev14Active = false, bool obrFlatActive = false) noexcept {
         lastEngineMode_ = p.engineMode;
         lastLatencyMode_ = p.latencyMode;
         lastRoomProfile_ = p.roomProfile;
@@ -1273,6 +1622,8 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
         lastWorkshopActive_ = workshopActive;
         lastUseDiscretePinna_ = useDiscretePinna;
         lastUseAdjustableRoom_ = adjActive;
+        lastUseDevDirect14_ = dev14Active;
+        lastUseObrFlat_ = obrFlatActive;
     };
 
     // Hard Bypass (skips EQ + Spatial + Leveler + hpCalEq + flavorEq + personalHearing, keeps only hidden safety limiter)
@@ -1471,7 +1822,13 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
 
     AdjustableRoomMetrics adjMetrics{};
     PinnaSlotMetrics discMetrics{};
+    DevDirect14Metrics dev14Metrics{};
+    DevDirect14Renderer* dev14 = devDirect14Rt_.load(std::memory_order_acquire);
+    const DevProtoEligibility devElig = evaluateDevProtoEligibility(p, detectedNativeSurround_);
+    const bool dev14Prepared = (dev14 != nullptr && dev14->isReady() && obrPool_.isPureTailReady());
     bool useAdjustableRoom = false;
+    bool useDevDirect14 = false;
+    bool useObrFlat = false;
     bool anyTopologyChange = false;
     int obrPeak = 0;
     int activeLfDelay = 0;
@@ -1517,29 +1874,50 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
         if (useAdjustableRoom) dirtyAdjustableRoom_ = true;
         meters_.activeCustom3OA.store((useAdjustableRoom && adjMetrics.builtEarId != 0) ? 1 : 0, std::memory_order_relaxed);
 
+        useDevDirect14 = !homeTheaterOut && !workshopActive && !useDiscretePinna && !useAdjustableRoom &&
+                         devElig.direct14Active && dev14Prepared;
+        if (useDevDirect14) {
+            dev14->syncConfigRt(p.stretchMaxDeg, p.leakCenter, p.devAngleEqLoud, p.devAngleEqBright, p.devObrBright);
+            dev14Metrics = dev14->metricsRt();
+        }
+        useObrFlat = !homeTheaterOut && !workshopActive && !useDiscretePinna && !useAdjustableRoom &&
+                     !useDevDirect14 && devElig.upmixActive && devElig.obrFlatEligible &&
+                     !p.devObrBright && obrPool_.isPureTailReady();
+
         const bool nativeLfeToggle = detectedNativeSurround_ && !homeTheaterOut && !workshopActive &&
                                      (p.nativeLfeDryBypass != lastNativeLfeDryBypass_);
         const bool workshopToggle = (workshopActive != lastWorkshopActive_);
         const bool ws51Swap = workshopActive && detectedNativeSurround_ && (detectedIs51_ != lastDetectedIs51_);
         const bool discreteToggle = (useDiscretePinna != lastUseDiscretePinna_);
         const bool adjustableToggle = (useAdjustableRoom != lastUseAdjustableRoom_);
+        const bool devDirect14Toggle = hasProcessedActiveBlock_ && (useDevDirect14 != lastUseDevDirect14_);
+        const bool obrFlatToggle = hasProcessedActiveBlock_ && (useObrFlat != lastUseObrFlat_);
+        if (!hasProcessedActiveBlock_) {
+            lastUseDevDirect14_ = useDevDirect14;
+            lastUseObrFlat_ = useObrFlat;
+        }
         const bool roomProfileTransition = (p.roomProfile != lastRoomProfile_) &&
-                                           !(useAdjustableRoom && lastUseAdjustableRoom_);
+                                           !(useAdjustableRoom && lastUseAdjustableRoom_) &&
+                                           !(useDevDirect14 && lastUseDevDirect14_);
         anyTopologyChange =
             (p.engineMode != lastEngineMode_ || p.latencyMode != lastLatencyMode_ ||
              roomProfileTransition || p.outputTarget != lastOutputTarget_ ||
              detectedNativeSurround_ != lastNativeSurround_ || nativeLfeToggle || workshopToggle ||
-             ws51Swap || discreteToggle || adjustableToggle);
+             ws51Swap || discreteToggle || adjustableToggle || devDirect14Toggle || obrFlatToggle);
 
         bool needComputeWarmup = justWokeFromSleep;
         bool needTier2TopoWarmup = false;
         bool tier2UpmixerReset = false;
         if (justWokeFromSleep) {
             lastUseAdjustableRoom_ = useAdjustableRoom;
+            lastUseDevDirect14_ = useDevDirect14;
+            lastUseObrFlat_ = useObrFlat;
         } else if (spatialState_ == SpatialBypassState::FadingToDirect) {
             // Defer non-outputTarget spatializer resets until DirectSleep (<=10 ms) to prevent mid-fadeout step clicks!
-            cancelRoomHandoffRt(useAdjustableRoom);
+            cancelRoomHandoffRt(useAdjustableRoom, useDevDirect14);
             lastUseAdjustableRoom_ = useAdjustableRoom;
+            lastUseDevDirect14_ = useDevDirect14;
+            lastUseObrFlat_ = useObrFlat;
             lastRoomProfile_ = p.roomProfile;
         } else if (spatialState_ == SpatialBypassState::WarmingToActive) {
             if (anyTopologyChange) {
@@ -1552,7 +1930,16 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
                     wantAdjustableRoom, adjKey, /*wasUsingAdjustable=*/false, adjMetrics);
                 if (useAdjustableRoom) dirtyAdjustableRoom_ = true;
                 meters_.activeCustom3OA.store((useAdjustableRoom && adjMetrics.builtEarId != 0) ? 1 : 0, std::memory_order_relaxed);
-                syncLastTrackersSilently(useAdjustableRoom);
+                useDevDirect14 = !homeTheaterOut && !workshopActive && !useDiscretePinna && !useAdjustableRoom &&
+                                 devElig.direct14Active && dev14Prepared;
+                if (useDevDirect14) {
+                    dev14->syncConfigRt(p.stretchMaxDeg, p.leakCenter, p.devAngleEqLoud, p.devAngleEqBright, p.devObrBright);
+                    dev14Metrics = dev14->metricsRt();
+                }
+                useObrFlat = !homeTheaterOut && !workshopActive && !useDiscretePinna && !useAdjustableRoom &&
+                             !useDevDirect14 && devElig.upmixActive && devElig.obrFlatEligible &&
+                             !p.devObrBright && obrPool_.isPureTailReady();
+                syncLastTrackersSilently(useAdjustableRoom, useDevDirect14, useObrFlat);
                 transitionFadeSamples_ = 0;
                 topoDecayRem_ = 0;
                 topoWarmupRem_ = 0;
@@ -1564,6 +1951,7 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
             // Check Tier-1 Seamless Dual-Renderer Handoff (0 pop, 0 gap! Only on LIVE switches after Block 0):
             //   - OBR <-> AdjustableRoom (e.g. CinemaHall async arrival after Movie switch, or 1.5m <-> 1.6m drag)
             //   - OBR Room A <-> OBR Room B (Ambient <-> Direct <-> Reverberant when !hasDir)
+            //   - OBR <-> DevDirect14 (instant clickless F9 Baseline <-> Prototype A/B!)
             const bool onlyRoomOrAdjChanged =
                 hasProcessedActiveBlock_ &&
                 !homeTheaterOut && !workshopActive && !useDiscretePinna &&
@@ -1579,41 +1967,87 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
                 : (p.engineMode == EngineMode::WideStage3OA &&
                    (p.vocalDirectMix > 1e-4f || p.diffuseAmbientSend < 0.999f));
 
-            const bool canTier1Adj = onlyRoomOrAdjChanged && adjustableToggle;
-            const bool canTier1Obr = onlyRoomOrAdjChanged && !adjustableToggle &&
-                                     roomProfileTransition && !useAdjustableRoom && !curHasDirSplit &&
+            const bool canTier1Dev = onlyRoomOrAdjChanged && devDirect14Toggle && !adjustableToggle &&
+                                     !useAdjustableRoom && !detectedNativeSurround_ &&
+                                     (p.engineMode == EngineMode::WideStage3OA);
+            const bool canTier1Adj = onlyRoomOrAdjChanged && adjustableToggle && !devDirect14Toggle && !useDevDirect14;
+            const bool canTier1Obr = onlyRoomOrAdjChanged && !adjustableToggle && !devDirect14Toggle &&
+                                     (roomProfileTransition || obrFlatToggle) && !useAdjustableRoom && !useDevDirect14 &&
+                                     !curHasDirSplit &&
                                      (directDrainBlocks_ == 0) && (nativeDirectDrainBlocks_ == 0);
 
-            if (canTier1Adj || canTier1Obr) {
+            if (canTier1Dev || canTier1Adj || canTier1Obr) {
                 const int oldRIdx = lastUseAdjustableRoom_
                     ? static_cast<int>(RoomProfile::Ambient)
                     : std::clamp(static_cast<int>(lastRoomProfile_), 0, 2);
                 const float oldRoomTrimDb = detectedNativeSurround_
                     ? nativeRoomCalDb_[oldRIdx]
                     : modeTrimDb_[static_cast<int>(p.engineMode)][oldRIdx];
-                handoffOldTrimGain_ = std::pow(10.0f, oldRoomTrimDb / 20.0f);
+                const double oldExtraG = (canTier1Dev || (canTier1Obr && obrFlatToggle)) ? smoothDevAutoEqTrimG_ : 1.0;
+                handoffOldTrimGain_ = std::pow(10.0f, oldRoomTrimDb / 20.0f) * static_cast<float>(oldExtraG);
                 handoffObrProfile_ = lastRoomProfile_;
+                handoffObrWasFlat_ = lastUseObrFlat_;
                 handoffHadDirect_ = (directDrainBlocks_ > 0 || nativeDirectDrainBlocks_ > 0);
                 handoffFadePos_ = 0;
                 handoffFadeTotal_ = transitionFadeTotal_;
+                handoffOldBassActive_ = false;
 
-                if (canTier1Adj) {
+                if (canTier1Dev) {
+                    const int lmH = std::clamp(static_cast<int>(p.latencyMode), 0, 2);
+                    const int upmLatH = upmixers_[lmH].latencySamples();
+                    handoffOldBassActive_ = p.bassBypassEnabled;
+                    handoffOldBassMidG_ = smoothBassMidG_;
+                    handoffOldBassSideG_ = smoothBassSideG_;
+                    if (useDevDirect14) {
+                        roomHandoffMode_ = RoomHandoffMode::ObrToDev;
+                        handoffOldBassDelay_ = upmLatH + obrPool_.measuredLowFreqDelay();
+                        dev14->resetRtState();
+                        obrPool_.clearAllPureTailStates();
+                        activeTailIdx_ = -1;
+                        prevTailIdx_ = -1;
+                        tailFadeRem_ = 0;
+                        devTailInited_ = false;
+                    } else {
+                        roomHandoffMode_ = RoomHandoffMode::DevToObr;
+                        handoffOldBassDelay_ = upmLatH + (dev14 ? dev14->metricsRt().lowFreqDelaySamples : obrPool_.measuredLowFreqDelay());
+                        if (useObrFlat) obrPool_.clearFlatProfileState(p.roomProfile);
+                        else            obrPool_.clearProfileState(p.roomProfile);
+                    }
+                    handoffWarmupBlocks_ = std::max(2, static_cast<int>(std::ceil(0.010 * sampleRate_ / kBlockSize)));
+                    bassGainInited_ = false;
+                    devAutoEqTrimInited_ = false;
+                } else if (canTier1Adj) {
                     roomHandoffMode_ = useAdjustableRoom ? RoomHandoffMode::ObrToAdj : RoomHandoffMode::AdjToObr;
                     handoffWarmupBlocks_ = std::max(2, static_cast<int>(std::ceil(0.010 * sampleRate_ / kBlockSize)));
                     if (!useAdjustableRoom) {
-                        obrPool_.clearProfileState(p.roomProfile);
+                        if (useObrFlat) obrPool_.clearFlatProfileState(p.roomProfile);
+                        else            obrPool_.clearProfileState(p.roomProfile);
                     }
                 } else {
                     roomHandoffMode_ = RoomHandoffMode::ObrToObr;
                     handoffWarmupBlocks_ = std::max(1, static_cast<int>(std::ceil(0.005 * sampleRate_ / kBlockSize)));
-                    obrPool_.clearProfileState(p.roomProfile);
+                    if (useObrFlat) obrPool_.clearFlatProfileState(p.roomProfile);
+                    else            obrPool_.clearProfileState(p.roomProfile);
+                    if (obrFlatToggle) devAutoEqTrimInited_ = false;
                 }
-                syncLastTrackersSilently(useAdjustableRoom);
+                syncLastTrackersSilently(useAdjustableRoom, useDevDirect14, useObrFlat);
             } else {
                 // Tier-2 Clickless Reset: C1 5 ms cosine tail release from last output + cold warmup hold + 10 ms cosine bloom!
-                cancelRoomHandoffRt(useAdjustableRoom);
-                if (roomProfileTransition) {
+                cancelRoomHandoffRt(useAdjustableRoom, useDevDirect14);
+                if (roomProfileTransition || obrFlatToggle) {
                     obrPool_.clearProfileState(p.roomProfile);
+                    obrPool_.clearAllFlatStates();
+                    bassGainInited_ = false;
+                }
+                if (devDirect14Toggle) {
+                    obrPool_.clearAllStates();
+                    if (dev14) dev14->resetRtState();
+                    obrPool_.clearAllPureTailStates();
+                    activeTailIdx_ = -1;
+                    prevTailIdx_ = -1;
+                    tailFadeRem_ = 0;
+                    devTailInited_ = false;
+                    directDrainBlocks_ = 0;
                     bassGainInited_ = false;
                 }
                 if (adjustableToggle) {
@@ -1695,24 +2129,30 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
                     needTier2TopoWarmup = false;
                 }
                 transitionFadeSamples_ = transitionFadeTotal_;
-                syncLastTrackersSilently(useAdjustableRoom);
+                syncLastTrackersSilently(useAdjustableRoom, useDevDirect14, useObrFlat);
             }
         } else {
             lastRoomProfile_ = p.roomProfile;
         }
 
-        // Compute exact active spatializer latency & bass alignment metrics (Discrete71 / AdjustableRoom / OBR)
+        // Compute exact active spatializer latency & bass alignment metrics (Discrete71 / AdjustableRoom / DevDirect14 / OBR)
         discMetrics = useDiscretePinna ? discreteConvolver_.activeMetricsRt() : PinnaSlotMetrics{};
         obrPeak = homeTheaterOut ? 0
             : (useDiscretePinna ? discMetrics.peakDelaySamples
                                 : (useAdjustableRoom ? adjMetrics.peakDelaySamples
-                                                     : obrPool_.measuredDirectPeakDelay()));
+                                                     : (useDevDirect14 ? dev14Metrics.peakDelaySamples
+                                                                       : obrPool_.measuredDirectPeakDelay())));
         activeLfDelay = useDiscretePinna ? discMetrics.lowFreqDelaySamples
             : (useAdjustableRoom ? adjMetrics.lowFreqDelaySamples
-                                 : obrPool_.measuredLowFreqDelay());
+                                 : (useDevDirect14 ? dev14Metrics.lowFreqDelaySamples
+                                                   : obrPool_.measuredLowFreqDelay()));
         activeLfGain = useDiscretePinna ? discMetrics.frontalLowFreqGain
             : (useAdjustableRoom ? adjMetrics.frontalLowFreqGain
-                                 : obrPool_.roomCal(p.roomProfile).frontalLowFreqGain);
+                                 : (useDevDirect14
+                                        ? ((p.roomProfile == RoomProfile::Ambient && std::clamp(p.devRoomTailMode, 0, 2) > 0)
+                                               ? obrPool_.roomCal(RoomProfile::Ambient).frontalLowFreqGain
+                                               : dev14Metrics.frontalLowFreqGain)
+                                        : obrPool_.roomCal(p.roomProfile).frontalLowFreqGain));
 
         if (workshopActive) {
             upmixLatency = workshop_.currentLatencySamples(detectedNativeSurround_);
@@ -1732,7 +2172,7 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
         if (needTier2TopoWarmup) {
             if (tier2UpmixerReset) {
                 topoWarmupRem_ = upmixLatency + obrPeak;
-            } else if (roomProfileTransition || adjustableToggle) {
+            } else if (roomProfileTransition || adjustableToggle || devDirect14Toggle || obrFlatToggle) {
                 topoWarmupRem_ = obrPeak;
             } else {
                 topoWarmupRem_ = 0;
@@ -2262,6 +2702,22 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
         mixHashF(spHash, p.nativeLfeGainDb);
         mixHashF(spHash, p.userTrimDb);
         mixHashF(spHash, p.binauralLoudnessOffsetDb);
+        mixHash64(spHash, static_cast<uint64_t>(p.devProtoEnabled ? 1 : 0));
+        mixHash64(spHash, static_cast<uint64_t>(p.devUseDirect14 ? 1 : 0));
+        mixHash64(spHash, static_cast<uint64_t>(p.devRoomTailMode));
+        mixHash64(spHash, static_cast<uint64_t>(p.devAngleEqLoud));
+        mixHash64(spHash, static_cast<uint64_t>(p.devAngleEqBright));
+        mixHash64(spHash, static_cast<uint64_t>(p.devObrBright ? 1 : 0));
+        mixHashF(spHash, p.devHeightAmount);
+        mixHashF(spHash, p.devDirLiftDb);
+        mixHashF(spHash, p.devGamma);
+        mixHash64(spHash, static_cast<uint64_t>(p.devSoftGs ? 1 : 0));
+        mixHash64(spHash, static_cast<uint64_t>(p.devAutoEqLoud ? 1 : 0));
+        mixHash64(spHash, static_cast<uint64_t>(useDevDirect14 ? 1 : 0));
+        mixHash64(spHash, static_cast<uint64_t>(useObrFlat ? 1 : 0));
+        if (useDevDirect14) {
+            mixHash64(spHash, static_cast<uint64_t>(dev14Metrics.slotGen));
+        }
         if (useAdjustableRoom) {
             mixHash64(spHash, static_cast<uint64_t>(adjMetrics.builtEarId));
             mixHash64(spHash, static_cast<uint64_t>(adjMetrics.roomActiveTaps));
@@ -2292,13 +2748,14 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
         }
 
         const bool obrDrainingDirect =
-            !useAdjustableRoom && !useDiscretePinna &&
+            !useAdjustableRoom && !useDiscretePinna && !useDevDirect14 &&
             ((!detectedNativeSurround_ && p.engineMode == EngineMode::WideStage3OA &&
               p.roomProfile != RoomProfile::Direct && !wantDirAdj && directDrainBlocks_ > 0) ||
              (detectedNativeSurround_ && !wantDirAdj && nativeDirectDrainBlocks_ > 0));
         const bool backendBusy =
             (useAdjustableRoom && adjustableRoom_.hasActiveTransitionOrPendingRt(wantDirAdj)) ||
             (useDiscretePinna && discreteConvolver_.hasPendingOrFadeRt()) ||
+            (useDevDirect14 && (dev14->isFadingRt() || tailFadeRem_ > 0)) ||
             (roomHandoffMode_ != RoomHandoffMode::None) ||
             obrDrainingDirect;
         const bool upmSettled = !usesUpmixer ||
@@ -2326,6 +2783,12 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
             renDrainBlocks = Discrete71Convolver::kMaxParts + 4;
         } else if (useAdjustableRoom) {
             renDrainBlocks = 8 * std::max(1, adjustableRoom_.allocatedMaxTailParts()) + 40;
+        } else if (useDevDirect14) {
+            int pMax = dev14Metrics.activeParts;
+            if (p.roomProfile == RoomProfile::Ambient && std::clamp(p.devRoomTailMode, 0, 2) > 0) {
+                pMax = std::max(pMax, obrPool_.pureTailPartitions());
+            }
+            renDrainBlocks = pMax + 4;
         } else {
             int pMax = obrPool_.profilePartitions(p.roomProfile);
             if (p.roomProfile != RoomProfile::Direct) {
@@ -2390,13 +2853,18 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
                     ? static_cast<int>(EngineMode::WideStage71OBR)
                     : static_cast<int>(EngineMode::WideStage3OA);
                 const float rTrimG = std::pow(10.0f, modeTrimDb_[trimMode][effRIdx] / 20.0f);
-                for (int s = 0; s < kRadarSectors; ++s) radar16[s] *= rTrimG;
+                const float rTotalG = (smoothDevAutoEqTrimG_ != 1.0)
+                    ? (rTrimG * static_cast<float>(smoothDevAutoEqTrimG_))
+                    : rTrimG;
+                for (int s = 0; s < kRadarSectors; ++s) radar16[s] *= rTotalG;
             }
         }
         if (useAdjustableRoom) {
             adjustableRoom_.advanceSilentBlockRt();
         } else if (useDiscretePinna) {
             discreteConvolver_.advanceSilentBlockRt();
+        } else if (useDevDirect14 && dev14) {
+            dev14->advanceSilentBlockRt();
         }
         for (int c = 0; c < nOut; ++c) {
             std::memset(outCh[c], 0, sizeof(float) * kBlockSize);
@@ -2413,6 +2881,11 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
     const float prevVocG = smoothNativeVocalBoost_;
     const bool prevBassInited = bassGainInited_;
     const bool prevNatInited = nativeGainsInited_;
+    const double prevDevAutoEqG = smoothDevAutoEqTrimG_;
+    const bool prevDevAutoEqInited = devAutoEqTrimInited_;
+    const int prevActiveTailIdx = activeTailIdx_;
+    const bool prevDevTailInited = devTailInited_;
+    bool blockUsedDevUpmix = false;
     bool audConsumed = false;
     if (workshopActive) {
         // Independent Spatial Workshop 3D Programmable Stage (2.0 Play-A + 5.1/7.1 Play-A/B; strictly bypassed when OFF!)
@@ -2728,7 +3201,7 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
 
         obrPool_.encodeWindowsSurroundTo3OA(earyWin8Ptrs_.data(), nIn, detectedIs51_,
                                             shAmbPtrs_.data(), kBlockSize, p.nativeLfeDryBypass);
-        decodeOutgoingRoomHandoffRt(splitDirectCenter);
+        decodeOutgoingRoomHandoffRt(splitDirectCenter, dev14, p);
         if (useAdjustableRoom) {
             if (audCh >= 0 && audCh < 8 && audCh != 3) {
                 injectRadarAudition3OA(audCh, shAmbPtrs_.data(), /*clearBeforeAdd=*/false, radar16);
@@ -2787,7 +3260,7 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
         const int effRIdx = useAdjustableRoom ? static_cast<int>(RoomProfile::Ambient) : rIdx;
         obrPool_.encodeStereoTo3OA(workIn_[0].data(), workIn_[1].data(),
                                    shAmbPtrs_.data(), kBlockSize, false);
-        decodeOutgoingRoomHandoffRt(/*hasDir=*/false);
+        decodeOutgoingRoomHandoffRt(/*hasDir=*/false, dev14, p);
         if (useAdjustableRoom) {
             if (audCh >= 0 && audCh < 8 && audCh != 3) {
                 injectRadarAudition3OA(audCh, shAmbPtrs_.data(), /*clearBeforeAdd=*/false, radar16);
@@ -2865,12 +3338,16 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
             feedR = hiR_.data();
         }
 
-        upm.processToWin71(feedL, feedR, earyWin8Ptrs_.data(), kBlockSize, p, radar16);
+        const UnifiedAngleCal& obrCal71 = computeObrAngleCalRt(p, devElig, /*useDevDirect14=*/false, useObrFlat, /*is71Mode=*/true);
+        upm.processToWin71(feedL, feedR, earyWin8Ptrs_.data(), kBlockSize, p, radar16, /*applyObrEq=*/true,
+                           obrCal71.hasNonUnityGain ? obrCal71.streamGain.data() : nullptr,
+                           obrCal71.rearBrightDb);
+        blockUsedDevUpmix = true;
         dirtyUpmixerMask_ |= static_cast<uint8_t>(1u << lm);
 
         obrPool_.encodeWindowsSurroundTo3OA(earyWin8Ptrs_.data(), 8, false,
                                             shAmbPtrs_.data(), kBlockSize);
-        decodeOutgoingRoomHandoffRt(/*hasDir=*/false);
+        decodeOutgoingRoomHandoffRt(/*hasDir=*/false, dev14, p);
         if (useAdjustableRoom) {
             if (audCh >= 0 && audCh < 8 && audCh != 3) {
                 injectRadarAudition3OA(audCh, shAmbPtrs_.data(), /*clearBeforeAdd=*/false, radar16);
@@ -2882,11 +3359,17 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
                 addRadarAuditionLfe(wetL_.data(), wetR_.data(), radar16);
                 audConsumed = true;
             }
+        } else if (useObrFlat) {
+            obrPool_.decode3OAFlat(p.roomProfile, shAmbPtrs_.data(), wetL_.data(), wetR_.data(), false);
+            dirtyObrFlat_ = true;
         } else {
             obrPool_.decode3OA(p.roomProfile, shAmbPtrs_.data(), wetL_.data(), wetR_.data(), false);
             dirtyObrMask_ |= static_cast<uint8_t>(1u << rIdx);
         }
-        blendRoomHandoffRt(modeTrimDb_[static_cast<int>(EngineMode::WideStage71OBR)][effRIdx]);
+        const double curExtra71G = (roomHandoffMode_ == RoomHandoffMode::ObrToObr)
+            ? computeDevAutoEqTrimGain(p, devElig, blockUsedDevUpmix, false, useObrFlat, dev14, dev14Metrics, obrCal71)
+            : 1.0;
+        blendRoomHandoffRt(modeTrimDb_[static_cast<int>(EngineMode::WideStage71OBR)][effRIdx], curExtra71G);
 
         if (p.bassBypassEnabled) {
             // FP11.4 Phase C: Phase-aligned <80 Hz stereo headphone bypass with c=0.15 gentle crossfeed guard
@@ -2941,12 +3424,15 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
             feedR = hiR_.data();
         }
 
-        const float gRoom = useAdjustableRoom ? adjMetrics.frontalLowFreqGain : obrPool_.roomCal(p.roomProfile).frontalLowFreqGain;
-        const float gDir  = useAdjustableRoom ? adjMetrics.directLowFreqGain  : obrPool_.roomCal(RoomProfile::Direct).frontalLowFreqGain;
+        const float gRoom = useAdjustableRoom ? adjMetrics.frontalLowFreqGain
+                          : (useDevDirect14 ? activeLfGain : obrPool_.roomCal(p.roomProfile).frontalLowFreqGain);
+        const float gDir  = useAdjustableRoom ? adjMetrics.directLowFreqGain
+                          : (useDevDirect14 ? dev14Metrics.frontalLowFreqGain : obrPool_.roomCal(RoomProfile::Direct).frontalLowFreqGain);
         const float vRoom = useAdjustableRoom ? adjMetrics.frontalVocalGain   : obrPool_.roomCal(p.roomProfile).frontalVocalGain;
         const float vDir  = useAdjustableRoom ? adjMetrics.directVocalGain    : obrPool_.roomCal(RoomProfile::Direct).frontalVocalGain;
-        const bool splitRoom = (p.roomProfile != RoomProfile::Direct) ||
-                               (useAdjustableRoom && adjMetrics.builtEarId != 0 && p.pinnaEarlyRefEnabled);
+        const bool splitRoom = !useDevDirect14 &&
+                               ((p.roomProfile != RoomProfile::Direct) ||
+                                (useAdjustableRoom && adjMetrics.builtEarId != 0 && p.pinnaEarlyRefEnabled));
         const float dirLowCal = splitRoom
             ? std::clamp(std::abs(gRoom) / std::max(std::abs(gDir), 1e-4f), 0.5f, 2.0f)
             : 1.0f;
@@ -2954,14 +3440,32 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
             ? std::clamp((vRoom / std::max(vDir, 1e-4f)) / dirLowCal, 0.5f, 2.0f)
             : 1.0f;
 
+        const UnifiedAngleCal& obrCal3OA = computeObrAngleCalRt(p, devElig, useDevDirect14, useObrFlat, /*is71Mode=*/false);
+        const float* activeStreamGain7 = useDevDirect14
+            ? dev14->activeStreamGainsRt().data()
+            : (obrCal3OA.hasNonUnityGain ? obrCal3OA.streamGain.data() : nullptr);
+        const float activeRearBrightDb = useDevDirect14 ? 0.0f : obrCal3OA.rearBrightDb;
+
+        const bool needStreams7 = useDevDirect14 || (roomHandoffMode_ == RoomHandoffMode::DevToObr && dev14 != nullptr);
         upm.process(feedL, feedR, shAmbPtrs_.data(), shDirPtrs_.data(),
-                    kBlockSize, p, radar16, /*applyObrEq=*/true, dirLowCal, dirVocalExtra);
+                    kBlockSize, p, radar16, /*applyObrEq=*/true, dirLowCal, dirVocalExtra,
+                    needStreams7 ? devStreams7Ptrs_.data() : nullptr,
+                    useDevDirect14 ? &dev14->binauralCorrGram19Rt() : nullptr,
+                    useDevDirect14 ? dev14->optimalSideDeg() : 0.0f,
+                    activeStreamGain7,
+                    activeRearBrightDb);
+        blockUsedDevUpmix = true;
         dirtyUpmixerMask_ |= static_cast<uint8_t>(1u << lm);
 
         const bool wantDir3OA = (p.vocalDirectMix > 1e-4f || p.diffuseAmbientSend < 0.999f);
-        decodeOutgoingRoomHandoffRt(wantDir3OA);
+        decodeOutgoingRoomHandoffRt(wantDir3OA, dev14, p);
 
-        if (useAdjustableRoom) {
+        if (useDevDirect14) {
+            renderDevDirect14WithTailRt(dev14, p, wetL_.data(), wetR_.data(), /*updateTailTargets=*/true);
+            if (roomHandoffMode_ == RoomHandoffMode::None) {
+                directDrainBlocks_ = 0;
+            }
+        } else if (useAdjustableRoom) {
             if (audCh >= 0 && audCh < 8 && audCh != 3) {
                 injectRadarAudition3OA(audCh, shAmbPtrs_.data(), /*clearBeforeAdd=*/false, radar16);
                 audConsumed = true;
@@ -2981,23 +3485,47 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
             for (int q = 0; q < 16; ++q) {
                 for (int i = 0; i < kBlockSize; ++i) shDir_[q][i] += shAmb_[q][i];
             }
-            obrPool_.decode3OA(RoomProfile::Direct, shDirPtrs_.data(), wetL_.data(), wetR_.data(), false);
-            dirtyObrMask_ |= static_cast<uint8_t>(1u << static_cast<int>(RoomProfile::Direct));
+            if (useObrFlat) {
+                obrPool_.decode3OAFlat(RoomProfile::Direct, shDirPtrs_.data(), wetL_.data(), wetR_.data(), false);
+                dirtyObrFlat_ = true;
+            } else {
+                obrPool_.decode3OA(RoomProfile::Direct, shDirPtrs_.data(), wetL_.data(), wetR_.data(), false);
+                dirtyObrMask_ |= static_cast<uint8_t>(1u << static_cast<int>(RoomProfile::Direct));
+            }
             directDrainBlocks_ = 0;
         } else {
             // Unified active room decode + optional Direct vocal clarity / hall trim with full >5*tau tail drain
-            obrPool_.decode3OA(p.roomProfile, shAmbPtrs_.data(), wetL_.data(), wetR_.data(), false);
-            dirtyObrMask_ |= static_cast<uint8_t>(1u << rIdx);
+            if (useObrFlat) {
+                obrPool_.decode3OAFlat(p.roomProfile, shAmbPtrs_.data(), wetL_.data(), wetR_.data(), false);
+                dirtyObrFlat_ = true;
+            } else {
+                obrPool_.decode3OA(p.roomProfile, shAmbPtrs_.data(), wetL_.data(), wetR_.data(), false);
+                dirtyObrMask_ |= static_cast<uint8_t>(1u << rIdx);
+            }
             if (wantDir3OA) directDrainBlocks_ = 20;
             if (directDrainBlocks_ > 0) {
-                obrPool_.decode3OA(RoomProfile::Direct, shDirPtrs_.data(), wetL_.data(), wetR_.data(), true);
-                dirtyObrMask_ |= static_cast<uint8_t>(1u << static_cast<int>(RoomProfile::Direct));
+                if (useObrFlat) {
+                    obrPool_.decode3OAFlat(RoomProfile::Direct, shDirPtrs_.data(), wetL_.data(), wetR_.data(), true);
+                    dirtyObrFlat_ = true;
+                } else {
+                    obrPool_.decode3OA(RoomProfile::Direct, shDirPtrs_.data(), wetL_.data(), wetR_.data(), true);
+                    dirtyObrMask_ |= static_cast<uint8_t>(1u << static_cast<int>(RoomProfile::Direct));
+                }
                 if (!wantDir3OA && --directDrainBlocks_ == 0) {
-                    obrPool_.clearProfileState(RoomProfile::Direct);
+                    if (useObrFlat) obrPool_.clearFlatProfileState(RoomProfile::Direct);
+                    else            obrPool_.clearProfileState(RoomProfile::Direct);
                 }
             }
         }
-        blendRoomHandoffRt(modeTrimDb_[static_cast<int>(EngineMode::WideStage3OA)][effRIdx]);
+
+        const bool isDevHandoff = (roomHandoffMode_ == RoomHandoffMode::ObrToDev ||
+                                   roomHandoffMode_ == RoomHandoffMode::DevToObr);
+        if (!isDevHandoff) {
+            const double curExtra3OAG = (roomHandoffMode_ == RoomHandoffMode::ObrToObr)
+                ? computeDevAutoEqTrimGain(p, devElig, blockUsedDevUpmix, false, useObrFlat, dev14, dev14Metrics, obrCal3OA)
+                : 1.0;
+            blendRoomHandoffRt(modeTrimDb_[static_cast<int>(EngineMode::WideStage3OA)][effRIdx], curExtra3OAG);
+        }
 
         if (p.bassBypassEnabled) {
             // FP11.4 Phase C: Phase-aligned <80 Hz stereo headphone bypass with exact M/S room-split matching
@@ -3028,6 +3556,16 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
                 wetL_[i] += smoothBassMidG_ * m + smoothBassSideG_ * s;
                 wetR_[i] += smoothBassMidG_ * m - smoothBassSideG_ * s;
             }
+            if (isDevHandoff && handoffOldBassActive_) {
+                lr4_.readDelayedLow(loDelOldL_.data(), loDelOldR_.data(), kBlockSize, handoffOldBassDelay_);
+                for (int i = 0; i < kBlockSize; ++i) {
+                    const float loL = loDelOldL_[i], loR = loDelOldR_[i];
+                    const float m = 0.5f * (loL + loR);
+                    const float s = 0.5f * (loL - loR);
+                    altWetL_[i] += handoffOldBassMidG_ * m + handoffOldBassSideG_ * s;
+                    altWetR_[i] += handoffOldBassMidG_ * m - handoffOldBassSideG_ * s;
+                }
+            }
             // MVDR stereo sub-bass radar fusion (zero bleed into sector 5 for Test 8b!)
             const double invN = 1.0 / static_cast<double>(kBlockSize);
             eL *= invN; eR *= invN; eLR *= invN;
@@ -3040,6 +3578,11 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
             radar16[31] = std::hypot(radar16[31], subC * 0.7f);
             radar16[3]  = std::hypot(radar16[3],  subL);
             radar16[29] = std::hypot(radar16[29], subR);
+        }
+
+        if (isDevHandoff) {
+            const double curExtraG = computeDevAutoEqTrimGain(p, devElig, blockUsedDevUpmix, useDevDirect14, useObrFlat, dev14, dev14Metrics, obrCal3OA);
+            blendRoomHandoffRt(modeTrimDb_[static_cast<int>(EngineMode::WideStage3OA)][effRIdx], curExtraG);
         }
 
         const float ws3TrimG = std::pow(10.0f, modeTrimDb_[static_cast<int>(EngineMode::WideStage3OA)][effRIdx] / 20.0f);
@@ -3059,6 +3602,31 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
     }
 
     // Apply calibrated mode gain + clickless 10 ms transition fade + 5-state Win+Alt+V low-latency crossfade
+    // Developer Mode Prototype equal-loudness A/B trim (strictly gated on devProtoEnabled; 0.000e+00 zero-multiply when OFF!)
+    const UnifiedAngleCal& finalObrCal = computeObrAngleCalRt(
+        p, devElig, useDevDirect14, useObrFlat, p.engineMode == EngineMode::WideStage71OBR);
+    const double targetDevAutoEqTrimG = computeDevAutoEqTrimGain(
+        p, devElig, blockUsedDevUpmix, useDevDirect14, useObrFlat, dev14, dev14Metrics, finalObrCal);
+    if (!devAutoEqTrimInited_) {
+        smoothDevAutoEqTrimG_ = targetDevAutoEqTrimG;
+        devAutoEqTrimInited_ = true;
+    }
+    const bool devTrimUnity = (smoothDevAutoEqTrimG_ == 1.0 && targetDevAutoEqTrimG == 1.0);
+    const double devTrimAlpha = static_cast<double>(paramSmoothAlpha_);
+    auto stepDevDirLiftTrim = [&]() noexcept -> float {
+        if (smoothDevAutoEqTrimG_ != targetDevAutoEqTrimG) {
+            smoothDevAutoEqTrimG_ += devTrimAlpha * (targetDevAutoEqTrimG - smoothDevAutoEqTrimG_);
+            if (std::abs(targetDevAutoEqTrimG - smoothDevAutoEqTrimG_) < 1e-6) {
+                smoothDevAutoEqTrimG_ = targetDevAutoEqTrimG;
+            }
+        }
+        return static_cast<float>(smoothDevAutoEqTrimG_);
+    };
+    if (blockUsedDevUpmix && !devTrimUnity) {
+        const float rDevG = static_cast<float>(smoothDevAutoEqTrimG_);
+        for (int s = 0; s < kRadarSectors; ++s) radar16[s] *= rDevG;
+    }
+
     const float modeGain = std::pow(10.0f, trimDb / 20.0f);
     const float userDryGain = std::pow(10.0f, p.userTrimDb / 20.0f);
     const float mixStep = 1.0f / static_cast<float>(transitionFadeTotal_);
@@ -3066,15 +3634,29 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
 
     if (spatialState_ == SpatialBypassState::Active) {
         if (topoDecayRem_ == 0 && topoWarmupRem_ == 0 && transitionFadeSamples_ == 0) {
-            // Steady-state Active: LITERAL untouched original expression (0.000e+00 vs v1.1.0 & origin/main!)
-            for (int i = 0; i < kBlockSize; ++i) {
-                const float wL = wetL_[i] * modeGain;
-                const float wR = wetR_[i] * modeGain;
-                const float dL = delayedDryL_[i] * userDryGain;
-                const float dR = delayedDryR_[i] * userDryGain;
-                oL[i] = dL + 1.0f * (wL - dL);
-                if (nOut >= 2) {
-                    oR[i] = dR + 1.0f * (wR - dR);
+            if (devTrimUnity) {
+                // Steady-state Active: LITERAL untouched original expression (0.000e+00 vs v1.1.0 & origin/main!)
+                for (int i = 0; i < kBlockSize; ++i) {
+                    const float wL = wetL_[i] * modeGain;
+                    const float wR = wetR_[i] * modeGain;
+                    const float dL = delayedDryL_[i] * userDryGain;
+                    const float dR = delayedDryR_[i] * userDryGain;
+                    oL[i] = dL + 1.0f * (wL - dL);
+                    if (nOut >= 2) {
+                        oR[i] = dR + 1.0f * (wR - dR);
+                    }
+                }
+            } else {
+                for (int i = 0; i < kBlockSize; ++i) {
+                    const float effG = modeGain * stepDevDirLiftTrim();
+                    const float wL = wetL_[i] * effG;
+                    const float wR = wetR_[i] * effG;
+                    const float dL = delayedDryL_[i] * userDryGain;
+                    const float dR = delayedDryR_[i] * userDryGain;
+                    oL[i] = dL + 1.0f * (wL - dL);
+                    if (nOut >= 2) {
+                        oR[i] = dR + 1.0f * (wR - dR);
+                    }
                 }
             }
         } else {
@@ -3083,9 +3665,10 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
             const float invDecay = 1.0f / static_cast<float>(std::max(1, topoDecayTotal_));
             const float invFade  = 1.0f / static_cast<float>(std::max(1, transitionFadeTotal_));
             for (int i = 0; i < kBlockSize; ++i) {
+                const float effG = devTrimUnity ? modeGain : (modeGain * stepDevDirLiftTrim());
                 if (!topoUseCosineFade_ && topoDecayRem_ == 0 && topoWarmupRem_ == 0) {
-                    float wL = wetL_[i] * modeGain;
-                    float wR = wetR_[i] * modeGain;
+                    float wL = wetL_[i] * effG;
+                    float wR = wetR_[i] * effG;
                     if (transitionFadeSamples_ > 0) {
                         const float f = 1.0f - static_cast<float>(transitionFadeSamples_) / static_cast<float>(transitionFadeTotal_);
                         wL *= f;
@@ -3112,8 +3695,8 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
                 if (topoWarmupRem_ > 0) {
                     --topoWarmupRem_;
                 } else {
-                    wL = wetL_[i] * modeGain;
-                    wR = wetR_[i] * modeGain;
+                    wL = wetL_[i] * effG;
+                    wR = wetR_[i] * effG;
                     if (transitionFadeSamples_ > 0) {
                         const float u = static_cast<float>(transitionFadeTotal_ - transitionFadeSamples_) * invFade;
                         const float f = 0.5f - 0.5f * std::cos(kPiLocal * u);
@@ -3137,8 +3720,9 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
     } else {
         const bool useEqualPower = (spatialTotalDelay > 0);
         for (int i = 0; i < kBlockSize; ++i) {
-            float wL = wetL_[i] * modeGain;
-            float wR = wetR_[i] * modeGain;
+            const float effG = devTrimUnity ? modeGain : (modeGain * stepDevDirLiftTrim());
+            float wL = wetL_[i] * effG;
+            float wR = wetR_[i] * effG;
 
             if (spatialState_ != SpatialBypassState::WarmingToActive && transitionFadeSamples_ > 0) {
                 const float f = 1.0f - static_cast<float>(transitionFadeSamples_) / static_cast<float>(transitionFadeTotal_);
@@ -3160,8 +3744,8 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
                 transitionFadeSamples_ = 0;
                 topoDecayRem_ = 0;
                 topoWarmupRem_ = 0;
-                wL = wetL_[i] * modeGain;
-                wR = wetR_[i] * modeGain;
+                wL = wetL_[i] * effG;
+                wR = wetR_[i] * effG;
             }
 
             if (spatialState_ == SpatialBypassState::FadingToActive) {
@@ -3239,18 +3823,24 @@ void SpatialEngine::processBlock(const float* const* inCh, int numInCh,
             (smoothLfeGain_ == prevLfeG) &&
             (smoothNativeVocalBoost_ == prevVocG) &&
             (bassGainInited_ == prevBassInited) &&
-            (nativeGainsInited_ == prevNatInited);
+            (nativeGainsInited_ == prevNatInited) &&
+            (smoothDevAutoEqTrimG_ == prevDevAutoEqG) &&
+            (devAutoEqTrimInited_ == prevDevAutoEqInited) &&
+            (activeTailIdx_ == prevActiveTailIdx) &&
+            (tailFadeRem_ == 0) &&
+            (devTailInited_ == prevDevTailInited);
         const bool lr4Clear = !usesLr4 || lr4_.lastOutputsExactZero();
         const bool upmSettledNow = !usesUpmixer ||
             upmixers_[std::clamp(static_cast<int>(p.latencyMode), 0, 2)].isSettledRt();
         const bool obrDrainingNow =
-            !useAdjustableRoom && !useDiscretePinna &&
+            !useAdjustableRoom && !useDiscretePinna && !useDevDirect14 &&
             ((!detectedNativeSurround_ && p.engineMode == EngineMode::WideStage3OA &&
               p.roomProfile != RoomProfile::Direct && !wantDirAdj && directDrainBlocks_ > 0) ||
              (detectedNativeSurround_ && !wantDirAdj && nativeDirectDrainBlocks_ > 0));
         const bool backendBusyNow =
             (useAdjustableRoom && adjustableRoom_.hasActiveTransitionOrPendingRt(wantDirAdj)) ||
             (useDiscretePinna && discreteConvolver_.hasPendingOrFadeRt()) ||
+            (useDevDirect14 && (dev14->isFadingRt() || tailFadeRem_ > 0)) ||
             (roomHandoffMode_ != RoomHandoffMode::None) ||
             obrDrainingNow;
         if (engineSmoothersSettled && lr4Clear && upmSettledNow && !backendBusyNow &&

@@ -1852,6 +1852,7 @@ int main(int argc, char** argv) {
         { "testStep3ColdStartTablesLazyRamAndRoomAssets", testStep3ColdStartTablesLazyRamAndRoomAssets },
         { "testV18PolishSilenceSleepAndFusedMac", testV18PolishSilenceSleepAndFusedMac },
         { "testClicklessSceneAndRoomTransitions", testClicklessSceneAndRoomTransitions },
+        { "testDevDirLiftZeroAndSoftGs", testDevDirLiftZeroAndSoftGs },
     };
 
     int ran = 0;

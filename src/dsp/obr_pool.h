@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <memory>
 
 #include "dsp/spatial_types.h"
@@ -44,9 +45,34 @@ struct RoomHrirCal {
     }
 };
 
+enum class PureTailKind : int {
+    ObrBright = 0,       // Exact OBR 3OAAmbient - alpha_amb * 3OADirect (keeps OBR v2 7.6 kHz +1.8 dB diffuse peak)
+    ObrNatural = 1,      // Exact RBJ inverse (7.6 kHz, -1.8 dB, Q=1.8) of ObrBright (100% 3OAAmbient spatial geometry!)
+    StudioPhysical = 2,  // Miki (1990) 50 mm mineral-wool wall + ISO 9613-1 air absorption on ObrNatural
+    Count = 3
+};
+
+// Exact 16x16 ITU-R BS.1770-4 * IEC 60268-1 music-weighted binaural power Gram matrices @ 48 kHz
+// computed directly from OBR SH-HRIR assets and the 3 PureTail decoders (0 hardcoded dB fit constants!).
+// Indexed OBR profiles [0..4]:
+//   0 = Ambient (bright), 1 = Direct (bright), 2 = Reverberant,
+//   3 = AmbientFlat (de-brightened), 4 = DirectFlat (de-brightened).
+struct ObrAnalyticLoudRef {
+    static constexpr int kNumSH = 16;
+    static constexpr int kNumTails = static_cast<int>(PureTailKind::Count);
+    static constexpr int kNumObrGrams = 5;
+    bool valid = false;
+    float obrBsGram[kNumObrGrams][kNumSH][kNumSH] = {};     // BS.1770 * IEC music weighted Gram (all 5 OBR profiles)
+    float obrBand15Gram[kNumObrGrams][kNumSH][kNumSH] = {}; // Unweighted 1-5 kHz band Gram (for rear ear-shadow dip)
+    float obrBellS1Gram[kNumObrGrams][kNumSH][kNumSH] = {}; // BS.1770 * S(f) weighted Gram (rear 2.6 kHz Q=0.65 bell)
+    float obrBellS2Gram[kNumObrGrams][kNumSH][kNumSH] = {}; // BS.1770 * S(f)^2 weighted Gram
+    float tailGram[kNumTails][kNumSH][kNumSH] = {};
+};
+
 class Obr3OAPool {
 public:
     static constexpr int kNumSH = 16;
+    static constexpr int kNumPureTails = static_cast<int>(PureTailKind::Count);
 
     Obr3OAPool() = default;
     ~Obr3OAPool() = default;
@@ -71,6 +97,36 @@ public:
 
     void clearProfileState(RoomProfile profile) noexcept;
     void clearAllStates() noexcept;
+
+    // Lazy-built Pure Room Reflections Tail decoders (3 physical variants, 0 bytes RAM on production boot!):
+    //   0 = ObrBright      (3OAAmbient - alpha_amb * 3OADirect, keeps OBR v2 7.6 kHz +1.8 dB diffuse peak)
+    //   1 = ObrNatural     ((3OAReverberant - alpha_rev * 3OADirect_noHS) * g_amb_exact, clean natural room)
+    //   2 = StudioPhysical (Miki 1990 50 mm mineral wool + ISO 9613-1 air absorption via 256-pt COLA STFT)
+    // Thread-safe publication via dedicated FftManager + release/acquire atomic flag.
+    bool ensurePureTailPrepared();
+    bool isPureTailReady() const noexcept { return pureTailReady_.load(std::memory_order_acquire); }
+    int pureTailPartitions() const noexcept { return pureTailPartitions_.load(std::memory_order_acquire); }
+    const ObrAnalyticLoudRef& analyticLoudRef() const noexcept {
+        static const ObrAnalyticLoudRef kEmpty{};
+        return analyticLoudRef_ ? *analyticLoudRef_ : kEmpty;
+    }
+    void clearPureTailState(PureTailKind kind) noexcept;
+    void clearAllPureTailStates() noexcept;
+    void clearPureTailState() noexcept { clearAllPureTailStates(); }
+    void clearFlatProfileState(RoomProfile profile) noexcept;
+    void clearAllFlatStates() noexcept;
+    void decodePureTail(PureTailKind kind, const float* const* inSH16,
+                        float* outL, float* outR, bool accumulate = false) noexcept;
+    void decodePureTail(const float* const* inSH16,
+                        float* outL, float* outR, bool accumulate = false) noexcept {
+        decodePureTail(PureTailKind::ObrBright, inSH16, outL, outR, accumulate);
+    }
+
+    // Decode a 16-channel ACN/SN3D 3OA block through algebraically de-brightened (flat) OBR
+    // (Ambient -> -1.5 dB @ 5.5 kHz direct shelf & -1.8 dB @ 7.6 kHz diffuse peak; Direct -> -1.5 dB @ 5.5 kHz).
+    // Falls back cleanly to standard decode3OA for Reverberant or if lazy pool is not yet prepared.
+    void decode3OAFlat(RoomProfile profile, const float* const* inSH16,
+                       float* outL, float* outR, bool accumulate = false) noexcept;
 
     // Decode a 16-channel ACN/SN3D 3OA block (length = blockSize_) through `profile`
     // into stereo planar `outL`, `outR` (accumulates if accumulate=true).
@@ -114,7 +170,13 @@ private:
 
     std::unique_ptr<obr::FftManager> fftManager_;
     std::unique_ptr<obr::AmbisonicBinauralDecoder> decoders_[3]; // 0=Ambient, 1=Direct, 2=Reverberant
+    std::unique_ptr<obr::FftManager> pureTailFftManager_;        // Dedicated FftManager (zero race with RT fftManager_!)
+    std::unique_ptr<obr::AmbisonicBinauralDecoder> pureTailDecoders_[kNumPureTails];
+    std::unique_ptr<obr::AmbisonicBinauralDecoder> obrFlatDecoders_[2]; // 0=AmbientFlat, 1=DirectFlat (lazy!)
+    std::atomic<bool> pureTailReady_{ false };
     int numPartitions_[3] = { 32, 2, 32 };
+    std::atomic<int> pureTailPartitions_{ 32 };
+    std::unique_ptr<ObrAnalyticLoudRef> analyticLoudRef_; // Lazily heap-allocated (0 B stack/RAM on production boot!)
     RoomHrirCal roomCal_[3];
     double h0_60_re_[3] = {};
     double h0_60_im_[3] = {};

@@ -295,8 +295,12 @@ LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
 
         case WM_HOTKEY:
-            if (wParam == spatial::kGlobalHotkeyId && g_app && !g_sessionEnded) {
-                g_app->toggleSpatialEnabled(true);
+            if (g_app && !g_sessionEnded) {
+                if (wParam == spatial::kGlobalHotkeyId) {
+                    g_app->toggleSpatialEnabled(true);
+                } else if (wParam == spatial::kDevAbHotkeyId) {
+                    g_app->onDevAbGlobalHotkey();
+                }
             }
             return 0;
 
@@ -406,6 +410,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
     const bool cliSmokeGreen     = cliSmokeTest && (lpCmdLine && wcsstr(lpCmdLine, L"--smoke-green") != nullptr);
     const bool cliSmokeStageAdv  = cliSmokeTest && (lpCmdLine && wcsstr(lpCmdLine, L"--smoke-stage-adv") != nullptr);
     const bool cliSmokeEqOff     = cliSmokeTest && (lpCmdLine && wcsstr(lpCmdLine, L"--smoke-eq-off") != nullptr);
+    const bool cliSmokeDevMode   = cliSmokeTest && (lpCmdLine && wcsstr(lpCmdLine, L"--smoke-dev-mode") != nullptr);
+    const bool cliSmokeDevLab    = cliSmokeTest && (lpCmdLine && wcsstr(lpCmdLine, L"--smoke-dev-lab") != nullptr);
+    const bool cliSmokeDevProto  = cliSmokeTest && (lpCmdLine && (wcsstr(lpCmdLine, L"--smoke-dev-proto") != nullptr ||
+                                                                  wcsstr(lpCmdLine, L"--smoke-dev-0db") != nullptr));
     if (cliSmokeTest) {
         // Hard process-wide isolation: smoke tests NEVER read/write real user config.ini or HKCU Run!
         spatial::ConfigStore::setSmokeTestMode(true);
@@ -641,6 +649,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
     if (cliSmokeOpenPopup) app->smokeRequestOpenHpPopup();
     if (cliSmokeOpenPresetLib) app->smokeRequestOpenPresetLib(cliSmokePresetLibTab);
     if (cliSmokeStageAdv) app->smokeOpenSoundstageAdv();
+    if (cliSmokeDevMode || cliSmokeDevLab || cliSmokeDevProto) {
+        app->smokeEnableDevMode(cliSmokeDevMode || cliSmokeDevLab, cliSmokeDevLab, cliSmokeDevProto);
+    }
     if (cliSmokeTest && cliSmokeRoom >= 0) {
         const auto vr = static_cast<spatial::VirtualRoom>(cliSmokeRoom);
         const float d = (cliSmokeDist > 0.0f) ? cliSmokeDist : spatial::virtualRoomDefaultDistanceM(vr);

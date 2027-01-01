@@ -1,7 +1,10 @@
 #include "dsp/obr_pool.h"
 
+#include "dsp/binaural_seam.h"
+
 #include <algorithm>
 #include <cmath>
+#include <complex>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -55,6 +58,13 @@ bool Obr3OAPool::prepare(int sampleRate, int blockSize, bool forceDynamicCalibra
     } else {
         measureDirectPeakDelay();
     }
+    // Reset any previously built lazy PureTails & Flat decoders so a sample-rate change rebuilds cleanly on demand
+    pureTailReady_.store(false, std::memory_order_release);
+    for (int k = 0; k < kNumPureTails; ++k) pureTailDecoders_[k].reset();
+    for (int k = 0; k < 2; ++k) obrFlatDecoders_[k].reset();
+    pureTailFftManager_.reset();
+    pureTailPartitions_.store(32, std::memory_order_release);
+    analyticLoudRef_.reset();
     clearAllStates();
     return true;
 }
@@ -607,6 +617,624 @@ void Obr3OAPool::clearProfileState(RoomProfile profile) noexcept {
 void Obr3OAPool::clearAllStates() noexcept {
     for (int i = 0; i < 3; ++i) {
         if (decoders_[i]) decoders_[i]->ClearSignalState();
+    }
+    clearAllPureTailStates();
+    clearAllFlatStates();
+}
+
+void Obr3OAPool::clearPureTailState(PureTailKind kind) noexcept {
+    if (!pureTailReady_.load(std::memory_order_acquire)) return;
+    const int k = static_cast<int>(kind);
+    if (k >= 0 && k < kNumPureTails && pureTailDecoders_[k]) {
+        pureTailDecoders_[k]->ClearSignalState();
+    }
+}
+
+void Obr3OAPool::clearAllPureTailStates() noexcept {
+    if (!pureTailReady_.load(std::memory_order_acquire)) return;
+    for (int k = 0; k < kNumPureTails; ++k) {
+        if (pureTailDecoders_[k]) pureTailDecoders_[k]->ClearSignalState();
+    }
+}
+
+void Obr3OAPool::clearFlatProfileState(RoomProfile profile) noexcept {
+    if (!pureTailReady_.load(std::memory_order_acquire)) return;
+    const int idx = static_cast<int>(profile);
+    if (idx >= 0 && idx < 2 && obrFlatDecoders_[idx]) {
+        obrFlatDecoders_[idx]->ClearSignalState();
+    }
+}
+
+void Obr3OAPool::clearAllFlatStates() noexcept {
+    if (!pureTailReady_.load(std::memory_order_acquire)) return;
+    for (int k = 0; k < 2; ++k) {
+        if (obrFlatDecoders_[k]) obrFlatDecoders_[k]->ClearSignalState();
+    }
+}
+
+namespace {
+
+// ITU-R BS.1770-4 K-weighting * IEC 60268-1 music weight at frequency f (Hz)
+double obrBs1770MusicWeight(double f) noexcept {
+    constexpr double kDbShelf = 3.999843853973347;
+    constexpr double kF0Shelf = 1681.974450955533;
+    constexpr double kQShelf  = 0.7071752369554196;
+    const double vH = std::pow(10.0, kDbShelf / 20.0);
+    const double vB = std::pow(vH, 0.4996667741545416);
+    constexpr double kF1Hpf = 38.13547087602444;
+    constexpr double kQHpf  = 0.5003270373238773;
+
+    const double u  = f / kF0Shelf;
+    const double u2 = u * u;
+    const double h1Sq = ((1.0 - vH * u2) * (1.0 - vH * u2) + (vB * u / kQShelf) * (vB * u / kQShelf)) /
+                        std::max((1.0 - u2) * (1.0 - u2) + (u / kQShelf) * (u / kQShelf), 1e-24);
+    const double v  = f / kF1Hpf;
+    const double v2 = v * v;
+    const double h2Sq = (v2 * v2) / std::max((1.0 - v2) * (1.0 - v2) + (v / kQHpf) * (v / kQHpf), 1e-24);
+    const double pMusic = 1.0 / ((1.0 + (40.0 / f) * (40.0 / f)) * (1.0 + (f / 2000.0) * (f / 2000.0)));
+    return h1Sq * h2Sq * pMusic;
+}
+
+// Minimum-phase RBJ Peaking EQ filter (exact algebraic inverse when gainDb -> -gainDb with identical fcHz & q!).
+// Used with fc=7600 Hz, -1.8 dB, Q=1.8 to exactly invert OBR v2 Table 1 diffuse brightening while preserving
+// 100.000% of 3OAAmbient's spatial reflection geometry (incl. clean frontal 0-deg vocal reflection attenuation!).
+void applyRbjPeak48k(const float* in, float* out, size_t len, double fcHz, double gainDb, double q) noexcept {
+    constexpr double kTwoPi = 6.28318530717958647692;
+    const double A = std::pow(10.0, gainDb / 40.0);
+    const double w0 = kTwoPi * fcHz / 48000.0;
+    const double cw = std::cos(w0), sw = std::sin(w0);
+    const double alpha = sw / (2.0 * q);
+    const double a0 = 1.0 + alpha / A;
+    const double b0 = (1.0 + alpha * A) / a0;
+    const double b1 = (-2.0 * cw) / a0;
+    const double b2 = (1.0 - alpha * A) / a0;
+    const double a1 = (-2.0 * cw) / a0;
+    const double a2 = (1.0 - alpha / A) / a0;
+
+    double z1 = 0.0, z2 = 0.0;
+    for (size_t i = 0; i < len; ++i) {
+        const double x = static_cast<double>(in[i]);
+        const double y = b0 * x + z1;
+        z1 = b1 * x - a1 * y + z2;
+        z2 = b2 * x - a2 * y;
+        out[i] = static_cast<float>(y);
+    }
+}
+
+// Minimum-phase RBJ High-Shelf EQ @ 48 kHz (exact algebraic inverse when gainDb -> -gainDb with identical fcHz & q!).
+// Used with fc=5500 Hz, -1.5 dB, Q=0.8 to exactly invert OBR v2 Table 1 direct-wave brightening!
+void applyRbjHighShelf48k(const float* in, float* out, size_t len, double fcHz, double gainDb, double q) noexcept {
+    constexpr double kTwoPi = 6.28318530717958647692;
+    const double A = std::pow(10.0, gainDb / 40.0);
+    const double w0 = kTwoPi * fcHz / 48000.0;
+    const double cw = std::cos(w0), sw = std::sin(w0);
+    const double alpha = sw / (2.0 * q);
+    const double twoSqrtAAlpha = 2.0 * std::sqrt(A) * alpha;
+    const double a0 = (A + 1.0) - (A - 1.0) * cw + twoSqrtAAlpha;
+    const double b0 = (A * ((A + 1.0) + (A - 1.0) * cw + twoSqrtAAlpha)) / a0;
+    const double b1 = (-2.0 * A * ((A - 1.0) + (A + 1.0) * cw)) / a0;
+    const double b2 = (A * ((A + 1.0) + (A - 1.0) * cw - twoSqrtAAlpha)) / a0;
+    const double a1 = (2.0 * ((A - 1.0) - (A + 1.0) * cw)) / a0;
+    const double a2 = ((A + 1.0) - (A - 1.0) * cw - twoSqrtAAlpha) / a0;
+
+    double z1 = 0.0, z2 = 0.0;
+    for (size_t i = 0; i < len; ++i) {
+        const double x = static_cast<double>(in[i]);
+        const double y = b0 * x + z1;
+        z1 = b1 * x - a1 * y + z2;
+        z2 = b2 * x - a2 * y;
+        out[i] = static_cast<float>(y);
+    }
+}
+
+// Miki (1990) porous mineral wool (sigma=20000 Pa*s/m^2, d=50 mm on rigid backing) + Paris random-incidence integral
+double mikiParisAlpha(double fHz) noexcept {
+    if (fHz <= 1.0) return 0.0;
+    constexpr double kPi = 3.14159265358979323846;
+    constexpr double kC0 = 343.0;
+    constexpr double kSigma = 20000.0;
+    constexpr double kThickM = 0.050;
+    const double x1000 = 1000.0 * (fHz / kSigma);
+    const double rc = 1.0 + 5.50 * std::pow(x1000, -0.632);
+    const double xc = -8.43 * std::pow(x1000, -0.632);
+    const std::complex<double> zc(rc, xc);
+    const double k0 = 2.0 * kPi * fHz / kC0;
+    const double ap = k0 * (11.41 * std::pow(x1000, -0.618));
+    const double bp = k0 * (1.0 + 7.81 * std::pow(x1000, -0.618));
+    const std::complex<double> gd(ap * kThickM, bp * kThickM);
+    const std::complex<double> zs = (gd.real() > 20.0) ? zc : (zc / std::tanh(gd));
+
+    constexpr int kQuadN = 32;
+    constexpr double kDTh = (0.5 * kPi) / static_cast<double>(kQuadN);
+    double acc = 0.0;
+    for (int i = 0; i < kQuadN; ++i) {
+        const double th = (static_cast<double>(i) + 0.5) * kDTh;
+        const double cth = std::cos(th);
+        const std::complex<double> num = zs * cth - 1.0;
+        const std::complex<double> den = zs * cth + 1.0;
+        const std::complex<double> r = num / den;
+        const double rSq = r.real() * r.real() + r.imag() * r.imag();
+        acc += (1.0 - rSq) * std::sin(2.0 * th) * kDTh;
+    }
+    return std::clamp(acc, 0.0, 0.999);
+}
+
+// ISO 9613-1 exact atmospheric air absorption (dB/m) at 20 deg C, 50% RH, 1 atm
+double iso9613AirDbPerM(double fHz) noexcept {
+    if (fHz <= 1.0) return 0.0;
+    constexpr double kT   = 293.15; // 20 C
+    constexpr double kT0  = 293.15;
+    constexpr double kT01 = 273.16;
+    constexpr double kRh  = 50.0;
+    const double psat = std::pow(10.0, -6.8346 * std::pow(kT01 / kT, 1.261) + 4.6151);
+    const double h = kRh * psat;
+    const double frO = 24.0 + 4.04e4 * h * (0.02 + h) / (0.391 + h);
+    const double frN = std::pow(kT / kT0, -0.5) *
+                       (9.0 + 280.0 * h * std::exp(-4.170 * (std::pow(kT / kT0, -1.0 / 3.0) - 1.0)));
+    const double f2 = fHz * fHz;
+    const double alphaNpM = f2 * (
+        1.84e-11 * std::pow(kT / kT0, 0.5) +
+        std::pow(kT / kT0, -2.5) * (
+            0.01275 * std::exp(-2239.1 / kT) / (frO + f2 / frO) +
+            0.10680 * std::exp(-3352.0 / kT) / (frN + f2 / frN)
+        )
+    );
+    return 8.686 * alphaNpM;
+}
+
+// Apply physical Miki (1990) 50 mm mineral-wool wall absorption (45% coverage on 5.8x5.2x4.3 m ITU-R BS.1116 room)
+// + ISO 9613-1 air absorption via zero-phase 256-pt sqrt(Hann) COLA STFT (hop = 64) at native 48 kHz!
+void applyStudioPhysicalDecay48k(obr::AudioBuffer& shL, obr::AudioBuffer& shR) {
+    constexpr int kN = 256;
+    constexpr int kHalf = kN / 2;
+    constexpr int kHop = 64;
+    constexpr double kPi = 3.14159265358979323846;
+    constexpr double kC0 = 343.0;
+    constexpr double kVol = 5.8 * 5.2 * 4.3;
+    constexpr double kArea = 2.0 * (5.8 * 5.2 + 5.8 * 4.3 + 5.2 * 4.3);
+    constexpr double kTBar = (4.0 * kVol) / (kC0 * kArea); // 9.762 ms mean free time
+    constexpr double kAlphaBare = 0.12;                    // ITU-R BS.1116 bare wall baseline absorption
+    constexpr double kCov = 0.45;                          // 45% 50 mm porous mineral-wool wall/ceiling treatment
+
+    // Precompute per-bin amplitude decay rate per second (alpha_sec[k] <= 0 so G(t, k) = exp(alpha_sec[k] * t_rel))
+    std::array<double, kHalf + 1> decayRatePerSec{};
+    for (int k = 0; k <= kHalf; ++k) {
+        const double fHz = static_cast<double>(k) * 48000.0 / static_cast<double>(kN);
+        const double aMiki = mikiParisAlpha(fHz);
+        const double aNew = kAlphaBare + kCov * std::max(0.0, aMiki - kAlphaBare);
+        const double wallLogPerBounce = 0.5 * std::log(std::max(1e-6, (1.0 - aNew) / (1.0 - kAlphaBare)));
+        const double wallRate = wallLogPerBounce / kTBar;
+        const double airRate = -iso9613AirDbPerM(fHz) * kC0 * (std::log(10.0) / 20.0);
+        decayRatePerSec[static_cast<size_t>(k)] = wallRate + airRate;
+    }
+
+    // Symmetric periodic sqrt(Hann) analysis/synthesis window: sum_{m=0..3} w[n + m*64]^2 == 2.0 identically!
+    std::array<float, kN> winA{};
+    std::array<float, kN> winS{};
+    for (int n = 0; n < kN; ++n) {
+        const double h = 0.5 * (1.0 - std::cos(2.0 * kPi * static_cast<double>(n) / static_cast<double>(kN)));
+        const float sw = static_cast<float>(std::sqrt(std::max(0.0, h)));
+        winA[static_cast<size_t>(n)] = sw;
+        winS[static_cast<size_t>(n)] = sw * 0.5f;
+    }
+
+    RealFFT stft;
+    stft.prepare(kN);
+    std::array<float, kN> tIn{}, spec{}, tOut{};
+
+    auto processBuf = [&](obr::AudioBuffer& buf) {
+        const int nFrames = static_cast<int>(buf.num_frames());
+        std::vector<float> acc(static_cast<size_t>(nFrames), 0.0f);
+        for (size_t q = 0; q < buf.num_channels(); ++q) {
+            auto ch = buf[q];
+            std::fill(acc.begin(), acc.end(), 0.0f);
+            for (int fStart = -(kN - kHop); fStart < nFrames; fStart += kHop) {
+                const double centerSample = static_cast<double>(fStart) + 0.5 * static_cast<double>(kN);
+                const double tRel = std::max(0.0, (centerSample - 104.0) / 48000.0);
+
+                for (int n = 0; n < kN; ++n) {
+                    const int idx = fStart + n;
+                    tIn[static_cast<size_t>(n)] = (idx >= 0 && idx < nFrames)
+                        ? (ch[static_cast<size_t>(idx)] * winA[static_cast<size_t>(n)]) : 0.0f;
+                }
+                stft.forward(tIn.data(), spec.data());
+                spec[0] *= static_cast<float>(std::exp(decayRatePerSec[0] * tRel));
+                spec[1] *= static_cast<float>(std::exp(decayRatePerSec[kHalf] * tRel));
+                for (int k = 1; k < kHalf; ++k) {
+                    const float g = static_cast<float>(std::exp(decayRatePerSec[static_cast<size_t>(k)] * tRel));
+                    spec[static_cast<size_t>(2 * k)]     *= g;
+                    spec[static_cast<size_t>(2 * k + 1)] *= g;
+                }
+                stft.inverse(spec.data(), tOut.data());
+                for (int n = 0; n < kN; ++n) {
+                    const int idx = fStart + n;
+                    if (idx >= 0 && idx < nFrames) {
+                        acc[static_cast<size_t>(idx)] += tOut[static_cast<size_t>(n)] * winS[static_cast<size_t>(n)];
+                    }
+                }
+            }
+            // Enforce strictly silent direct window [0..176] and smoothstep fade-in [176..192]
+            for (int n = 0; n < 176 && n < nFrames; ++n) acc[static_cast<size_t>(n)] = 0.0f;
+            for (int n = 176; n < 192 && n < nFrames; ++n) {
+                const float t = static_cast<float>(n - 176) / 16.0f;
+                acc[static_cast<size_t>(n)] *= t * t * (3.0f - 2.0f * t);
+            }
+            std::memcpy(ch.begin(), acc.data(), sizeof(float) * static_cast<size_t>(nFrames));
+        }
+    };
+
+    processBuf(shL);
+    processBuf(shR);
+}
+
+// Compute exact 16x16 ITU-R BS.1770-4 * IEC 60268-1 music-weighted binaural power Gram @ 48 kHz,
+// plus optional 1-5 kHz band Gram and RBJ 2.6 kHz Q=0.65 rear-bell shape Grams (S(f), S(f)^2) in ONE FFT pass!
+void computeShBs1770Gram48k(RealFFT& fft16k, const obr::AudioBuffer& shL, const obr::AudioBuffer& shR,
+                            float outBsGram[16][16],
+                            float outBand15Gram[16][16] = nullptr,
+                            float outBellS1Gram[16][16] = nullptr,
+                            float outBellS2Gram[16][16] = nullptr) {
+    constexpr int kN = 16384;
+    constexpr int kHalf = kN / 2;
+    constexpr double kBinHz = 48000.0 / static_cast<double>(kN);
+    const size_t nFrames = std::min<size_t>(static_cast<size_t>(kN),
+                                            std::min(shL.num_frames(), shR.num_frames()));
+
+    std::vector<float> tBuf(static_cast<size_t>(kN), 0.0f);
+    std::vector<std::vector<float>> spL(16, std::vector<float>(static_cast<size_t>(kN), 0.0f));
+    std::vector<std::vector<float>> spR(16, std::vector<float>(static_cast<size_t>(kN), 0.0f));
+    for (int q = 0; q < 16; ++q) {
+        std::fill(tBuf.begin(), tBuf.end(), 0.0f);
+        std::memcpy(tBuf.data(), shL[static_cast<size_t>(q)].begin(), sizeof(float) * nFrames);
+        fft16k.forward(tBuf.data(), spL[static_cast<size_t>(q)].data());
+
+        std::fill(tBuf.begin(), tBuf.end(), 0.0f);
+        std::memcpy(tBuf.data(), shR[static_cast<size_t>(q)].begin(), sizeof(float) * nFrames);
+        fft16k.forward(tBuf.data(), spR[static_cast<size_t>(q)].data());
+    }
+
+    const bool wantExtra = (outBand15Gram != nullptr || outBellS1Gram != nullptr || outBellS2Gram != nullptr);
+    double gram[16][16] = {};
+    double gram15[16][16] = {};
+    double gramS1[16][16] = {};
+    double gramS2[16][16] = {};
+    double wSum = 0.0;
+    double n15  = 0.0;
+    for (int k = 1; k < kHalf; ++k) {
+        const double f = static_cast<double>(k) * kBinHz;
+        if (f < 20.0 || f > 20000.0) continue;
+        const double w = obrBs1770MusicWeight(f);
+        wSum += w;
+        const bool in15 = wantExtra && (f >= 1000.0 && f <= 5000.0);
+        if (in15) n15 += 1.0;
+        const double sVal = wantExtra ? evalNormalizedRearBellShape48k(f) : 0.0;
+        const double wS1  = w * sVal;
+        const double wS2  = wS1 * sVal;
+
+        double lRe[16], lIm[16], rRe[16], rIm[16];
+        for (int q = 0; q < 16; ++q) {
+            lRe[q] = spL[static_cast<size_t>(q)][static_cast<size_t>(2 * k)];
+            lIm[q] = spL[static_cast<size_t>(q)][static_cast<size_t>(2 * k + 1)];
+            rRe[q] = spR[static_cast<size_t>(q)][static_cast<size_t>(2 * k)];
+            rIm[q] = spR[static_cast<size_t>(q)][static_cast<size_t>(2 * k + 1)];
+        }
+        for (int p = 0; p < 16; ++p) {
+            for (int q = p; q < 16; ++q) {
+                const double dot = (lRe[p] * lRe[q] + lIm[p] * lIm[q]) +
+                                   (rRe[p] * rRe[q] + rIm[p] * rIm[q]);
+                gram[p][q] += w * dot;
+                if (wantExtra) {
+                    if (in15) gram15[p][q] += dot;
+                    gramS1[p][q] += wS1 * dot;
+                    gramS2[p][q] += wS2 * dot;
+                }
+            }
+        }
+    }
+    const double invW  = (wSum > 1e-24) ? (1.0 / wSum) : 1.0;
+    const double inv15 = (n15 > 0.5) ? (1.0 / n15) : 1.0;
+    for (int p = 0; p < 16; ++p) {
+        for (int q = p; q < 16; ++q) {
+            const float v = static_cast<float>(gram[p][q] * invW);
+            outBsGram[p][q] = outBsGram[q][p] = v;
+            if (outBand15Gram) {
+                const float v15 = static_cast<float>(gram15[p][q] * inv15);
+                outBand15Gram[p][q] = outBand15Gram[q][p] = v15;
+            }
+            if (outBellS1Gram) {
+                const float vS1 = static_cast<float>(gramS1[p][q] * invW);
+                outBellS1Gram[p][q] = outBellS1Gram[q][p] = vS1;
+            }
+            if (outBellS2Gram) {
+                const float vS2 = static_cast<float>(gramS2[p][q] * invW);
+                outBellS2Gram[p][q] = outBellS2Gram[q][p] = vS2;
+            }
+        }
+    }
+}
+
+std::unique_ptr<obr::AudioBuffer> cloneAudioBuffer(const obr::AudioBuffer& src) {
+    auto copy = std::make_unique<obr::AudioBuffer>(src.num_channels(), src.num_frames());
+    for (size_t q = 0; q < src.num_channels(); ++q) {
+        std::memcpy((*copy)[q].begin(), src[q].begin(), sizeof(float) * src.num_frames());
+    }
+    return copy;
+}
+
+}  // namespace
+
+bool Obr3OAPool::ensurePureTailPrepared() {
+    if (pureTailReady_.load(std::memory_order_acquire)) return true;
+    if (sampleRate_ < 22050 || sampleRate_ > 192000) return false;
+
+    // Load authentic 48 kHz OBR v2 SH-BRIR/HRIR assets to build 3 first-principles PureTails:
+    //   1. ObrBright      = 3OAAmbient - alpha_amb * 3OADirect (keeps OBR v2 7.6 kHz +1.8 dB diffuse peak)
+    //   2. ObrNatural     = RBJ_Peak(7600 Hz, -1.8 dB, Q=1.8) on ObrBright (exact algebraic inverse of OBR v2
+    //                       Table 1 diffuse brightening, preserving 100% of 3OAAmbient's spatial reflection pattern!)
+    //   3. StudioPhysical = Miki (1990) 50 mm porous mineral wool + ISO 9613-1 air absorption on ObrNatural
+    obr::Resampler dummy48;
+    auto ambL48 = obr::CreateShHrirsFromAssets("3OAAmbientL", 48000, &dummy48);
+    auto ambR48 = obr::CreateShHrirsFromAssets("3OAAmbientR", 48000, &dummy48);
+    auto dirL48 = obr::CreateShHrirsFromAssets("3OADirectL",  48000, &dummy48);
+    auto dirR48 = obr::CreateShHrirsFromAssets("3OADirectR",  48000, &dummy48);
+    auto revL48 = obr::CreateShHrirsFromAssets("3OAReverberantL", 48000, &dummy48);
+    auto revR48 = obr::CreateShHrirsFromAssets("3OAReverberantR", 48000, &dummy48);
+    if (!ambL48 || !ambR48 || !dirL48 || !dirR48) return false;
+
+    const size_t nCh = std::min({ ambL48->num_channels(), ambR48->num_channels(),
+                                  dirL48->num_channels(), dirR48->num_channels() });
+    const size_t nAmb = std::min(ambL48->num_frames(), ambR48->num_frames());
+    const size_t nDir = std::min(dirL48->num_frames(), dirR48->num_frames());
+    if (nCh < static_cast<size_t>(kNumSH) || nAmb < 256 || nDir < 192) return false;
+
+    RealFFT fft16k;
+    fft16k.prepare(16384);
+
+    // Measure unmodified 3OAAmbient, 3OADirect & 3OAReverberant BS.1770 + 1-5 kHz + Rear-Bell Grams!
+    auto localRef = std::make_unique<ObrAnalyticLoudRef>();
+    computeShBs1770Gram48k(fft16k, *ambL48, *ambR48,
+                           localRef->obrBsGram[0], localRef->obrBand15Gram[0],
+                           localRef->obrBellS1Gram[0], localRef->obrBellS2Gram[0]);
+    computeShBs1770Gram48k(fft16k, *dirL48, *dirR48,
+                           localRef->obrBsGram[1], localRef->obrBand15Gram[1],
+                           localRef->obrBellS1Gram[1], localRef->obrBellS2Gram[1]);
+    if (revL48 && revR48 && revL48->num_channels() >= static_cast<size_t>(kNumSH) &&
+        revR48->num_channels() >= static_cast<size_t>(kNumSH)) {
+        computeShBs1770Gram48k(fft16k, *revL48, *revR48,
+                               localRef->obrBsGram[2], localRef->obrBand15Gram[2],
+                               localRef->obrBellS1Gram[2], localRef->obrBellS2Gram[2]);
+    } else {
+        std::memcpy(localRef->obrBsGram[2],     localRef->obrBsGram[0],     sizeof(localRef->obrBsGram[0]));
+        std::memcpy(localRef->obrBand15Gram[2], localRef->obrBand15Gram[0], sizeof(localRef->obrBand15Gram[0]));
+        std::memcpy(localRef->obrBellS1Gram[2], localRef->obrBellS1Gram[0], sizeof(localRef->obrBellS1Gram[0]));
+        std::memcpy(localRef->obrBellS2Gram[2], localRef->obrBellS2Gram[0], sizeof(localRef->obrBellS2Gram[0]));
+    }
+
+    // 1. Build Tail 0: ObrBright (exact 3OAAmbient - alpha_amb * 3OADirect)
+    auto tailBrightL = cloneAudioBuffer(*ambL48);
+    auto tailBrightR = cloneAudioBuffer(*ambR48);
+    float alphaAmb = 0.977237f;
+    {
+        double num = 0.0, den = 0.0;
+        const size_t fitEnd = std::min<size_t>(192, nDir);
+        for (size_t q = 0; q < static_cast<size_t>(kNumSH); ++q) {
+            const auto aL = (*tailBrightL)[q], aR = (*tailBrightR)[q];
+            const auto dL = (*dirL48)[q], dR = (*dirR48)[q];
+            for (size_t n = 0; n < fitEnd; ++n) {
+                num += static_cast<double>(aL[n]) * dL[n] + static_cast<double>(aR[n]) * dR[n];
+                den += static_cast<double>(dL[n]) * dL[n] + static_cast<double>(dR[n]) * dR[n];
+            }
+        }
+        alphaAmb = (den > 1e-12) ? static_cast<float>(std::clamp(num / den, 0.85, 1.15)) : 0.977237f;
+        for (size_t q = 0; q < static_cast<size_t>(kNumSH); ++q) {
+            auto aL = (*tailBrightL)[q];
+            auto aR = (*tailBrightR)[q];
+            const auto dL = (*dirL48)[q];
+            const auto dR = (*dirR48)[q];
+            for (size_t n = 0; n < nDir; ++n) {
+                aL[n] -= alphaAmb * dL[n];
+                aR[n] -= alphaAmb * dR[n];
+            }
+            for (size_t n = 0; n < 176 && n < nAmb; ++n) { aL[n] = 0.0f; aR[n] = 0.0f; }
+            for (size_t n = 176; n < 192 && n < nAmb; ++n) {
+                const float t = static_cast<float>(n - 176) / 16.0f;
+                const float w = t * t * (3.0f - 2.0f * t);
+                aL[n] *= w;
+                aR[n] *= w;
+            }
+        }
+    }
+
+    // 2. Build Tail 1: ObrNatural = exact algebraic inverse RBJ Peaking EQ (7600 Hz, -1.8 dB, Q=1.8)
+    //    of OBR v2 Table 1 diffuse brightening applied directly to ObrBright!
+    //    Preserves 100.000% of 3OAAmbient's spatial room geometry (0.00 dB midband diff at every azimuth 0..180 deg)
+    //    while cleanly removing the artificial +1.8 dB @ 7.6 kHz diffuse brightening peak!
+    auto tailNatL = cloneAudioBuffer(*tailBrightL);
+    auto tailNatR = cloneAudioBuffer(*tailBrightR);
+    for (size_t q = 0; q < static_cast<size_t>(kNumSH); ++q) {
+        applyRbjPeak48k((*tailBrightL)[q].begin(), (*tailNatL)[q].begin(), nAmb, 7600.0, -1.8, 1.8);
+        applyRbjPeak48k((*tailBrightR)[q].begin(), (*tailNatR)[q].begin(), nAmb, 7600.0, -1.8, 1.8);
+        auto rL = (*tailNatL)[q];
+        auto rR = (*tailNatR)[q];
+        for (size_t n = 0; n < 176 && n < nAmb; ++n) { rL[n] = 0.0f; rR[n] = 0.0f; }
+        for (size_t n = 176; n < 192 && n < nAmb; ++n) {
+            const float t = static_cast<float>(n - 176) / 16.0f;
+            const float w = t * t * (3.0f - 2.0f * t);
+            rL[n] *= w;
+            rR[n] *= w;
+        }
+    }
+
+    // 3. Build Tail 2: StudioPhysical (derived strictly from unbrightened ObrNatural via Miki 1990 + ISO 9613-1!)
+    auto tailStudioL = cloneAudioBuffer(*tailNatL);
+    auto tailStudioR = cloneAudioBuffer(*tailNatR);
+    applyStudioPhysicalDecay48k(*tailStudioL, *tailStudioR);
+
+    // 4. Build Exact Algebraically De-Brightened OBR 3OA Assets (for Developer Mode OBR Baseline OBR-Bright OFF!):
+    //    - DirectFlat  = RBJ_HighShelf(5500 Hz, -1.5 dB, Q=0.8) on 3OADirect (exact algebraic inverse!)
+    //    - AmbientFlat = 3OAAmbient + alphaAmb*(DirectFlat - Direct) + (ObrNatural - ObrBright)
+    //      (preserves 100% of unbrightened early specular reflections [142..192] & -9.5 dB frontal suppression
+    //       while exact-inverting both direct 5.5 kHz +1.5 dB shelf AND diffuse 7.6 kHz +1.8 dB peak!)
+    auto dirFlatL48 = cloneAudioBuffer(*dirL48);
+    auto dirFlatR48 = cloneAudioBuffer(*dirR48);
+    for (size_t q = 0; q < static_cast<size_t>(kNumSH); ++q) {
+        applyRbjHighShelf48k((*dirL48)[q].begin(), (*dirFlatL48)[q].begin(), nDir, 5500.0, -1.5, 0.8);
+        applyRbjHighShelf48k((*dirR48)[q].begin(), (*dirFlatR48)[q].begin(), nDir, 5500.0, -1.5, 0.8);
+    }
+    auto ambFlatL48 = cloneAudioBuffer(*ambL48);
+    auto ambFlatR48 = cloneAudioBuffer(*ambR48);
+    for (size_t q = 0; q < static_cast<size_t>(kNumSH); ++q) {
+        auto aFL = (*ambFlatL48)[q], aFR = (*ambFlatR48)[q];
+        const auto dFL = (*dirFlatL48)[q], dFR = (*dirFlatR48)[q];
+        const auto dOL = (*dirL48)[q],     dOR = (*dirR48)[q];
+        const auto tNL = (*tailNatL)[q],   tNR = (*tailNatR)[q];
+        const auto tBL = (*tailBrightL)[q],tBR = (*tailBrightR)[q];
+        for (size_t n = 0; n < nAmb; ++n) {
+            const float dDeltaL = (n < nDir) ? (alphaAmb * (dFL[n] - dOL[n])) : 0.0f;
+            const float dDeltaR = (n < nDir) ? (alphaAmb * (dFR[n] - dOR[n])) : 0.0f;
+            aFL[n] += dDeltaL + (tNL[n] - tBL[n]);
+            aFR[n] += dDeltaR + (tNR[n] - tBR[n]);
+        }
+    }
+
+    // Compute exact BS.1770 + 1-5 kHz + Rear-Bell Gram matrices for 2 Flat OBR profiles + 3 PureTails @ 48 kHz
+    computeShBs1770Gram48k(fft16k, *ambFlatL48, *ambFlatR48,
+                           localRef->obrBsGram[3], localRef->obrBand15Gram[3],
+                           localRef->obrBellS1Gram[3], localRef->obrBellS2Gram[3]);
+    computeShBs1770Gram48k(fft16k, *dirFlatL48, *dirFlatR48,
+                           localRef->obrBsGram[4], localRef->obrBand15Gram[4],
+                           localRef->obrBellS1Gram[4], localRef->obrBellS2Gram[4]);
+    computeShBs1770Gram48k(fft16k, *tailBrightL, *tailBrightR,
+                           localRef->tailGram[static_cast<int>(PureTailKind::ObrBright)]);
+    computeShBs1770Gram48k(fft16k, *tailNatL, *tailNatR,
+                           localRef->tailGram[static_cast<int>(PureTailKind::ObrNatural)]);
+    computeShBs1770Gram48k(fft16k, *tailStudioL, *tailStudioR,
+                           localRef->tailGram[static_cast<int>(PureTailKind::StudioPhysical)]);
+    localRef->valid = true;
+
+    auto resampleBuffer = [&](const obr::AudioBuffer& src48) -> std::unique_ptr<obr::AudioBuffer> {
+        if (sampleRate_ == 48000) {
+            return cloneAudioBuffer(src48);
+        }
+        obr::Resampler rs;
+        rs.ResetState();
+        rs.SetRateAndNumChannels(48000, sampleRate_, src48.num_channels());
+        const size_t outLen = rs.GetNextOutputLength(src48.num_frames());
+        auto dst = std::make_unique<obr::AudioBuffer>(src48.num_channels(), outLen);
+        rs.Process(src48, dst.get());
+        const float scale = 48000.0f / static_cast<float>(sampleRate_);
+        for (size_t q = 0; q < dst->num_channels(); ++q) {
+            for (size_t i = 0; i < outLen; ++i) (*dst)[q][i] *= scale;
+        }
+        return dst;
+    };
+
+    const obr::AudioBuffer* srcL[kNumPureTails] = { tailBrightL.get(), tailNatL.get(), tailStudioL.get() };
+    const obr::AudioBuffer* srcR[kNumPureTails] = { tailBrightR.get(), tailNatR.get(), tailStudioR.get() };
+
+    auto localFft = std::make_unique<obr::FftManager>(static_cast<size_t>(blockSize_));
+    std::unique_ptr<obr::AmbisonicBinauralDecoder> localDecs[kNumPureTails];
+    int maxParts = 1;
+    for (int k = 0; k < kNumPureTails; ++k) {
+        auto tL = resampleBuffer(*srcL[k]);
+        auto tR = resampleBuffer(*srcR[k]);
+        if (!tL || !tR) return false;
+        const int nFr = static_cast<int>(std::min(tL->num_frames(), tR->num_frames()));
+        maxParts = std::max(maxParts, (nFr + blockSize_ - 1) / std::max(1, blockSize_));
+        localDecs[k] = std::make_unique<obr::AmbisonicBinauralDecoder>(
+            *tL, *tR, static_cast<size_t>(blockSize_), localFft.get());
+        localDecs[k]->ClearSignalState();
+    }
+
+    const obr::AudioBuffer* flatSrcL[2] = { ambFlatL48.get(), dirFlatL48.get() };
+    const obr::AudioBuffer* flatSrcR[2] = { ambFlatR48.get(), dirFlatR48.get() };
+    std::unique_ptr<obr::AmbisonicBinauralDecoder> localFlatDecs[2];
+    for (int k = 0; k < 2; ++k) {
+        auto fL = resampleBuffer(*flatSrcL[k]);
+        auto fR = resampleBuffer(*flatSrcR[k]);
+        if (!fL || !fR) return false;
+        localFlatDecs[k] = std::make_unique<obr::AmbisonicBinauralDecoder>(
+            *fL, *fR, static_cast<size_t>(blockSize_), localFft.get());
+        localFlatDecs[k]->ClearSignalState();
+    }
+
+    analyticLoudRef_ = std::move(localRef);
+    pureTailPartitions_.store(maxParts, std::memory_order_release);
+    pureTailFftManager_ = std::move(localFft);
+    for (int k = 0; k < kNumPureTails; ++k) {
+        pureTailDecoders_[k] = std::move(localDecs[k]);
+    }
+    for (int k = 0; k < 2; ++k) {
+        obrFlatDecoders_[k] = std::move(localFlatDecs[k]);
+    }
+    pureTailReady_.store(true, std::memory_order_release);
+    return true;
+}
+
+void Obr3OAPool::decode3OAFlat(RoomProfile profile, const float* const* inSH16,
+                               float* outL, float* outR, bool accumulate) noexcept {
+    const int idx = static_cast<int>(profile);
+    if (idx < 0 || idx >= 2 || !pureTailReady_.load(std::memory_order_acquire) || !obrFlatDecoders_[idx]) {
+        decode3OA(profile, inSH16, outL, outR, accumulate);
+        return;
+    }
+
+    const size_t n = static_cast<size_t>(blockSize_);
+    for (int q = 0; q < kNumSH; ++q) {
+        std::memcpy(shInBuf_[static_cast<size_t>(q)].begin(), inSH16[q], sizeof(float) * n);
+    }
+
+    obrFlatDecoders_[idx]->ProcessAudioBuffer(shInBuf_, &binOutBuf_);
+
+    const float* srcL = binOutBuf_[0].begin();
+    const float* srcR = binOutBuf_[1].begin();
+    if (accumulate) {
+        for (size_t i = 0; i < n; ++i) {
+            outL[i] += srcL[i];
+            outR[i] += srcR[i];
+        }
+    } else {
+        std::memcpy(outL, srcL, sizeof(float) * n);
+        std::memcpy(outR, srcR, sizeof(float) * n);
+    }
+}
+
+void Obr3OAPool::decodePureTail(PureTailKind kind, const float* const* inSH16,
+                                float* outL, float* outR, bool accumulate) noexcept {
+    if (!pureTailReady_.load(std::memory_order_acquire)) {
+        if (!accumulate) {
+            std::memset(outL, 0, sizeof(float) * static_cast<size_t>(blockSize_));
+            std::memset(outR, 0, sizeof(float) * static_cast<size_t>(blockSize_));
+        }
+        return;
+    }
+    const int k = std::clamp(static_cast<int>(kind), 0, kNumPureTails - 1);
+    auto* pt = pureTailDecoders_[k].get();
+    if (!pt) {
+        if (!accumulate) {
+            std::memset(outL, 0, sizeof(float) * static_cast<size_t>(blockSize_));
+            std::memset(outR, 0, sizeof(float) * static_cast<size_t>(blockSize_));
+        }
+        return;
+    }
+
+    const size_t n = static_cast<size_t>(blockSize_);
+    for (int q = 0; q < kNumSH; ++q) {
+        std::memcpy(shInBuf_[static_cast<size_t>(q)].begin(), inSH16[q], sizeof(float) * n);
+    }
+
+    pt->ProcessAudioBuffer(shInBuf_, &binOutBuf_);
+
+    const float* srcL = binOutBuf_[0].begin();
+    const float* srcR = binOutBuf_[1].begin();
+    if (accumulate) {
+        for (size_t i = 0; i < n; ++i) {
+            outL[i] += srcL[i];
+            outR[i] += srcR[i];
+        }
+    } else {
+        std::memcpy(outL, srcL, sizeof(float) * n);
+        std::memcpy(outR, srcR, sizeof(float) * n);
     }
 }
 

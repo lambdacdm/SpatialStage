@@ -39,6 +39,7 @@ struct UpmixerFrameKernelArgs {
     float* initedMask;    // 0.0f or all-1 bits (-NaN) for branchless blendv
     float* gSm[13];       // 0..6 = g[0..6], 7..12 = gCross[0..5]
     const float* rearAirSoa;
+    const float* rearBrightSoa;
     const float* vocalBoostSoa;
 
     int nHalf;            // fftSize / 2 (power of 2 >= 512, divisible by 8)
@@ -48,6 +49,7 @@ struct UpmixerFrameKernelArgs {
     float ambRaw;
     float peelExp;
     float rearAirScale;
+    float rearBrightScale;
     float dirLiftSpan;
     float vocBoostSpan;   // vocBoostLin - 1.0f (0.0f when vocMix == 0)
 
@@ -55,7 +57,9 @@ struct UpmixerFrameKernelArgs {
     bool hasFrontSplit;   // tRear < 0.9999f
     bool defaultQuadPeel; // |peelExp - 2.0f| < 1e-4f
     bool hasRearAir;
+    bool hasRearBright;
     bool hasVocBoost;
+    bool useSoftGs;       // C^1 smooth Gram-Schmidt ramp [0.05, 0.15] (factory default ON)
 
     Sn3dGramSym19 gram;
 

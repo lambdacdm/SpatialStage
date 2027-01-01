@@ -149,6 +149,28 @@ public:
         lastOutputsExactZero_ = allZeroOut;
     }
 
+    // Read a second delay tap from the already-written low-pass ring buffer for the block just processed
+    // by processSplit() (used for dual-delay bass alignment during ObrToDev / DevToObr handoffs).
+    void readDelayedLow(float* lowDelayedL, float* lowDelayedR,
+                        int numSamples, int delaySamples) const noexcept {
+        if (silentDelaySamples_ >= maxDelay_) {
+            std::memset(lowDelayedL, 0, sizeof(float) * static_cast<size_t>(numSamples));
+            std::memset(lowDelayedR, 0, sizeof(float) * static_cast<size_t>(numSamples));
+            return;
+        }
+        const int d = std::clamp(delaySamples, 0, maxDelay_ - 1);
+        int baseW = delayWrite_ - numSamples;
+        while (baseW < 0) baseW += maxDelay_;
+        for (int i = 0; i < numSamples; ++i) {
+            int w = baseW + i;
+            if (w >= maxDelay_) w -= maxDelay_;
+            int rIdx = w - d;
+            if (rIdx < 0) rIdx += maxDelay_;
+            lowDelayedL[i] = delayBufL_[static_cast<size_t>(rIdx)];
+            lowDelayedR[i] = delayBufR_[static_cast<size_t>(rIdx)];
+        }
+    }
+
 private:
     struct Coeffs { double b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0; };
     struct State {

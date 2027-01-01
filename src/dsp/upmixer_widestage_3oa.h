@@ -33,7 +33,7 @@ class Obr3OAPool;
 //       50/50 constant-power dual-anchor diffuse fill (eliminates 1333 Hz single-angle dip) +
 //       exact full-3D 7x7 SN3D Gram conservation with anti-phase guard max(0, reLR) + 3 ms real-gain EMA.
 //   Layer 3 (Renderer Physical Boundary):
-//     - Headphones: KU100 autoSideDeg (~58 deg), directional-only +2 dB separation lift, 3D rear elevation.
+//     - Headphones: KU100 autoSideDeg (~58 deg), pure first-principles 0 dB lift, SoftGS ON, 0 deg horizon.
 //     - Home Theater: physical ITU 5.1/7.1 angles (30/90/135 deg), dirLift = 1.0, elevation = 0 deg.
 class WideStage3OAUpmixer {
 public:
@@ -47,6 +47,8 @@ public:
     int anaSize() const noexcept { return anaSize_; }
     LatencyMode latencyMode() const noexcept { return latencyMode_; }
     bool isSettledRt() const noexcept { return tdWeightsInited_ && lastBlockSettled_; }
+    bool isUsingAvx2() const noexcept { return useAvx2_; }
+    void disableAvx2ForTest() noexcept { useAvx2_ = false; }
     // O(1) lockstep ring & radar-decay ticker during tray-idle silence auto-sleep.
     // NEVER resets cov*/gSm_/initedMask_ -> guarantees literal 0.000e+00 wakeup parity!
     void advanceSilentBlockRt(int numSamples, float* radarOut = nullptr) noexcept;
@@ -54,13 +56,22 @@ public:
     // Mode 1: Direct 3OA continuous sphere output (outAmbientSH[16] + outDirectSH[16]).
     // Set applyObrEq=false when feeding physical Home Theater 5.1/7.1 speakers (no KU100 HRIR).
     // dirLowCal & dirVocalExtra calibrate Direct center loudness to the active OBR room (1.0f for Direct/HT).
+    // Optional Dev Prototype extensions (nullptr / 0.0f on production path -> zero overhead, 0.000e+00 parity!):
+    //   outStreams7: if non-null, writes the 7 exact time-domain FP12 streams for 14ch Direct HRIR rendering.
+    //   customGram19: if non-null, overrides 3OA SN3D Gram with diagonal-normalized binaural correlation Gram.
+    //   autoSideOverrideDeg: if >0, overrides KU100 lateral anchor (e.g. 75 deg for full-res D1) & flat horizon el=0.
     void process(const float* inL, const float* inR,
                  float* const* outAmbientSH, float* const* outDirectSH,
                  int numSamples, const SpatialParams& params,
                  float* radarOut = nullptr,
                  bool applyObrEq = true,
                  float dirLowCal = 1.0f,
-                 float dirVocalExtra = 1.0f) noexcept;
+                 float dirVocalExtra = 1.0f,
+                 float* const* outStreams7 = nullptr,
+                 const Sn3dGramSym19* customGram19 = nullptr,
+                 float autoSideOverrideDeg = 0.0f,
+                 const float* streamShGain7 = nullptr,
+                 float rearBrightDb = 0.0f) noexcept;
 
     // Mode 2: Discrete Windows 7.1 speaker output {FL, FR, C, LFE(0), RL, RR, SL, SR}
     // ready for exact OBR 7.1 binaural rendering or 7.1 speaker output.
@@ -68,7 +79,9 @@ public:
                         float* const* outWin8, int numSamples,
                         const SpatialParams& params,
                         float* radarOut = nullptr,
-                        bool applyObrEq = true) noexcept;
+                        bool applyObrEq = true,
+                        const float* streamShGain7 = nullptr,
+                        float rearBrightDb = 0.0f) noexcept;
 
     // Exact horizontal (el=0) 3OA ACN/SN3D weights (matches obr::AmbisonicEncoder bit-for-bit).
     static void computeHorizontalSH3(float azimuthRad, float outSH[kNumSH]) noexcept;
@@ -117,6 +130,8 @@ private:
         int keyRoom = -1;
         bool keyApplyObrEq = true;
         bool keyIs71Mode = false;
+        float keyAutoSideOverride = 0.0f;
+        float keyStreamShGain[kNumStreams] = { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
 
         float tFront = 1.0f;
         float tRear = 1.0f;
@@ -130,19 +145,33 @@ private:
     };
 
     void buildWindows();
-    void updateArcGeometry(const SpatialParams& params, bool applyObrEq, bool is71Mode) noexcept;
+    void updateArcGeometry(const SpatialParams& params, bool applyObrEq, bool is71Mode,
+                           float autoSideOverrideDeg = 0.0f,
+                           const float* streamShGain7 = nullptr) noexcept;
     void runStftHops(const float* inL, const float* inR, int numSamples,
                      const SpatialParams& params, bool applyObrEq, bool is71Mode,
-                     float dirVocalExtra) noexcept;
+                     float dirVocalExtra, const Sn3dGramSym19* customGram19 = nullptr,
+                     float autoSideOverrideDeg = 0.0f,
+                     const float* streamShGain7 = nullptr,
+                     float rearBrightDb = 0.0f) noexcept;
     void processChunk3OA(const float* inL, const float* inR,
                          float* const* outAmbientSH, float* const* outDirectSH,
                          int numSamples, const SpatialParams& params,
-                         bool applyObrEq, float dirLowCal, float dirVocalExtra) noexcept;
+                         bool applyObrEq, float dirLowCal, float dirVocalExtra,
+                         float* const* outStreams7 = nullptr,
+                         const Sn3dGramSym19* customGram19 = nullptr,
+                         float autoSideOverrideDeg = 0.0f,
+                         const float* streamShGain7 = nullptr,
+                         float rearBrightDb = 0.0f) noexcept;
     void processChunk71(const float* inL, const float* inR,
                         float* const* outWin8, int numSamples,
                         const SpatialParams& params,
-                        bool applyObrEq) noexcept;
-    void processFrame(const SpatialParams& params, bool applyObrEq, float dirVocalExtra) noexcept;
+                        bool applyObrEq,
+                        const float* streamShGain7 = nullptr,
+                        float rearBrightDb = 0.0f) noexcept;
+    void processFrame(const SpatialParams& params, bool applyObrEq, float dirVocalExtra,
+                      const Sn3dGramSym19* customGram19 = nullptr,
+                      float rearBrightDb = 0.0f) noexcept;
 
     double sampleRate_ = 48000.0;
     LatencyMode latencyMode_ = LatencyMode::MusicBalanced;
@@ -186,6 +215,7 @@ private:
     AlignedFloatBuf initedMask_; // 0.0f or all-1 bits for branchless SIMD blendv
     std::array<AlignedFloatBuf, 13> gSm_; // 0..6 = g[0..6], 7..12 = gCross[0..5]
     AlignedFloatBuf rearAirSoa_;
+    AlignedFloatBuf rearBrightSoa_;
     AlignedFloatBuf vocalBoostSoa_;
 
     // Layer-3 KU100 HRIR auto-derived peak lateral angle per room (from Obr3OAPool)
